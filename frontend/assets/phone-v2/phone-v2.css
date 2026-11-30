@@ -1,0 +1,209 @@
+/* Phone redesign, phase 1 skeleton (R-IV.1542). MOCK.
+   Loaded only with ?phone=v2 (see the loader in v2.html). Every rule is scoped to #pv2 or
+   html.pv2-on, so nothing here can restyle the grid or the existing phone stack.
+   Colours, sizes and spacing are taken from phone-mockup-2026-11-30 (H1 to H4). */
+
+#pv2 { display: none; }
+
+@media (max-width: 768px) {
+  html.pv2-on, html.pv2-on body { overflow: hidden; }
+
+  html.pv2-on #pv2 {
+    display: flex; flex-direction: column;
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 150; /* above the deck bar (90) and modals (96), below the login overlay (200) */
+    background: #050810; color: #e2e8f0;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+#pv2 button {
+  font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0;
+  text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+#pv2 a { color: inherit; text-decoration: none; -webkit-tap-highlight-color: transparent; }
+#pv2 button:focus-visible, #pv2 a:focus-visible { outline: 2px solid #14b8a6; outline-offset: -2px; }
+#pv2 [hidden] { display: none !important; }
+
+#pv2 .pv2-mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+#pv2 .pv2-orbit { font-family: 'Orbit', ui-monospace, monospace; }
+
+/* ── Header ─────────────────────────────────────────────────────────────── */
+#pv2 .pv2-top {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  height: calc(48px + env(safe-area-inset-top, 0px));
+  padding: env(safe-area-inset-top, 0px) 14px 0;
+  border-bottom: 1px solid #1b2745; background: #0b1122;
+}
+#pv2 .pv2-brand { font-size: 15px; letter-spacing: 3px; color: #14b8a6; }
+#pv2 .pv2-grow { flex: 1; }
+#pv2 .pv2-stamp {
+  font-size: 12px; letter-spacing: 1.6px; color: #f5a524;
+  border: 1px solid #5a4210; border-radius: 999px; padding: 3px 9px;
+}
+#pv2 .pv2-sample { font-size: 10px; letter-spacing: 1.2px; color: #70829d; white-space: nowrap; }
+#pv2 .pv2-health { width: 9px; height: 9px; border-radius: 50%; background: #7CFF6B; flex: none; }
+@media (max-width: 339px) { #pv2 .pv2-sample { display: none; } }
+
+/* ── Swipe track ────────────────────────────────────────────────────────── */
+#pv2 .pv2-main { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+#pv2 .pv2-track {
+  flex: 1; min-height: 0; display: flex;
+  overflow-x: auto; overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain; /* a swipe past either end must not become browser "back" */
+  scrollbar-width: none;
+}
+#pv2 .pv2-screen {
+  flex: 0 0 100%; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  overflow-y: auto; overscroll-behavior-y: contain;
+  scroll-snap-align: start; scroll-snap-stop: always;
+  scrollbar-width: none;
+}
+#pv2 .pv2-track::-webkit-scrollbar, #pv2 .pv2-screen::-webkit-scrollbar,
+#pv2 .pv2-pills::-webkit-scrollbar { display: none; }
+#pv2 .pv2-screen > * { flex: none; }
+
+/* ── Home ───────────────────────────────────────────────────────────────── */
+#pv2 .pv2-home { padding: 12px; gap: 10px; }
+#pv2 .pv2-answer {
+  background: #0b1122; border: 1px solid #1b2745; border-radius: 10px;
+  padding: 14px 16px; width: 100%; display: flex; flex-direction: column; gap: 9px;
+}
+#pv2 .pv2-row-between { display: flex; align-items: center; justify-content: space-between; }
+#pv2 .pv2-label { font-size: 11px; letter-spacing: 1.6px; color: #70829d; }
+#pv2 .pv2-word { font-size: 30px; letter-spacing: 1.5px; line-height: 1.1; }
+#pv2 .pv2-say { font-size: 14px; color: #8b98ad; line-height: 1.35; }
+#pv2 .pv2-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+#pv2 .pv2-chip { font-size: 12px; border: 1px solid; border-radius: 999px; padding: 5px 10px; }
+#pv2 .pv2-chip-low { color: #ff5c33; border-color: #5a2414; }
+#pv2 .pv2-chip-calm { color: #14b8a6; border-color: #0f4a44; }
+#pv2 .pv2-chip-warn { color: #f5a524; border-color: #5a4210; }
+/* Age-and-coverage lines: 12px or larger (R-IV.1542(d)), not the 11px drawn. */
+#pv2 .pv2-age { font-size: 12px; color: #70829d; line-height: 1.5; }
+
+#pv2 .pv2-baseline { display: flex; align-items: baseline; gap: 12px; }
+#pv2 .pv2-meter {
+  position: relative; height: 12px; border-radius: 6px; display: block;
+  background: linear-gradient(90deg, #14b8a6 0%, #223258 50%, #f5a524 100%);
+}
+#pv2 .pv2-meter i {
+  position: absolute; left: 82%; top: -4px; width: 4px; height: 20px;
+  background: #e2e8f0; border-radius: 2px;
+}
+#pv2 .pv2-next { display: flex; gap: 12px; align-items: baseline; }
+#pv2 .pv2-when { font-size: 13px; color: #70829d; width: 56px; flex: none; }
+
+/* ── Swipe screens ──────────────────────────────────────────────────────── */
+#pv2 .pv2-pills {
+  position: relative; display: flex; gap: 8px; padding: 10px 12px;
+  overflow-x: auto; scrollbar-width: none;
+}
+#pv2 .pv2-pill {
+  min-height: 44px; flex: none; padding: 0 14px; font-size: 12px; letter-spacing: 1.2px;
+  color: #8b98ad; border: 1px solid #1b2745; border-radius: 999px; white-space: nowrap;
+}
+#pv2 .pv2-pill[aria-current="true"] { color: #050810; background: #14b8a6; border-color: #14b8a6; }
+
+#pv2 .pv2-screen > .pv2-card { flex: 1 0 auto; margin: 0 12px; }
+#pv2 .pv2-card {
+  background: #0b1122; border: 1px solid #1b2745; border-radius: 12px;
+  padding: 18px; display: flex; flex-direction: column; gap: 16px;
+}
+#pv2 .pv2-stack { display: flex; flex-direction: column; gap: 6px; }
+#pv2 .pv2-stack8 { display: flex; flex-direction: column; gap: 8px; }
+#pv2 .pv2-lead { font-size: 16px; color: #e2e8f0; line-height: 1.35; }
+#pv2 .pv2-strip { display: block; width: 100%; height: 14px; }
+#pv2 .pv2-ends { display: flex; justify-content: space-between; font-size: 12px; color: #70829d; }
+#pv2 .pv2-rows { display: flex; flex-direction: column; }
+#pv2 .pv2-line { display: flex; align-items: baseline; gap: 10px; padding: 10px 0; border-top: 1px solid #1b2745; }
+#pv2 .pv2-line:last-child { border-bottom: 1px solid #1b2745; }
+#pv2 .pv2-tk { font-size: 15px; width: 48px; flex: none; }
+#pv2 .pv2-chg { font-size: 15px; width: 62px; flex: none; }
+#pv2 .pv2-note { font-size: 13px; color: #8b98ad; flex: 1; }
+#pv2 .pv2-up { color: #7CFF6B; }
+#pv2 .pv2-down { color: #ff5c33; }
+#pv2 .pv2-split { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+#pv2 .pv2-q { font-size: 14px; color: #8b98ad; }
+#pv2 .pv2-bar { position: relative; height: 10px; border-radius: 5px; background: #223258; display: block; }
+#pv2 .pv2-bar i { position: absolute; left: 0; top: 0; width: 7%; height: 10px; border-radius: 5px; background: #ff5c33; }
+#pv2 .pv2-bar b { position: absolute; left: 20%; top: -3px; width: 2px; height: 16px; background: #8b98ad; }
+#pv2 .pv2-small { font-size: 12px; color: #70829d; }
+#pv2 .pv2-setups { font-size: 13px; color: #8b98ad; border-top: 1px solid #1b2745; padding-top: 12px; }
+
+/* Plan and Next */
+#pv2 .pv2-level { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid #1b2745; }
+#pv2 .pv2-level:last-child { border-bottom: 1px solid #1b2745; }
+#pv2 .pv2-mark { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+#pv2 .pv2-px { font-size: 15px; width: 70px; flex: none; }
+#pv2 .pv2-level-note { font-size: 13px; flex: 1; }
+#pv2 .pv2-week { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid #1b2745; padding-top: 14px; }
+#pv2 .pv2-week .pv2-when { width: 44px; }
+
+/* Placeholder screens and the River link */
+#pv2 .pv2-slot {
+  display: flex; align-items: center; justify-content: space-between; min-height: 44px;
+  border-top: 1px solid #1b2745; font-size: 14px; color: #70829d;
+}
+#pv2 a.pv2-slot { color: #14b8a6; }
+
+/* ── Dots ───────────────────────────────────────────────────────────────── */
+#pv2 .pv2-dots { flex: none; display: flex; justify-content: center; align-items: center; gap: 10px; height: 34px; }
+#pv2 .pv2-dotrow { display: flex; gap: 6px; }
+#pv2 .pv2-dotrow i { width: 6px; height: 6px; border-radius: 3px; background: #223258; }
+#pv2 .pv2-dotrow i.on { width: 18px; background: #14b8a6; }
+#pv2 .pv2-more { font-size: 12px; color: #70829d; }
+
+/* ── Book ───────────────────────────────────────────────────────────────── */
+#pv2 .pv2-book {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+#pv2 .pv2-book > :not(.pv2-grow) { flex: none; }
+#pv2 .pv2-close { min-width: 44px; min-height: 44px; display: flex; align-items: center; justify-content: flex-end; color: #8b98ad; }
+#pv2 .pv2-today { font-size: 34px; color: #7CFF6B; line-height: 1; }
+#pv2 .pv2-three { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+#pv2 .pv2-three > span { display: flex; flex-direction: column; gap: 2px; }
+#pv2 .pv2-fig { font-size: 17px; color: #e2e8f0; }
+#pv2 .pv2-risk { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid #1b2745; padding-top: 14px; }
+#pv2 .pv2-risk-row { display: flex; align-items: center; gap: 10px; }
+#pv2 .pv2-risk-when { font-size: 13px; color: #8b98ad; width: 78px; flex: none; }
+#pv2 .pv2-risk-amt { font-size: 13px; width: 44px; text-align: right; }
+#pv2 .pv2-risk-bar { flex: 1; height: 10px; border-radius: 5px; background: #223258; position: relative; display: block; }
+#pv2 .pv2-risk-bar i { position: absolute; left: 0; top: 0; height: 10px; border-radius: 5px; background: #8b98ad; }
+#pv2 .pv2-warnline { font-size: 14px; color: #f5a524; border-top: 1px solid #1b2745; padding-top: 12px; }
+#pv2 .pv2-primary {
+  min-height: 56px; width: 100%; background: #14b8a6; border-radius: 12px; padding: 0 18px;
+  display: flex; align-items: center; justify-content: space-between; color: #050810;
+}
+#pv2 .pv2-secondary {
+  min-height: 48px; width: 100%; border: 1px solid #1b2745; border-radius: 12px; padding: 0 18px;
+  display: flex; align-items: center; justify-content: space-between; color: #8b98ad; font-size: 14px;
+}
+
+#pv2 .pv2-toast {
+  position: absolute; left: 50%; bottom: 48px; transform: translateX(-50%); /* clear of the footnote */
+  background: #0d152b; border: 1px solid #223258; border-radius: 999px;
+  padding: 10px 18px; font-size: 14px; color: #e2e8f0; white-space: nowrap;
+}
+#pv2 .pv2-toast:empty { display: none; }
+
+/* ── Bottom bar ─────────────────────────────────────────────────────────── */
+#pv2 .pv2-nav {
+  flex: none; display: flex; align-items: stretch;
+  background: #0d152b; border-top: 1px solid #1b2745;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+#pv2 .pv2-deck {
+  flex: 1 1 0; min-width: 0; min-height: 56px; display: flex; align-items: center; justify-content: center;
+  color: #70829d; font-size: 11px; letter-spacing: 1.4px; border-top: 2px solid transparent;
+}
+#pv2 .pv2-deck[aria-current="page"] { color: #14b8a6; border-top-color: #14b8a6; background: rgba(20, 184, 166, 0.07); }
+#pv2 .pv2-nav button.pv2-bookbtn {
+  flex: none; width: 92px; min-height: 44px; margin: 6px 10px 6px 4px;
+  border: 1px solid #223258; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  color: #e2e8f0; font-size: 11px; letter-spacing: 1.4px;
+}
+#pv2 .pv2-nav button.pv2-bookbtn[aria-current="page"] { border-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: #14b8a6; }

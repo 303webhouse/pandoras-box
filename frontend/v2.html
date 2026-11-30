@@ -401,5 +401,20 @@
         document.body.appendChild(s);
       })();
     </script>
+    <script>
+      /* R-IV.1542: the phone redesign skeleton (MOCK), behind ?phone=v2. Without that flag this
+         returns at once: no file is fetched and nothing on the page is touched. With it, the new
+         screens show only at 768px or narrower. The script waits for its stylesheet, so the
+         new screens are never shown unstyled. */
+      (function () {
+        if (new URLSearchParams(location.search).get('phone') !== 'v2') return;
+        var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=1';
+        l.onload = function () {
+          var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=1';
+          document.body.appendChild(s);
+        };
+        document.head.appendChild(l);
+      })();
+    </script>
 </body>
 </html>
