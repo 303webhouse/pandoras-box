@@ -2285,14 +2285,13 @@
   let saveTimer = null;
   let saveArmed = false;
 
-  // T1.1 — mobile collapse contract. 768px matches the CSS breakpoint exactly:
-  // GridStack's breakpoint test is `width <= bp.w`, same as @media (max-width:768px).
+  // T1.1 — mobile collapse contract. 768px matches the CSS breakpoint exactly.
+  // At or below it the board is locked and stacked; the grid itself keeps twelve columns (R-IV.1544).
   const MOBILE_MAX_W = 768;
   const MOBILE_MQ = window.matchMedia('(max-width: ' + MOBILE_MAX_W + 'px)');
 
-  // Explicit phone stack order. GridStack's layout:'list' sorts by SAVED y/x, not
-  // DOM order, so without this map the phone order would be dictated by whatever
-  // desktop arrangement happens to be persisted. All 11 tiles are listed — no tile
+  // Explicit phone stack order. Neither DOM order nor the saved desktop arrangement should
+  // decide what a phone shows first, so this map does. All 11 tiles are listed — no tile
   // is silently dropped from the mobile deck (Ruling 6).
   const MOBILE_ORDER = [
     // R-IV.1186(b): PHONE-FIRST means second, not last. An unlisted tile sorts AFTER the
@@ -2325,6 +2324,7 @@
     grid.setStatic(collapsed);
     document.body.classList.toggle('is-mobile-grid', collapsed);
     if (collapsed) $('layoutStatus').textContent = 'mobile · layout locked';
+    else if ($('layoutStatus').textContent === 'mobile · layout locked') $('layoutStatus').textContent = '';
   }
 
   // T1.1 — impose MOBILE_ORDER on the collapsed stack.
@@ -3655,17 +3655,10 @@
     grid = GridStack.init({
       column: 12, cellHeight: 46, margin: 7, handle: '.tile-grip', float: false,
       resizable: { handles: 'e, se, s, sw, w' },
-      // T1.1 — collapse to one column at <=768px.
-      // breakpointForWindow:true is REQUIRED: without it GridStack measures the grid
-      // element's clientWidth rather than the viewport, so the JS collapse and the CSS
-      // media query fire at different widths. layout:'list' must be explicit — the
-      // 11.1.2 default is 'moveScale', which scales tiles into one column by ratio
-      // instead of stacking them in reading order.
-      columnOpts: {
-        breakpointForWindow: true,
-        layout: 'list',
-        breakpoints: [{ w: MOBILE_MAX_W, c: 1 }],
-      },
+      // R-IV.1544: NO columnOpts. The grid stays twelve columns at every width; at 768px and
+      // narrower the stylesheet stacks the tiles by itself and applyMobileOrder() sets the order.
+      // GridStack's one-column mode gave back widths but not positions when the window widened,
+      // and the page then saved that over the one layout row (a phone turned sideways did it).
     });
 
     // Lock interaction before the first await, so a phone cannot drag or resize
