@@ -624,25 +624,50 @@ REGIME_TIME = (21, 30)
 _regime_attempted_at: dict = {}
 
 
-# S8 (R-IV.361). 15:45 ET is a CHOICE: late enough that the session's IV is
-# meaningful, early enough that quotes are still live. A post-close capture would
-# record stale, wide, untradeable spreads -- and would look like data.
-S8_SNAPSHOT_TIME = (15, 45)
+# S8 (R-IV.361, R-IV.1536(h)). Normal capture at 15:45 ET; on early-close days at 12:45 ET.
+# Source-of-truth for capture times moved to option_chain_snapshot.py constants; imported here.
 S8_RETRY_UNTIL_HOUR_ET = 17              # quotes are worthless much past this
 S8_RETRY_EVERY_S = 10 * 60
 _s8_attempted_at: dict = {}
 
 
+def _s8_capture_time(session_date) -> tuple:
+    """(hour, minute) ET for the S8 capture on `session_date`.
+
+    Returns 12:45 on early-close days (R-IV.1536(h)) and 15:45 on normal session days.
+    Past CALENDAR_LAST_DATE falls back to 15:45.
+    """
+    from jobs.market_calendar import CALENDAR_LAST_DATE, early_close_time
+    from jobs.option_chain_snapshot import CAPTURE_TIME_EARLY_CLOSE_ET, CAPTURE_TIME_ET
+    if session_date <= CALENDAR_LAST_DATE and early_close_time(session_date) is not None:
+        return CAPTURE_TIME_EARLY_CLOSE_ET
+    return CAPTURE_TIME_ET
+
+
 async def _maybe_run_s8(et, key_prefix: str) -> None:
-    """Capture the chain if this session has not been captured. Never raises."""
+    """Capture the chain if this session has not been captured. Never raises.
+
+    Skips on full market closures; uses 12:45 ET on early-close days (R-IV.1536(h)).
+    """
     from jobs.job_runs import has_completed
+    from jobs.market_calendar import CALENDAR_LAST_DATE, is_market_holiday
     from jobs.option_chain_snapshot import JOB_NAME as S8_JOB
+
+    today = et.date()
+    # Skip on a full market closure.
+    if today <= CALENDAR_LAST_DATE and is_market_holiday(today):
+        return
+
+    # Only attempt at or after the session-appropriate capture time.
+    sh, sm = _s8_capture_time(today)
+    if (et.hour, et.minute) < (sh, sm):
+        return
 
     last = _s8_attempted_at.get(key_prefix)
     if last is not None and (et - last).total_seconds() < S8_RETRY_EVERY_S:
         return
     try:
-        done = await has_completed(S8_JOB, et.date())
+        done = await has_completed(S8_JOB, today)
     except Exception as exc:
         logger.warning("[s8] completion check failed: %s", exc)
         done = None
@@ -651,7 +676,7 @@ async def _maybe_run_s8(et, key_prefix: str) -> None:
     _s8_attempted_at[key_prefix] = et
     if last is not None:
         logger.warning("[s8] RETRY for %s (completed=%s)", key_prefix, done)
-    await _record(S8_JOB, _run_s8, session_date=et.date())
+    await _record(S8_JOB, _run_s8, session_date=today)
 
 
 async def _run_s8():
@@ -1037,8 +1062,9 @@ async def stable_engine_loop():
                 # the SAME completion-backed retry as the nightly rather than a
                 # one-shot window -- for a collector, "we tried once" is the one
                 # outcome that cannot be repaired.
-                sh, sm = S8_SNAPSHOT_TIME
-                if (et.hour, et.minute) >= (sh, sm) and et.hour <= S8_RETRY_UNTIL_HOUR_ET:
+                # _maybe_run_s8 handles its own time gate (12:45 or 15:45 depending on
+                # whether today is an early-close day) and skips full market closures.
+                if et.hour <= S8_RETRY_UNTIL_HOUR_ET:
                     await _maybe_run_s8(et, key_prefix)
 
                 # ── Nightly recompute — R-IV.360(1), RETRY ───────────────────

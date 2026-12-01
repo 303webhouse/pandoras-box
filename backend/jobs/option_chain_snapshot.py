@@ -42,6 +42,14 @@ DTE_MAX = 45
 UW_CONTRACT_CAP = 500          # the documented per-call ceiling (uw_api.py:783-789)
 JOB_NAME = "option_chain_snapshot"
 
+#: When to capture on a normal session day. R-IV.361: "late enough that the session's IV is
+#: meaningful, early enough that quotes are still live."
+CAPTURE_TIME_ET = (15, 45)
+
+#: On an early-close day (13:00 ET close) the capture runs at 12:45 ET instead (R-IV.1536(h)):
+#: same rationale — late enough for meaningful IV, early enough for live quotes.
+CAPTURE_TIME_EARLY_CLOSE_ET = (12, 45)
+
 
 def _dte(expiry: date, today: date) -> int:
     return (expiry - today).days

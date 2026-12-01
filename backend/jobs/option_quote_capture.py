@@ -262,12 +262,29 @@ def due_slot(now_et: datetime) -> Optional[time]:
     wide, stale, untradeable -- stamped as the 15:30 snapshot. That is not a late capture, it
     is a fabricated one, and nothing downstream could tell the difference. Same reasoning as
     the uncached fetch: a quote is only evidence about the moment it was published.
+
+    Calendar awareness (R-IV.1524(f), R-IV.1529): on a full market closure this returns None.
+    On an early-close day no slot at or after the early-close time (13:00 ET) is returned,
+    and the closing-book slot (15:59) is excluded. Past CALENDAR_LAST_DATE falls back to the
+    weekday rule (R-IV.1536(g)).
     """
+    from jobs.market_calendar import (
+        CALENDAR_LAST_DATE, early_close_time, is_market_holiday,
+    )
+    d = now_et.date()
     if now_et.weekday() >= 5:
         return None
+    # Full holiday: no capture at all.
+    if d <= CALENDAR_LAST_DATE and is_market_holiday(d):
+        return None
+    # Early-close cap: no slot at or after the early close time.
+    ec = early_close_time(d) if d <= CALENDAR_LAST_DATE else None
     t = now_et.time()
     due = None
     for s in SLOT_TIMES_ET:
+        # Exclude slots at or after the early-close time (R-IV.1529(b)).
+        if ec is not None and s >= ec:
+            break
         if t >= s:
             due = s
         else:
@@ -917,11 +934,29 @@ async def capture_status() -> dict:
     # reported `slots_missed: []` no matter how many slots had actually been lost. The quietest
     # possible reading of a totally failed session, at exactly the hour someone would look.
     #
-    # A slot is EXPECTED once its time has passed on a weekday, whether or not it can still be
-    # captured. Only then does `slots_missed` mean what its name says.
-    is_session_day = now_et.weekday() < 5
-    expected = ([s.strftime("%H:%M") for s in SLOT_TIMES_ET if now_et.time() >= s]
-                if is_session_day else [])
+    # A slot is EXPECTED once its time has passed on a trading day, whether or not it can still
+    # be captured. Only then does `slots_missed` mean what its name says.
+    # Calendar awareness (R-IV.1529(d)): holidays have zero expected slots; early-close days
+    # expect only slots before the early-close time (13:00 ET). Past CALENDAR_LAST_DATE falls
+    # back to the weekday rule.
+    from jobs.market_calendar import (
+        CALENDAR_LAST_DATE, early_close_time, is_market_holiday,
+        calendar_expiry_state,
+    )
+    today = now_et.date()
+    cal_state = calendar_expiry_state(today)
+    if today <= CALENDAR_LAST_DATE and is_market_holiday(today):
+        is_session_day = False
+    else:
+        is_session_day = now_et.weekday() < 5
+    ec = early_close_time(today) if today <= CALENDAR_LAST_DATE else None
+    if is_session_day:
+        expected = [
+            s.strftime("%H:%M") for s in SLOT_TIMES_ET
+            if now_et.time() >= s and (ec is None or s < ec)
+        ]
+    else:
+        expected = []
 
     # THE STORED ROWS ARE THE TRUTH; `_slots_done` IS A PROXY THAT RESETS ON RESTART.
     # Railway restarts on every deploy, so a deploy at 13:00 would empty the in-memory set and
@@ -948,7 +983,7 @@ async def capture_status() -> dict:
         source = "memory (db unreadable: %s)" % type(exc).__name__
 
     missed = [s for s in expected if s not in captured]
-    return {
+    result = {
         "job": JOB_NAME,
         "caller_tag": CALLER_TAG,
         "session_et_date": _session_et_date,
@@ -964,3 +999,8 @@ async def capture_status() -> dict:
         "tag_registered": tag_is_registered(),
         "last_slot": dict(_last_result) if _last_result else None,
     }
+    # Calendar expiry warning (R-IV.1536(g)): surface to /health when approaching or past the
+    # list end so a renewer knows before jobs silently revert to weekday-only logic.
+    if cal_state != "ok":
+        result["calendar_state"] = cal_state
+    return result

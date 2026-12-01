@@ -806,15 +806,16 @@ async def lifespan(app: FastAPI):
     # UW flow poller: populate flow_events every 5 min during market hours (ZEUS 1A.0)
     async def uw_flow_poller_loop():
         """Poll UW per-ticker flow and write to flow_events every 5 min."""
-        import pytz
         from datetime import datetime as dt_cls
+        from zoneinfo import ZoneInfo
+        from jobs.market_calendar import in_market_hours
 
         await asyncio.sleep(120)  # 2 min after startup (let DB connections settle)
 
         while True:
             try:
-                et = dt_cls.now(pytz.timezone("America/New_York"))
-                if et.weekday() < 5 and 9 <= et.hour < 16:
+                et = dt_cls.now(ZoneInfo("America/New_York"))
+                if in_market_hours(et):
                     from jobs.uw_flow_poller import run_flow_poller
                     await run_flow_poller()
                 else:
@@ -831,22 +832,18 @@ async def lifespan(app: FastAPI):
         fires ONCE per episode (Redis latch) and sends a recovery alert on heal.
         """
         import json as _json
-        from datetime import datetime as _dt, time as _t, timezone as _tz
+        from datetime import datetime as _dt, timezone as _tz
         from zoneinfo import ZoneInfo
+        from jobs.market_calendar import in_market_hours as _in_market_hours
 
         STALE_S = 900            # matches the uw:flow TTL that governs flow_data_available
         LATCH_KEY = "alarm:flow_dead:active"
         LATCH_TTL = 7200         # ~2h — one alarm per dead episode, not per cycle
 
         def _in_rth() -> bool:
-            # Strict 09:30–16:00 ET (NOT api/sectors._is_market_hours, which runs to
-            # ~16:30 and would false-alarm daily after the poller stops at 16:00).
-            # No half-day calendar: early-close days (~3-4/yr) may throw one false
-            # "feed dead" in the after-close window. Known, acceptable.
-            now = _dt.now(ZoneInfo("America/New_York"))
-            if now.weekday() >= 5:
-                return False
-            return _t(9, 30) <= now.time() <= _t(16, 0)
+            # Shared session condition with the flow poller (R-IV.1536(h)):
+            # respects holidays and early closes — no post-13:00 false alarms on half-days.
+            return _in_market_hours(_dt.now(ZoneInfo("America/New_York")))
 
         await asyncio.sleep(180)  # let the poller seed uw:flow:* first
 

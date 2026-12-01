@@ -160,11 +160,15 @@ BAND_FROM_ET = time(10, 0)
 BAND_MARGIN_FRACTION = 0.005
 #: 390 minutes a session x 252 sessions a year: the registration's trading-time year.
 BAND_YEAR_MINUTES = 390 * 252
-#: Half days, close 13:00 ET (= f_export.EARLY_CLOSES = triton_r.HALF_DAYS). The market
-#: calendar does not model early closes, so the list is kept here, beside its one reader.
-EARLY_CLOSES: Dict[date, time] = {date(2026, 11, 27): time(13, 0),
-                                  date(2026, 12, 24): time(13, 0)}
-SESSION_CLOSE_ET = time(16, 0)
+#: SESSION_CLOSE_ET and early-close lookup now delegate to market_calendar (R-IV.1529(c)).
+#: EARLY_CLOSES is kept as an alias so session_close_et() (called by tau_minutes and
+#: the band computation) keeps working unchanged.
+from jobs.market_calendar import (  # noqa: E402  (import mid-module is intentional here)
+    EARLY_CLOSE_DATES as _EARLY_CLOSE_DATES,
+    EARLY_CLOSE_ET as _EARLY_CLOSE_ET,
+    SESSION_CLOSE_ET,
+)
+EARLY_CLOSES: Dict[date, time] = {d: _EARLY_CLOSE_ET for d in _EARLY_CLOSE_DATES}
 
 SPOT_FROM_PARITY = "parity"      # median of K + call_mid - put_mid over the 3 strikes nearest ATM
 SPOT_FROM_ATM = "atm_strike"     # no two-sided pair: the ATM strike itself, and labelled so
@@ -335,12 +339,25 @@ def slot_allowance(calls_used: int, slots_remaining: int, ceiling: int) -> int:
 
 
 def due_slot(now_et: datetime) -> Optional[time]:
-    """The slot this instant belongs to, or None. Bounded grace; see SLOT_GRACE_MINUTES."""
+    """The slot this instant belongs to, or None. Bounded grace; see SLOT_GRACE_MINUTES.
+
+    Calendar awareness (R-IV.1524(f), R-IV.1529): on a full market closure this returns None.
+    On an early-close day no slot at or after the early-close time (13:00 ET) is returned.
+    Past CALENDAR_LAST_DATE falls back to the weekday rule (R-IV.1536(g)).
+    """
+    from jobs.market_calendar import CALENDAR_LAST_DATE, is_market_holiday
+    d = now_et.date()
     if now_et.weekday() >= 5:
         return None
+    if d <= CALENDAR_LAST_DATE and is_market_holiday(d):
+        return None
+    # Early-close cap: session_close_et() returns 13:00 on those days.
+    close = session_close_et(d)
     t = now_et.time()
     due = None
     for s in SLOT_TIMES_ET:
+        if s >= close:
+            break
         if t >= s:
             due = s
         else:
@@ -890,9 +907,25 @@ async def capture_status() -> dict:
     now_et = datetime.now(timezone.utc).astimezone(ET)
     block = preflight()
 
-    is_session_day = now_et.weekday() < 5
-    expected = ([s.strftime("%H:%M") for s in SLOT_TIMES_ET if now_et.time() >= s]
-                if is_session_day and block is None else [])
+    # Calendar awareness (R-IV.1529(d)): holidays expect zero slots; early-close days expect
+    # only slots before the early-close time. Past CALENDAR_LAST_DATE falls back to weekday rule.
+    from jobs.market_calendar import (
+        CALENDAR_LAST_DATE, early_close_time, is_market_holiday, calendar_expiry_state,
+    )
+    today = now_et.date()
+    cal_state = calendar_expiry_state(today)
+    if today <= CALENDAR_LAST_DATE and is_market_holiday(today):
+        is_session_day = False
+    else:
+        is_session_day = now_et.weekday() < 5
+    ec = early_close_time(today) if today <= CALENDAR_LAST_DATE else None
+    if is_session_day and block is None:
+        expected = [
+            s.strftime("%H:%M") for s in SLOT_TIMES_ET
+            if now_et.time() >= s and (ec is None or s < ec)
+        ]
+    else:
+        expected = []
 
     captured, source = set(_slots_done), "memory"
     if block is None:
@@ -926,4 +959,6 @@ async def capture_status() -> dict:
         "calls_used_session": _calls_used,
         "ceiling": session_ceiling(),
         "last_slot": dict(_last_result) if _last_result else None,
+        # Calendar expiry warning (R-IV.1536(g)): surfaced when approaching or past the list end.
+        **( {"calendar_state": cal_state} if cal_state != "ok" else {} ),
     }
