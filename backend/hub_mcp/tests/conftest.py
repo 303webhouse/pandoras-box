@@ -17,6 +17,11 @@ _BACKEND = Path(__file__).resolve().parent.parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+# R-IV.1545(e): before any application module. Nothing in this run may reach anything live.
+from tests._sandbox import install, pytest_collection_finish, pytest_terminal_summary  # noqa: E402,F401
+
+install()
+
 # OAuth env MUST be set before any test imports hub_mcp.server, because
 # the FastMCP instance + OAuthProxy routes are built at import time. If
 # OAuth env is missing, build_oauth_provider() returns None and the

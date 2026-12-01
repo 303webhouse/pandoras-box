@@ -6,6 +6,12 @@ no live Postgres or Redis connections required.
 Phase 0G — test infrastructure.
 """
 import os
+
+# R-IV.1545(e): FIRST, before any application module. Nothing in this run may reach anything live.
+from tests._sandbox import install, pytest_collection_finish, pytest_terminal_summary  # noqa: F401
+
+install()
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 

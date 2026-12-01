@@ -1,0 +1,3 @@
+# the stand-in must keep its own line endings or the shell cannot run it
+railway text eol=lf
+railway.cmd text eol=crlf
