@@ -22,7 +22,7 @@ import secret_scan as ss  # noqa: E402
 
 @pytest.mark.parametrize("line,label", [
     ('db = "postgresql://user:hunter2hunter2hunter2@h:5432/d"', "database URL"),
-    ('u = "postgres://postgres:sioMAUjhdgNYWwZMZbkbcSya@trolley.proxy.rlwy.net:25012/railway"',
+    ('u = "postgres://postgres:MadeUpPasswordForTest001@made-up-host.invalid:11111/railway"',
      "the exact shape that leaked"),
     ('h = "https://discord.com/api/webhooks/123456789012345678/'
      'abcdefghijklmnopqrstuvwxyz0123456789"', "Discord webhook"),
