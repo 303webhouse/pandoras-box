@@ -102,8 +102,12 @@ def force_dead(environ) -> None:
     for name in list(environ):
         if name in OTHER_VARS or name in URL_VARS:
             continue
-        if any(part in name.upper() for part in SECRET_NAME_PARTS):
-            environ[name] = "http://localhost:9/hook" if "WEBHOOK_URL" in name or "DISCORD_WEBHOOK" in name else "made-up-by-the-test-sandbox"
+        upper = name.upper()
+        # A webhook is known by its VALUE too: DISCORD_SIGNALS_WEBHOOK carries none of the name parts.
+        if "WEBHOOK" in upper and environ[name].lower().startswith("http"):
+            environ[name] = "http://localhost:9/hook"
+        elif upper.startswith("NTFY_") or any(part in upper for part in SECRET_NAME_PARTS):
+            environ[name] = "made-up-by-the-test-sandbox"
     for name in PROXY_VARS:  # libcurl, requests and child processes honour these
         environ[name] = "http://127.0.0.1:9"
     environ["NO_PROXY"] = environ["no_proxy"] = "localhost,127.0.0.1,::1,testserver"
