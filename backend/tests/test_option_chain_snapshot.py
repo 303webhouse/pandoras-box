@@ -107,10 +107,14 @@ def test_raw_count_is_the_pre_filter_count():
 
 
 def test_capture_time_is_inside_rth():
-    """A post-close capture records stale, wide, untradeable spreads that look like data."""
+    """A post-close capture records stale, wide, untradeable spreads that look like data.
+    Since R-IV.1551 there are two times: a normal session and a 13:00 half day."""
+    from datetime import date
     from jobs import stable_jobs as sj
-    h, m = sj.S8_SNAPSHOT_TIME
-    assert (9, 30) < (h, m) < (16, 0)
+    assert (9, 30) < s8.CAPTURE_TIME_ET < (16, 0)
+    assert (9, 30) < s8.CAPTURE_TIME_EARLY_CLOSE_ET < (13, 0)
+    assert sj._s8_capture_time(date(2026, 10, 26)) == s8.CAPTURE_TIME_ET
+    assert sj._s8_capture_time(date(2026, 11, 27)) == s8.CAPTURE_TIME_EARLY_CLOSE_ET
 
 
 def test_tickers_and_window_are_the_spec():
