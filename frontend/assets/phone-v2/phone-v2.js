@@ -24,6 +24,7 @@
   }
 
   var NOT_WIRED = '<span class="pv2-lead pv2-notwired">Not wired yet</span>';
+  var LOADING = '<span class="pv2-lead pv2-notwired">Loading</span>';
 
   /* ── Home: three answers ─────────────────────────────────────────────── */
   function answer(goto, label, body) {
@@ -42,7 +43,7 @@
   function homeScreen() {
     if (!MOCK) {
       return '<div class="pv2-screen pv2-home" role="group" aria-label="Home">'
-        + answer(1, 'THE MARKET', NOT_WIRED)
+        + answer(1, 'THE MARKET', '<span class="pv2-stack" data-pv2-home="market">' + LOADING + '</span>')
         + answer(3, 'WHAT OPTIONS CHARGE', NOT_WIRED)
         + answer(5, 'WHAT\'S NEXT', NOT_WIRED)
         + CLASSIC_LINK
@@ -79,7 +80,7 @@
   }
 
   function swipeScreen(n, card) {
-    return '<div class="pv2-screen" role="group" aria-label="' + SCREENS[n] + '">' + pills(n)
+    return '<div class="pv2-screen" data-pv2-n="' + n + '" role="group" aria-label="' + SCREENS[n] + '">' + pills(n)
       + '<section class="pv2-card">' + card + '</section></div>';
   }
 
@@ -125,7 +126,7 @@
       + '<div class="pv2-main">'
       + '<div class="pv2-track">'
       + homeScreen()
-      + swipeScreen(1, MOCK ? mockMarketCard() : notWiredCard(1))
+      + swipeScreen(1, MOCK ? mockMarketCard() : '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET</span>' + LOADING + '</div>')
       + swipeScreen(2, notWiredCard(2))
       + swipeScreen(3, notWiredCard(3))
       + swipeScreen(4, notWiredCard(4))
@@ -141,6 +142,196 @@
       + '<a class="pv2-deck pv2-mono" href="/app/analytics">ABACUS</a>'
       + '<button type="button" class="pv2-bookbtn pv2-mono" data-pv2-book><svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3h10M2 7h10M2 11h6"/></svg>BOOK</button>'
       + '</nav>';
+  }
+
+  /* ── Live data (R-IV.1566(d)(e)(g)) ──────────────────────────────────────
+     Only routes the desktop tiles already read, through the page's own apiFetch. A failed,
+     degraded or stale read is drawn as NO DATA with the reason: never an old value as if current.
+     Each rule below mirrors the desktop tile it names, so the two screens cannot disagree. */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  /* Naive timestamps from this backend are UTC (v2.js isoUtc). */
+  function isoUtc(s) {
+    if (!s) return null;
+    s = String(s);
+    return /[zZ]$|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z';
+  }
+  function getJson(u) {
+    var f = window.__v2 && window.__v2.apiFetch;
+    return (f ? f(u) : fetch(u, { credentials: 'same-origin', cache: 'no-store' })).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+  function settle(p) { return p.then(function (v) { return v; }, function () { return null; }); }
+  function signed(v, dp) { return (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(dp); }
+  function upDown(v) { return v > 0 ? 'pv2-up' : v < 0 ? 'pv2-down' : ''; }
+  var ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric' });
+  function ageOf(iso) {
+    var t = Date.parse(isoUtc(iso));
+    if (!Number.isFinite(t)) return null;
+    var m = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (m < 60) return m + ' min old';
+    if (m < 24 * 60) return Math.round(m / 60) + ' h old';
+    return 'from ' + ET_DAY.format(new Date(t));
+  }
+  /* A stored session date (no clock): noon UTC is the same calendar day in New York. */
+  function closeOf(day) { return day ? 'close of ' + ET_DAY.format(new Date(day + 'T12:00:00Z')) : ''; }
+  /* The desktop's freshness bound for these reads (vintageChip freshBoundSec 900), in session only. */
+  function staleInSession(p) {
+    return p && p.market_session === 'regular' && Number(p.data_age_seconds) > 900;
+  }
+
+  function noDataCard(label, why) {
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">' + label + '</span>'
+      + '<span class="pv2-word pv2-orbit pv2-nodata">NO DATA</span>'
+      + '<span class="pv2-say">' + esc(why) + '</span></div></section>';
+  }
+
+  /* Small bars from zero, capped (the desktop Sectors vs SPY tile draws the same, SV_CAP 2.0). */
+  function bars(rows, cap) {
+    return '<div class="pv2-bars" role="img" aria-label="'
+      + esc(rows.map(function (r) { return r.sym + ' ' + signed(r.v, 2) + '%'; }).join(', ')) + '">'
+      + rows.map(function (r) {
+        var w = Math.min(Math.abs(r.v), cap) / cap * 50;
+        var st = r.v >= 0 ? 'left:50%;width:' + w.toFixed(2) + '%;background:#7CFF6B'
+          : 'left:' + (50 - w).toFixed(2) + '%;width:' + w.toFixed(2) + '%;background:#ff5c33';
+        return '<div class="pv2-bars-row"><span class="pv2-bars-sym pv2-mono">' + esc(r.sym) + '</span>'
+          + '<span class="pv2-bars-track"><i style="' + st + '"></i></span></div>';
+      }).join('') + '</div>';
+  }
+
+  /* The regime word: /api/stable/regime-strategy, the Strategy card's own read and colours. */
+  var RS_LIME = ['uptrend', 'melt_up', 'recovery'];
+  var RS_VERMILION = ['breakdown', 'bear_market', 'bear_market_rally', 'crash_liquidation'];
+  function regimeView(s) {
+    if (!s) return { ok: false, why: 'The regime read failed.' };
+    if (s.available === false) return { ok: false, why: s.unavailable_reason || 'No regime label is stored.' };
+    var fr = s.data_freshness || {};
+    if (fr.stale) {
+      return { ok: false, why: 'The regime data is stale: its newest bar is ' + (fr.newest_bar || 'unknown')
+        + (fr.lag_sessions != null ? ', ' + fr.lag_sessions + ' sessions behind.' : '.') };
+    }
+    if (!s.regime_label) return { ok: false, why: 'No regime label is stored.' };
+    var color = RS_LIME.indexOf(s.regime_key) !== -1 ? '#7CFF6B'
+      : RS_VERMILION.indexOf(s.regime_key) !== -1 ? '#ff5c33' : '#8b98ad';
+    var r = s.ma200_row || {};
+    var row = r.available && (r.side === 'ABOVE' || r.side === 'BELOW') && Number.isFinite(Number(r.pct)) ? r : null;
+    return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close) };
+  }
+  function ma200Line(r) {
+    return 'SPY is ' + (r.side === 'BELOW' ? 'below' : 'above') + ' its 200-day line'
+      + (r.sessions != null ? ' for ' + r.sessions + ' session' + (r.sessions === 1 ? '' : 's') : '') + '.';
+  }
+  function regimeCard(v) {
+    if (!v.ok) return noDataCard('THE MARKET', v.why);
+    var r = v.row;
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">THE MARKET</span>'
+      + '<span class="pv2-word pv2-orbit" style="color:' + v.color + '">' + esc(v.word) + '</span>'
+      + (r ? '<span class="pv2-say">' + esc(ma200Line(r)) + '</span>' : '') + '</div>'
+      + (r ? '<div class="pv2-split"><span class="pv2-q">SPY vs its 200-day</span><span class="pv2-mono '
+        + (r.side === 'BELOW' ? 'pv2-down' : 'pv2-up') + '" style="font-size:20px">' + signed(Number(r.pct), 1) + '%</span></div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(v.age) + '</span></section>';
+  }
+
+  /* The index tile: /api/stable/index-strip, `value` = the day's % change; `incoherent` is skipped. */
+  var IX_ORDER = ['SPY', 'QQQ', 'IWM', 'DIA', 'RSP', 'SMH'];
+  function indexView(ix) {
+    if (!ix) return { ok: false, why: 'The index read failed.' };
+    if (ix.degraded) return { ok: false, why: 'The index feed reports itself degraded.' };
+    if (ix.flatline) return { ok: false, why: 'The index feed has stopped moving.' };
+    if (staleInSession(ix)) return { ok: false, why: 'The index feed is ' + ageOf(ix.as_of) + ' during the session.' };
+    var bad = ix.incoherent || [];
+    var rows = [];
+    IX_ORDER.forEach(function (sym) {
+      var r = (ix.indices || []).filter(function (x) { return x.symbol === sym; })[0];
+      if (r && r.value != null && Number.isFinite(Number(r.value)) && bad.indexOf(sym) === -1) rows.push({ sym: sym, v: Number(r.value) });
+    });
+    var spy = rows.filter(function (r) { return r.sym === 'SPY'; })[0];
+    if (!spy) return { ok: false, why: 'There is no trustworthy SPY reading.' };
+    return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: ix.market_session === 'regular' };
+  }
+  function indexCard(v) {
+    if (!v.ok) return noDataCard('INDEXES', v.why);
+    var others = v.rows.filter(function (r) { return r.sym === 'QQQ' || r.sym === 'IWM'; });
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">INDEXES</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono ' + upDown(v.spy) + '">' + signed(v.spy, 2) + '%</span>'
+      + '<span class="pv2-say">SPY ' + (v.open ? 'today' : 'on the day') + '</span></span></div>'
+      + bars(v.rows, 2.0)
+      + (others.length ? '<div class="pv2-chips">' + others.map(function (r) {
+        return '<span class="pv2-chip pv2-mono ' + upDown(r.v) + '">' + r.sym + ' ' + signed(r.v, 2) + '%</span>';
+      }).join('') + '</div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(v.age || '') + (v.open ? '' : ' · market closed') + '</span></section>';
+  }
+
+  /* Sectors vs SPY: each sector's last 1-day % minus SPY's (v2.js renderSectorBars). */
+  function sectorView(d, ix) {
+    if (!d || !d.sectors || d.degraded) return { ok: false, why: 'The sector feed is unavailable.' };
+    if (staleInSession(d)) return { ok: false, why: 'The sector feed is ' + ageOf(d.as_of) + ' during the session.' };
+    var spyRow = ix && (ix.indices || []).filter(function (r) { return r.symbol === 'SPY'; })[0];
+    var spy = spyRow && spyRow.value != null ? Number(spyRow.value) : null;
+    if (spy == null || !Number.isFinite(spy) || (ix.incoherent || []).indexOf('SPY') !== -1) {
+      return { ok: false, why: 'There is no trustworthy SPY reading to compare the sectors with.' };
+    }
+    var rows = d.sectors.map(function (s) {
+      var ser = s.series || [], last = null;
+      for (var i = ser.length - 1; i >= 0; i--) { if (ser[i] && ser[i].value != null) { last = ser[i]; break; } }
+      return last ? { sym: s.symbol, v: Number(last.value) - spy, ts: last.ts } : null;
+    }).filter(Boolean).sort(function (a, b) { return b.v - a.v; });
+    if (!rows.length) return { ok: false, why: 'No sector readings yet.' };
+    var lastTs = rows.map(function (r) { return Date.parse(isoUtc(r.ts)); }).filter(Number.isFinite)
+      .sort(function (a, b) { return b - a; })[0];
+    var spyTs = Date.parse(isoUtc(spyRow.as_of || ix.as_of));
+    var mixed = Number.isFinite(lastTs) && Number.isFinite(spyTs) && Math.abs(lastTs - spyTs) > 120e3;
+    return { ok: true, rows: rows, beating: rows.filter(function (r) { return r.v > 0; }).length,
+      age: Number.isFinite(lastTs) ? ageOf(new Date(lastTs).toISOString()) : null, mixed: mixed };
+  }
+  function sectorCard(v) {
+    if (!v.ok) return noDataCard('SECTORS VS SPY', v.why);
+    var top = v.rows[0], bot = v.rows[v.rows.length - 1];
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + v.beating + ' of ' + v.rows.length + '</span>'
+      + '<span class="pv2-say">beating SPY today</span></span></div>'
+      + bars(v.rows, 2.0)
+      + '<div class="pv2-chips"><span class="pv2-chip pv2-mono ' + upDown(top.v) + '">' + esc(top.sym) + ' ' + signed(top.v, 2) + '</span>'
+      + '<span class="pv2-chip pv2-mono ' + upDown(bot.v) + '">' + esc(bot.sym) + ' ' + signed(bot.v, 2) + '</span></div>'
+      + '<span class="pv2-age pv2-mono">' + esc(v.mixed ? 'mixed: sector and SPY readings minutes apart' : (v.age || '')) + '</span></section>';
+  }
+
+  /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
+  function homeMarket(rv, iv, sv) {
+    var chips = [];
+    if (iv.ok) chips.push('<span class="pv2-chip pv2-mono ' + upDown(iv.spy) + '">SPY ' + signed(iv.spy, 2) + '%</span>');
+    if (sv.ok) chips.push('<span class="pv2-chip pv2-mono">' + sv.beating + ' of ' + sv.rows.length + ' sectors beat SPY</span>');
+    return (rv.ok
+        ? '<span class="pv2-word pv2-orbit" style="color:' + rv.color + '">' + esc(rv.word) + '</span>'
+          + (rv.row ? '<span class="pv2-say">' + esc(ma200Line(rv.row)) + '</span>' : '')
+        : '<span class="pv2-word pv2-orbit pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(rv.why) + '</span>')
+      + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>';
+  }
+
+  var live = { strat: null, ix: null, div: null };
+  function paintMarket() {
+    var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', regimeCard(rv) + indexCard(iv) + sectorCard(sv));
+    root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv);
+  }
+  function refresh() {
+    if (MOCK || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
+    Promise.all([
+      settle(getJson('/api/stable/regime-strategy')),
+      settle(getJson('/api/stable/index-strip')),
+      settle(getJson('/api/stable/sector-divergence?window=1d')),
+    ]).then(function (r) {
+      live.strat = r[0]; live.ix = r[1]; live.div = r[2];
+      paintMarket();
+    });
   }
 
   /* ── Behaviour ───────────────────────────────────────────────────────── */
@@ -218,6 +409,11 @@
       if (!document.documentElement.classList.contains('pp-open')) { width = 0; realign(); }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
+    if (!MOCK) {
+      setInterval(refresh, 60000);
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+    }
+
     mark(0);
   }
 
@@ -233,6 +429,7 @@
       });
       width = 0;
       realign();
+      refresh();
     } else {
       document.documentElement.classList.remove('pv2-on');
       madeInert.forEach(function (el) { el.removeAttribute('inert'); });

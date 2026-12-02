@@ -10,6 +10,20 @@
 html.pv2-on.pp-open #pv2 { display: none !important; }
 
 #pv2 .pv2-notwired { color: #8b98ad; }
+#pv2 .pv2-nodata { color: #70829d; }
+
+/* Live screens stack several cards; each keeps its own height and the screen scrolls. */
+#pv2 .pv2-screen > .pv2-card.pv2-fit { flex: none; }
+#pv2 .pv2-screen > .pv2-card + .pv2-card { margin-top: 12px; }
+#pv2 .pv2-screen > .pv2-card:last-child { margin-bottom: 12px; }
+
+/* Small bars from a centre zero. */
+#pv2 .pv2-bars { display: flex; flex-direction: column; gap: 6px; }
+#pv2 .pv2-bars-row { display: flex; align-items: center; gap: 10px; min-height: 16px; }
+#pv2 .pv2-bars-sym { width: 40px; flex: none; font-size: 12px; color: #8b98ad; }
+#pv2 .pv2-bars-track { position: relative; flex: 1; height: 8px; border-radius: 4px; background: #131c33; }
+#pv2 .pv2-bars-track::after { content: ''; position: absolute; left: 50%; top: -3px; width: 1px; height: 14px; background: #223258; }
+#pv2 .pv2-bars-track i { position: absolute; top: 0; height: 8px; border-radius: 4px; }
 #pv2 .pv2-classic {
   display: flex; align-items: center; justify-content: center; min-height: 44px;
   font-size: 14px; color: #14b8a6; border: 1px solid #1b2745; border-radius: 10px;
