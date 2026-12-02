@@ -278,3 +278,38 @@ class TestCalendarExpiryState:
     def test_expired_well_after_last_date(self):
         from jobs.market_calendar import calendar_expiry_state
         assert calendar_expiry_state(date(2028, 6, 1)) == "expired"
+
+
+# ---------------------------------------------------------------------------
+# Part 7 — the /health block (R-IV.1554(d)1)
+# ---------------------------------------------------------------------------
+
+class TestCalendarHealthBlock:
+    def test_ok_has_no_message(self):
+        from jobs.market_calendar import calendar_health
+        b = calendar_health(date(2026, 12, 2))
+        assert b["state"] == "ok"
+        assert b["message"] is None
+        assert b["last_date"] == "2027-12-31"
+        assert b["days_left"] == 394
+
+    def test_warning_says_how_many_days(self):
+        from jobs.market_calendar import calendar_health
+        b = calendar_health(date(2027, 11, 1))
+        assert b["state"] == "warning"
+        assert "60 days left" in b["message"]
+
+    def test_expired_says_weekday_rule(self):
+        from jobs.market_calendar import calendar_health
+        b = calendar_health(date(2028, 1, 1))
+        assert b["state"] == "expired"
+        assert "EXPIRED" in b["message"] and "weekday rule" in b["message"]
+
+    def test_health_serves_the_block(self, client):
+        body = client.get("/health").json()
+        assert body["market_calendar"]["state"] in ("ok", "warning", "expired")
+        assert body["market_calendar"]["last_date"] == "2027-12-31"
+
+    def test_block_does_not_degrade_health(self, client):
+        body = client.get("/health").json()
+        assert not any("calendar" in d for d in body.get("degraded_by", []))

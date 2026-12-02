@@ -114,6 +114,28 @@ def calendar_expiry_state(today: Optional[date] = None) -> str:
     return "ok"
 
 
+def calendar_health(today: Optional[date] = None) -> dict:
+    """The /health block (R-IV.1536(g), R-IV.1554(d)1). Never degrades /health by itself."""
+    if today is None:
+        from datetime import datetime, timezone
+        today = datetime.now(timezone.utc).date()
+    state = calendar_expiry_state(today)
+    days_left = (CALENDAR_LAST_DATE - today).days
+    message = None
+    if state == "warning":
+        message = (f"market calendar ends {CALENDAR_LAST_DATE.isoformat()}, {days_left} days left: "
+                   "add the next year's holidays and early closes to backend/jobs/market_calendar.py")
+    elif state == "expired":
+        message = (f"market calendar EXPIRED after {CALENDAR_LAST_DATE.isoformat()}: the quote jobs "
+                   "use the weekday rule and will try to capture on holidays")
+    return {
+        "state": state,
+        "last_date": CALENDAR_LAST_DATE.isoformat(),
+        "days_left": days_left,
+        "message": message,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Convenience query functions
 # ---------------------------------------------------------------------------

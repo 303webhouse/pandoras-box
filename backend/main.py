@@ -2180,6 +2180,12 @@ async def health_check():
     except Exception as _oqge:
         oqg_block = {"state": "ERROR", "reason": str(_oqge)}
 
+    try:
+        from jobs.market_calendar import calendar_health
+        calendar_block = calendar_health()
+    except Exception as _cale:
+        calendar_block = {"state": "ERROR", "reason": str(_cale)}
+
     dpf_block: dict = {}
     try:
         from jobs.darkpool_forward import status as _dpf_status
@@ -2195,6 +2201,7 @@ async def health_check():
         "option_chain_snapshot": s8_block,
         "option_quote_capture": oqc_block,
         "option_quote_grid": oqg_block,
+        "market_calendar": calendar_block,
         "darkpool_forward": dpf_block,
         "uw_quota": uw_quota_block,
         "outcome_resolver": resolver_block,
