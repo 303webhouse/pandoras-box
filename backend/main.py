@@ -2360,12 +2360,37 @@ async def get_bias_data(timeframe: str):
 
     return {"level": "NEUTRAL", "data": {}, "updated_at": None}
 
+_HUB_DEFAULT_HOST = "pandoras-box-production.up.railway.app"
+
+
+def _ws_refusal(websocket: WebSocket) -> str | None:
+    """Why /ws must refuse this handshake, or None to accept it (R-IV.1554(c)1).
+
+    The broadcast carries whole position rows, so it needs the signed-in session cookie,
+    and the Origin must be the hub's own page: a browser sends the cookie on a cross-site
+    WebSocket handshake too, and only the Origin check stops another site riding it.
+    """
+    from utils.session import COOKIE_NAME, verify_session
+    host = os.environ.get("RAILWAY_PUBLIC_DOMAIN") or _HUB_DEFAULT_HOST
+    if websocket.headers.get("origin") != f"https://{host}":
+        return "origin"
+    if not verify_session(websocket.cookies.get(COOKIE_NAME)):
+        return "session"
+    return None
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint for real-time signal updates
     Connects computer, laptop, and phone simultaneously
     """
+    reason = _ws_refusal(websocket)
+    if reason:
+        logger.info("[ws] refused a connection: bad %s", reason)
+        # Closing before accept answers the handshake with HTTP 403.
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket)
     logger.info(f"New WebSocket connection. Total: {len(manager.active_connections)}")
     

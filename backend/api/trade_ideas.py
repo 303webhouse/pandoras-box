@@ -464,7 +464,7 @@ async def get_main_feed():
 
 
 @router.get("/trade-ideas/{signal_id}")
-async def get_trade_idea_detail(signal_id: str):
+async def get_trade_idea_detail(signal_id: str, _=Depends(require_api_key)):
     """Get full detail for a single signal including enrichment and committee data."""
     pool = await get_postgres_client()
     async with pool.acquire() as conn:
