@@ -163,7 +163,7 @@ BAND_YEAR_MINUTES = 390 * 252
 #: SESSION_CLOSE_ET and early-close lookup now delegate to market_calendar (R-IV.1529(c)).
 #: EARLY_CLOSES is kept as an alias so session_close_et() (called by tau_minutes and
 #: the band computation) keeps working unchanged.
-from jobs.market_calendar import (  # noqa: E402  (import mid-module is intentional here)
+from stable_engine.market_calendar import (  # noqa: E402  (import mid-module is intentional here)
     EARLY_CLOSE_DATES as _EARLY_CLOSE_DATES,
     EARLY_CLOSE_ET as _EARLY_CLOSE_ET,
     SESSION_CLOSE_ET,
@@ -343,13 +343,13 @@ def due_slot(now_et: datetime) -> Optional[time]:
 
     Calendar awareness (R-IV.1524(f), R-IV.1529): on a full market closure this returns None.
     On an early-close day no slot at or after the early-close time (13:00 ET) is returned.
-    Past CALENDAR_LAST_DATE falls back to the weekday rule (R-IV.1536(g)).
+    Past CALENDAR_HORIZON falls back to the weekday rule (R-IV.1536(g)).
     """
-    from jobs.market_calendar import CALENDAR_LAST_DATE, is_market_holiday
+    from stable_engine.market_calendar import CALENDAR_HORIZON, is_market_holiday
     d = now_et.date()
     if now_et.weekday() >= 5:
         return None
-    if d <= CALENDAR_LAST_DATE and is_market_holiday(d):
+    if d <= CALENDAR_HORIZON and is_market_holiday(d):
         return None
     # Early-close cap: session_close_et() returns 13:00 on those days.
     close = session_close_et(d)
@@ -908,17 +908,17 @@ async def capture_status() -> dict:
     block = preflight()
 
     # Calendar awareness (R-IV.1529(d)): holidays expect zero slots; early-close days expect
-    # only slots before the early-close time. Past CALENDAR_LAST_DATE falls back to weekday rule.
-    from jobs.market_calendar import (
-        CALENDAR_LAST_DATE, early_close_time, is_market_holiday, calendar_expiry_state,
+    # only slots before the early-close time. Past CALENDAR_HORIZON falls back to weekday rule.
+    from stable_engine.market_calendar import (
+        CALENDAR_HORIZON, early_close_time, is_market_holiday, calendar_expiry_state,
     )
     today = now_et.date()
     cal_state = calendar_expiry_state(today)
-    if today <= CALENDAR_LAST_DATE and is_market_holiday(today):
+    if today <= CALENDAR_HORIZON and is_market_holiday(today):
         is_session_day = False
     else:
         is_session_day = now_et.weekday() < 5
-    ec = early_close_time(today) if today <= CALENDAR_LAST_DATE else None
+    ec = early_close_time(today) if today <= CALENDAR_HORIZON else None
     if is_session_day and block is None:
         expected = [
             s.strftime("%H:%M") for s in SLOT_TIMES_ET

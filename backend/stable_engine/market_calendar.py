@@ -24,9 +24,13 @@ sound, deriving at runtime is the failure this replaces.
 Cross-check anchoring the whole set: Labor Day 2026 resolves to 2026-09-07, which
 is the day this file was written and a market holiday.
 
+EARLY CLOSES (13:00 ET) are listed too, since R-IV.1551: the quote-capture jobs, the S8
+snapshot, the flow poller and its watchdog read their session hours from here. Re-checked
+against NYSE's hours-calendars page on 2026-12-02; that check removed 2027-12-31, which
+NYSE does not close (Jan 1 2028 is a Saturday and is not observed; R-IV.1536(e)).
+
 NOT MODELLED, deliberately and stated so absence is not mistaken for coverage:
-early closes (half days), and ad-hoc closures (national days of mourning, weather).
-This calendar answers "is the market open on this date", at day granularity.
+ad-hoc closures (national days of mourning, weather).
 """
 
 from __future__ import annotations
@@ -41,6 +45,9 @@ __all__ = [
     "next_trading_day", "add_trading_days", "trading_days_between",
     "calendar_days_covering",
     "MARKET_CLOSE_ET", "MARKET_TZ", "is_session_settled", "last_settled_session",
+    "EARLY_CLOSE_DATES", "EARLY_CLOSE_ET", "SESSION_CLOSE_ET", "is_market_holiday",
+    "early_close_time", "session_close", "in_market_hours", "calendar_expiry_state",
+    "calendar_health",
 ]
 
 
@@ -66,10 +73,18 @@ MARKET_HOLIDAYS = frozenset({
     date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3),
     date(2026, 5, 25), date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7),
     date(2026, 11, 26), date(2026, 12, 25),
-    # ── 2027 ──  (Jan 1 2028 falls on a Saturday and is observed 2027-12-31)
+    # ── 2027 ──  (Jan 1 2028 is a Saturday and NYSE does not observe it: 2027-12-31 is open)
     date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26),
     date(2027, 5, 31), date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6),
-    date(2027, 11, 25), date(2027, 12, 24), date(2027, 12, 31),
+    date(2027, 11, 25), date(2027, 12, 24),
+})
+
+# Half days: the market closes at 13:00 ET. Listed from 2026, the first year the quote jobs ran;
+# 2025's are not. 2027-12-24 is the observed Christmas, a full closure, not a half day.
+EARLY_CLOSE_ET = time(13, 0)
+EARLY_CLOSE_DATES = frozenset({
+    date(2026, 11, 27), date(2026, 12, 24),
+    date(2027, 11, 26),
 })
 
 
@@ -244,3 +259,65 @@ def calendar_days_covering(n_trading_days: int, ending: Optional[date] = None) -
         if is_trading_day(cur):
             seen += 1
     return (end - cur).days
+
+
+# ---------------------------------------------------------------------------
+# Session hours for the live jobs (R-IV.1551). Past CALENDAR_HORIZON these fall back to
+# the weekday rule instead of raising (R-IV.1536(g)): a capture job that stopped on
+# 2028-01-03 would lose sessions that can never be recovered. /health says so loudly.
+# ---------------------------------------------------------------------------
+
+SESSION_CLOSE_ET = MARKET_CLOSE_ET
+CALENDAR_WARNING_DAYS = 60
+_SESSION_OPEN_ET = time(9, 30)
+
+
+def is_market_holiday(d: date) -> bool:
+    """A listed full closure. Never raises; False outside the listed range."""
+    return d in MARKET_HOLIDAYS
+
+
+def early_close_time(d: date) -> Optional[time]:
+    """13:00 on a listed half day, else None."""
+    return EARLY_CLOSE_ET if d in EARLY_CLOSE_DATES else None
+
+
+def session_close(d: date) -> Optional[time]:
+    """The close on `d`: 13:00 on a half day, 16:00 otherwise, None when closed."""
+    if d.weekday() >= 5 or is_market_holiday(d):
+        return None
+    return early_close_time(d) or SESSION_CLOSE_ET
+
+
+def in_market_hours(dt_et: datetime) -> bool:
+    """Is the regular session open at this Eastern wall-clock time?"""
+    close = session_close(dt_et.date())
+    if close is None:
+        return False
+    return _SESSION_OPEN_ET <= dt_et.time().replace(tzinfo=None) < close
+
+
+def calendar_expiry_state(today: Optional[date] = None) -> str:
+    """'ok', 'warning' (within 60 days of the horizon) or 'expired' (past it)."""
+    today = today or _now_et().date()
+    if today > CALENDAR_HORIZON:
+        return "expired"
+    if (CALENDAR_HORIZON - today).days <= CALENDAR_WARNING_DAYS:
+        return "warning"
+    return "ok"
+
+
+def calendar_health(today: Optional[date] = None) -> dict:
+    """The /health block (R-IV.1554(d)1). Never degrades /health by itself."""
+    today = today or _now_et().date()
+    state = calendar_expiry_state(today)
+    days_left = (CALENDAR_HORIZON - today).days
+    message = None
+    if state == "warning":
+        message = (f"market calendar ends {CALENDAR_HORIZON.isoformat()}, {days_left} days left: "
+                   "add the next year's holidays and early closes to backend/stable_engine/market_calendar.py")
+    elif state == "expired":
+        message = (f"market calendar EXPIRED after {CALENDAR_HORIZON.isoformat()}: the quote jobs "
+                   "use the weekday rule and will try to capture on holidays")
+    return {"state": state, "last_date": CALENDAR_HORIZON.isoformat(),
+            "days_left": days_left, "message": message}

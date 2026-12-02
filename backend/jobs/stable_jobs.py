@@ -635,11 +635,11 @@ def _s8_capture_time(session_date) -> tuple:
     """(hour, minute) ET for the S8 capture on `session_date`.
 
     Returns 12:45 on early-close days (R-IV.1536(h)) and 15:45 on normal session days.
-    Past CALENDAR_LAST_DATE falls back to 15:45.
+    Past CALENDAR_HORIZON falls back to 15:45.
     """
-    from jobs.market_calendar import CALENDAR_LAST_DATE, early_close_time
+    from stable_engine.market_calendar import CALENDAR_HORIZON, early_close_time
     from jobs.option_chain_snapshot import CAPTURE_TIME_EARLY_CLOSE_ET, CAPTURE_TIME_ET
-    if session_date <= CALENDAR_LAST_DATE and early_close_time(session_date) is not None:
+    if session_date <= CALENDAR_HORIZON and early_close_time(session_date) is not None:
         return CAPTURE_TIME_EARLY_CLOSE_ET
     return CAPTURE_TIME_ET
 
@@ -650,12 +650,12 @@ async def _maybe_run_s8(et, key_prefix: str) -> None:
     Skips on full market closures; uses 12:45 ET on early-close days (R-IV.1536(h)).
     """
     from jobs.job_runs import has_completed
-    from jobs.market_calendar import CALENDAR_LAST_DATE, is_market_holiday
+    from stable_engine.market_calendar import CALENDAR_HORIZON, is_market_holiday
     from jobs.option_chain_snapshot import JOB_NAME as S8_JOB
 
     today = et.date()
     # Skip on a full market closure.
-    if today <= CALENDAR_LAST_DATE and is_market_holiday(today):
+    if today <= CALENDAR_HORIZON and is_market_holiday(today):
         return
 
     # Only attempt at or after the session-appropriate capture time.

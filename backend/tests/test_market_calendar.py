@@ -43,9 +43,10 @@ class TestKnownDays:
         assert mc.is_trading_day(date(2026, 7, 3)) is False
         assert mc.is_trading_day(date(2026, 7, 6)) is True
 
-    def test_new_year_2028_observed_in_2027(self):
-        """Jan 1 2028 is a Saturday, observed 2027-12-31 — inside this horizon."""
-        assert mc.is_trading_day(date(2027, 12, 31)) is False
+    def test_new_year_2028_is_not_observed_in_2027(self):
+        """Jan 1 2028 is a Saturday and NYSE does not observe it: 2027-12-31 is a session
+        (NYSE hours-calendars page, read 2026-12-02; R-IV.1536(e))."""
+        assert mc.is_trading_day(date(2027, 12, 31)) is True
 
 
 class TestLoudFailure:
@@ -64,7 +65,7 @@ class TestLoudFailure:
         assert out is not False
 
     def test_horizon_boundary_is_inclusive(self):
-        assert mc.is_trading_day_or_none(date(2027, 12, 31)) is False
+        assert mc.is_trading_day_or_none(date(2027, 12, 31)) is True
 
 
 class TestNavigation:

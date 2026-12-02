@@ -808,7 +808,7 @@ async def lifespan(app: FastAPI):
         """Poll UW per-ticker flow and write to flow_events every 5 min."""
         from datetime import datetime as dt_cls
         from zoneinfo import ZoneInfo
-        from jobs.market_calendar import in_market_hours
+        from stable_engine.market_calendar import in_market_hours
 
         await asyncio.sleep(120)  # 2 min after startup (let DB connections settle)
 
@@ -834,7 +834,7 @@ async def lifespan(app: FastAPI):
         import json as _json
         from datetime import datetime as _dt, timezone as _tz
         from zoneinfo import ZoneInfo
-        from jobs.market_calendar import in_market_hours as _in_market_hours
+        from stable_engine.market_calendar import in_market_hours as _in_market_hours
 
         STALE_S = 900            # matches the uw:flow TTL that governs flow_data_available
         LATCH_KEY = "alarm:flow_dead:active"
@@ -2181,7 +2181,7 @@ async def health_check():
         oqg_block = {"state": "ERROR", "reason": str(_oqge)}
 
     try:
-        from jobs.market_calendar import calendar_health
+        from stable_engine.market_calendar import calendar_health
         calendar_block = calendar_health()
     except Exception as _cale:
         calendar_block = {"state": "ERROR", "reason": str(_cale)}
