@@ -402,18 +402,42 @@
       })();
     </script>
     <script>
-      /* R-IV.1542: the phone redesign skeleton (MOCK), behind ?phone=v2. Without that flag this
-         returns at once: no file is fetched and nothing on the page is touched. With it, the new
-         screens show only at 768px or narrower. The script waits for its stylesheet, so the
+      /* R-IV.1566(c): the phone view is the DEFAULT at 768px or narrower. Wider, nothing loads.
+         ?phone=classic (or the Classic link on its Home) picks the old stacked view, and
+         ?phone=v2 or ?phone=mock picks the new one again; the choice is remembered on this
+         device. Storage that fails reads as "new". The script waits for its stylesheet, so the
          new screens are never shown unstyled. */
       (function () {
-        if (new URLSearchParams(location.search).get('phone') !== 'v2') return;
-        var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=1';
-        l.onload = function () {
-          var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=1';
-          document.body.appendChild(s);
-        };
-        document.head.appendChild(l);
+        var KEY = 'pv2-view';
+        var q = new URLSearchParams(location.search).get('phone');
+        function put(v) { try { localStorage.setItem(KEY, v); } catch (_) {} }
+        function got() { try { return localStorage.getItem(KEY); } catch (_) { return null; } }
+        if (q === 'classic') put('classic');
+        else if (q === 'v2' || q === 'mock') put('new');
+        var narrow = window.matchMedia('(max-width: 768px)');
+        var classic = q === 'classic' || (q !== 'v2' && q !== 'mock' && got() === 'classic');
+        var done = false;
+        function load() {
+          if (done) return; done = true;
+          if (classic) {
+            /* The way back, in its own container at the foot of the old page. */
+            var a = document.createElement('a'); a.id = 'pv2-back'; a.href = '/app?phone=v2';
+            a.textContent = 'New phone view';
+            a.style.cssText = 'display:block;margin:16px 16px 96px;padding:12px 0;min-height:44px;'
+              + 'box-sizing:border-box;text-align:center;font-size:14px;color:#14b8a6;'
+              + 'border:1px solid #1b2745;border-radius:10px;text-decoration:none';
+            document.body.appendChild(a);
+            return;
+          }
+          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=2';
+          l.onload = function () {
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=2';
+            document.body.appendChild(s);
+          };
+          document.head.appendChild(l);
+        }
+        if (narrow.matches) load();
+        else if (narrow.addEventListener) narrow.addEventListener('change', function (e) { if (e.matches) load(); });
       })();
     </script>
 </body>

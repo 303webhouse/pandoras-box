@@ -1,9 +1,19 @@
-/* Phone redesign, phase 1 skeleton (R-IV.1542). MOCK.
-   Loaded only with ?phone=v2 (see the loader in v2.html). Every rule is scoped to #pv2 or
-   html.pv2-on, so nothing here can restyle the grid or the existing phone stack.
-   Colours, sizes and spacing are taken from phone-mockup-2026-11-30 (H1 to H4). */
+/* Phone view (R-IV.1542 skeleton; default on phones since R-IV.1566).
+   Loaded by the loader in v2.html at 768px or narrower unless the Classic view was chosen.
+   Every rule is scoped to #pv2 or html.pv2-on, so nothing here can restyle the grid or the
+   existing phone stack. Colours, sizes and spacing are taken from phone-mockup-2026-11-30 (H1 to H4). */
 
 #pv2 { display: none; }
+
+/* BOOK opens the page's own Positions panel (#positions), which sits under this view's z-index:
+   step aside while it is open. */
+html.pv2-on.pp-open #pv2 { display: none !important; }
+
+#pv2 .pv2-notwired { color: #8b98ad; }
+#pv2 .pv2-classic {
+  display: flex; align-items: center; justify-content: center; min-height: 44px;
+  font-size: 14px; color: #14b8a6; border: 1px solid #1b2745; border-radius: 10px;
+}
 
 @media (max-width: 768px) {
   html.pv2-on, html.pv2-on body { overflow: hidden; }
@@ -41,7 +51,7 @@
   font-size: 12px; letter-spacing: 1.6px; color: #f5a524;
   border: 1px solid #5a4210; border-radius: 999px; padding: 3px 9px;
 }
-#pv2 .pv2-sample { font-size: 10px; letter-spacing: 1.2px; color: #70829d; white-space: nowrap; }
+#pv2 .pv2-sample { font-size: 12px; letter-spacing: 1.2px; color: #70829d; white-space: nowrap; }
 #pv2 .pv2-health { width: 9px; height: 9px; border-radius: 50%; background: #7CFF6B; flex: none; }
 @media (max-width: 339px) { #pv2 .pv2-sample { display: none; } }
 
@@ -72,7 +82,7 @@
   padding: 14px 16px; width: 100%; display: flex; flex-direction: column; gap: 9px;
 }
 #pv2 .pv2-row-between { display: flex; align-items: center; justify-content: space-between; }
-#pv2 .pv2-label { font-size: 11px; letter-spacing: 1.6px; color: #70829d; }
+#pv2 .pv2-label { font-size: 12px; letter-spacing: 1.6px; color: #70829d; }
 #pv2 .pv2-word { font-size: 30px; letter-spacing: 1.5px; line-height: 1.1; }
 #pv2 .pv2-say { font-size: 14px; color: #8b98ad; line-height: 1.35; }
 #pv2 .pv2-chips { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -197,13 +207,13 @@
 }
 #pv2 .pv2-deck {
   flex: 1 1 0; min-width: 0; min-height: 56px; display: flex; align-items: center; justify-content: center;
-  color: #70829d; font-size: 11px; letter-spacing: 1.4px; border-top: 2px solid transparent;
+  color: #70829d; font-size: 12px; letter-spacing: 1.4px; border-top: 2px solid transparent;
 }
 #pv2 .pv2-deck[aria-current="page"] { color: #14b8a6; border-top-color: #14b8a6; background: rgba(20, 184, 166, 0.07); }
 #pv2 .pv2-nav button.pv2-bookbtn {
   flex: none; width: 92px; min-height: 44px; margin: 6px 10px 6px 4px;
   border: 1px solid #223258; border-radius: 10px;
   display: flex; align-items: center; justify-content: center; gap: 7px;
-  color: #e2e8f0; font-size: 11px; letter-spacing: 1.4px;
+  color: #e2e8f0; font-size: 12px; letter-spacing: 1.4px;
 }
 #pv2 .pv2-nav button.pv2-bookbtn[aria-current="page"] { border-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: #14b8a6; }
