@@ -5052,7 +5052,9 @@
       + (en.is_etf && en.component ? ' (' + en.component + ', a holding)' : '');
   }
 
-  window.__v2 = { openPositionDrawerAt: (i) => openPositionDrawer(_openPositions[i]), apiFetch: (u, o) => apiFetch(u, o), popSide, setSide, openChart, placeChartSoon,
+  window.__v2 = { openPositionDrawerAt: (i) => openPositionDrawer(_openPositions[i]), apiFetch: (u, o) => apiFetch(u, o),
+    // R-IV.1566 piece 2: the phone's Flow screen words the tide with THIS rule, not a copy of it.
+    tideView: (t, q, c) => tideView(t, q, c), popSide, setSide, openChart, placeChartSoon,
     // R-IV.1382: what the Positions panel SHARES with the Book module instead of copying it --
     // the floor rule, the Day P&L rule, the four forms and the drawer's own readings. Every entry
     // is an arrow resolved at CALL time: several of these are declared further down this file as

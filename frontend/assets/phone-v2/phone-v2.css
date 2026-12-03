@@ -231,3 +231,8 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
   color: #e2e8f0; font-size: 12px; letter-spacing: 1.4px;
 }
 #pv2 .pv2-nav button.pv2-bookbtn[aria-current="page"] { border-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: #14b8a6; }
+
+/* R-IV.1574(d)3: the signed-out cards' link to the hub's own sign-in, back to the phone view. */
+#pv2 .pv2-signin { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 12px;
+  border: 1px solid rgba(20, 184, 166, 0.55); border-radius: 10px; color: #14b8a6; font-size: 14px;
+  letter-spacing: 1px; text-decoration: none; }

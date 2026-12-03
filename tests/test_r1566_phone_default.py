@@ -37,8 +37,8 @@ def check(n, c, x=''):
 # ── static checks ────────────────────────────────────────────────────────────────────────
 html = open(os.path.join(ROOT, 'v2.html'), encoding='utf-8').read()
 js = open(os.path.join(ROOT, 'assets', 'phone-v2', 'phone-v2.js'), encoding='utf-8').read()
-check('v2.html pins phone-v2.css and phone-v2.js at ?v=3',
-      '/assets/phone-v2/phone-v2.css?v=3' in html and '/assets/phone-v2/phone-v2.js?v=3' in html)
+check('v2.html pins phone-v2.css and phone-v2.js at ?v=4',
+      '/assets/phone-v2/phone-v2.css?v=4' in html and '/assets/phone-v2/phone-v2.js?v=4' in html)
 check('the phone script draws no plan card and no book panel',
       'planCard' not in js and 'bookPanel' not in js and 'riskRow' not in js)
 
@@ -106,8 +106,8 @@ with sync_playwright() as p:
     pg = visit(ctx, '', seen, errs)
     check('phone, no flag: the new view is shown', pg.evaluate(SHOWN))
     text = pg.evaluate(TEXT)
-    check('phone, no flag: the six unwired screens and two Home cards say "Not wired yet"',
-          text.count('Not wired yet') == 8, text.count('Not wired yet'))
+    check('phone, no flag: the five unwired screens and two Home cards say "Not wired yet"',
+          text.count('Not wired yet') == 7, text.count('Not wired yet'))
     check('phone, no flag, every read failing: no figure anywhere on the view (no digit at all)', not re.search(r'\d', text),
           re.findall(r'.{0,20}\d.{0,20}', text)[:5])
     check('phone, no flag: no MOCK or SAMPLE stamp', 'MOCK' not in text and 'SAMPLE' not in text)

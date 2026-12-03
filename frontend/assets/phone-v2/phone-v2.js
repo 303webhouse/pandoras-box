@@ -127,7 +127,7 @@
       + '<div class="pv2-track">'
       + homeScreen()
       + swipeScreen(1, MOCK ? mockMarketCard() : '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET</span>' + LOADING + '</div>')
-      + swipeScreen(2, notWiredCard(2))
+      + swipeScreen(2, MOCK ? notWiredCard(2) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FLOW</span>' + LOADING + '</div>')
       + swipeScreen(3, notWiredCard(3))
       + swipeScreen(4, notWiredCard(4))
       + swipeScreen(5, notWiredCard(5))
@@ -162,11 +162,16 @@
   function getJson(u) {
     var f = window.__v2 && window.__v2.apiFetch;
     return (f ? f(u) : fetch(u, { credentials: 'same-origin', cache: 'no-store' })).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
       return r.json();
     });
   }
   function settle(p) { return p.then(function (v) { return v; }, function () { return null; }); }
+  /* Like settle, but keeps WHY a read failed: a 401 is "sign in", not "no data". */
+  function settleWhy(p) {
+    return p.then(function (v) { return { data: v, status: 200 }; },
+      function (e) { return { data: null, status: (e && e.status) || 0 }; });
+  }
   function signed(v, dp) { return (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(dp); }
   function upDown(v) { return v > 0 ? 'pv2-up' : v < 0 ? 'pv2-down' : ''; }
   var ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric' });
@@ -301,6 +306,79 @@
       + '<span class="pv2-age pv2-mono">' + esc(v.mixed ? 'mixed: sector and SPY readings minutes apart' : (v.age || '')) + '</span></section>';
   }
 
+  /* ── Flow (piece 2) ──────────────────────────────────────────────────────
+     The tide: /api/board/tide, worded by the desktop's OWN rule (window.__v2.tideView), never a
+     copy of it. Unusual flow and sector flow: /api/flow/radar, which needs sign-in (R-IV.1574(d)3). */
+  var TIDE_COLOR = { 'val-up': '#7CFF6B', 'val-down': '#ff5c33' };
+  function signInCard(label) {
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">' + label + '</span>'
+      + '<span class="pv2-say">This needs you signed in to the hub.</span></div>'
+      + '<a class="pv2-signin pv2-mono" href="/app?phone=v2">Sign in</a></section>';
+  }
+  function tideCardView(t) {
+    var rule = window.__v2 && window.__v2.tideView;
+    if (!rule) return { ok: false, why: 'The desktop tide rule is not loaded on this page.' };
+    if (!t) return { ok: false, why: 'The tide read failed.' };
+    var closed = t.market_session != null && t.market_session !== 'regular';
+    var has = t.tide && t.tide.net_call_premium != null && t.tide.net_put_premium != null;
+    if (!has && !closed) return { ok: false, why: t.degraded ? 'The tide feed reports no reading.' : 'There is no tide reading.' };
+    if (has && staleInSession(t)) return { ok: false, why: 'The tide reading is ' + ageOf(t.as_of) + ' during the session.' };
+    var tv = rule(t, null, closed);
+    return { ok: true, tv: tv, age: has ? ageOf(t.as_of) : null, closed: closed };
+  }
+  function tideCard(v) {
+    if (!v.ok) return noDataCard('MARKET TIDE', v.why);
+    var tv = v.tv;
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET TIDE</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-orbit" style="color:' + (TIDE_COLOR[tv.cls] || '#8b98ad') + '">'
+      + esc(tv.word) + '</span>' + (tv.lean ? '<span class="pv2-say pv2-mono">' + esc(tv.lean) + '</span>' : '') + '</span>'
+      + '<span class="pv2-say">' + esc(tv.line2) + '</span></div>'
+      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'whole market, options flow since the open') + '</span></section>';
+  }
+  /* The radar's own emptiness and age; the session is the tide's (the server's answer). */
+  function radarView(res, session) {
+    if (res.status === 401) return { ok: false, signin: true };
+    var r = res.data;
+    if (!r) return { ok: false, why: 'The flow read failed.' };
+    if (r.source === 'none' || (r.market_pulse && r.market_pulse.flow_data_available === false)) {
+      return { ok: false, why: 'No options flow has been collected yet.' };
+    }
+    if (session === 'regular' && Number(r.data_age_seconds) > 900) {
+      return { ok: false, why: 'The flow data is ' + Math.round(Number(r.data_age_seconds) / 60) + ' min old during the session.' };
+    }
+    var age = r.data_age_seconds != null ? Math.round(Number(r.data_age_seconds) / 60) + ' min old' : 'age not known';
+    return { ok: true, r: r, age: age + (r.source === 'db_fallback' ? ' · from the stored ledger' : '') };
+  }
+  var SENT = { BULLISH: 'pv2-up', BEARISH: 'pv2-down' };
+  function flowRow(tk, sentiment, premium, note) {
+    return '<div class="pv2-line"><span class="pv2-tk pv2-mono">' + esc(tk) + '</span>'
+      + '<span class="pv2-chg pv2-mono ' + (SENT[sentiment] || '') + '">' + esc((sentiment || '').toLowerCase()) + '</span>'
+      + '<span class="pv2-note">' + esc(premium || '') + (note ? ' · ' + esc(note) : '') + '</span></div>';
+  }
+  function unusualCard(v) {
+    if (v.signin) return signInCard('UNUSUAL FLOW');
+    if (!v.ok) return noDataCard('UNUSUAL FLOW', v.why);
+    var rows = (v.r.watchlist_unusual || []).slice(0, 5);
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">UNUSUAL FLOW</span>'
+      + '<span class="pv2-say">' + (rows.length ? 'Watchlist names with lopsided options flow.' : 'Nothing unusual on the watchlist.') + '</span></div>'
+      + (rows.length ? '<div class="pv2-rows">' + rows.map(function (w) {
+        return flowRow(w.ticker, w.sentiment, w.premium_display, w.divergence ? 'against the price' : '');
+      }).join('') + '</div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(v.age + ' · each ticker\'s own flow') + '</span></section>';
+  }
+  function sectorFlowCard(v) {
+    if (v.signin) return signInCard('SECTOR FLOW');
+    if (!v.ok) return noDataCard('SECTOR FLOW', v.why);
+    var rows = (v.r.sector_flow || []).slice(0, 5);
+    if (!rows.length) return noDataCard('SECTOR FLOW', 'No sector has flow yet.');
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTOR FLOW</span>'
+      + '<span class="pv2-say">Biggest options premium, by sector.</span></div>'
+      + '<div class="pv2-rows">' + rows.map(function (s) {
+        return flowRow(s.etf, s.sentiment, s.premium_display, s.ticker_count != null ? s.ticker_count + ' names' : '');
+      }).join('') + '</div>'
+      + '<span class="pv2-age pv2-mono">' + esc(v.age + ' · polled names only, not the whole market') + '</span></section>';
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
@@ -314,7 +392,7 @@
       + '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>';
   }
 
-  var live = { strat: null, ix: null, div: null };
+  var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 } };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -322,15 +400,24 @@
     scr.insertAdjacentHTML('beforeend', regimeCard(rv) + indexCard(iv) + sectorCard(sv));
     root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv);
   }
+  function paintFlow() {
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="2"]');
+    var rv = radarView(live.radar, live.tide && live.tide.market_session);
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', tideCard(tideCardView(live.tide)) + unusualCard(rv) + sectorFlowCard(rv));
+  }
   function refresh() {
     if (MOCK || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
     Promise.all([
       settle(getJson('/api/stable/regime-strategy')),
       settle(getJson('/api/stable/index-strip')),
       settle(getJson('/api/stable/sector-divergence?window=1d')),
+      settle(getJson('/api/board/tide')),
+      settleWhy(getJson('/api/flow/radar')),
     ]).then(function (r) {
-      live.strat = r[0]; live.ix = r[1]; live.div = r[2];
+      live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.tide = r[3]; live.radar = r[4];
       paintMarket();
+      paintFlow();
     });
   }
 
