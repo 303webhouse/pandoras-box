@@ -68,6 +68,25 @@ logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 
+
+#: R-IV.1577(d)3: how long after a slot comes DUE before /health lists it as MISSED. The job
+#: writes a few seconds into its slot, so a read on the minute (12-03 15:05:01Z, grid 10:05)
+#: listed a slot that was stored twelve seconds later. Inside the grace the slot is listed in
+#: `slots_pending`, never silently dropped; after it, an absent slot is missed exactly as before.
+MISSED_GRACE_S = 30
+
+
+def _split_missed(expected, captured, now_et):
+    """(missed, pending) among `expected` "HH:MM" slots not in `captured`."""
+    missed, pending = [], []
+    for s in expected:
+        if s in captured:
+            continue
+        hh, mm = (int(x) for x in s.split(":"))
+        due = datetime.combine(now_et.date(), time(hh, mm), tzinfo=ET)
+        (pending if (now_et - due).total_seconds() < MISSED_GRACE_S else missed).append(s)
+    return missed, pending
+
 JOB_NAME = "option_quote_capture"
 
 #: Its OWN governor tag. Not `option_contracts` (R-IV.1082(b): do not touch it), not
@@ -982,7 +1001,7 @@ async def capture_status() -> dict:
         # claims and only one of them is a fault in the capture.
         source = "memory (db unreadable: %s)" % type(exc).__name__
 
-    missed = [s for s in expected if s not in captured]
+    missed, pending = _split_missed(expected, captured, now_et)
     result = {
         "job": JOB_NAME,
         "caller_tag": CALLER_TAG,
@@ -990,6 +1009,7 @@ async def capture_status() -> dict:
         "slots_expected_so_far": len(expected),
         "slots_captured": sorted(captured),
         "slots_missed": missed,
+        "slots_pending": pending,
         #: Which of the two sources answered. `memory` after a restart means the figures
         #: describe this process only, not the session -- so the reader knows how far to
         #: trust `slots_missed` instead of assuming it is the session's truth.

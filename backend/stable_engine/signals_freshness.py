@@ -347,8 +347,29 @@ def counters_snapshot() -> dict[str, dict[str, int]]:
     return {k: dict(v) for k, v in _COUNTERS.items()}
 
 
+# R-IV.1577(d)2: the classes whose age is judged in MARKET-OPEN time. Both are judged on the
+# age of their newest signals row against a 4-hour bound that is an IN-SESSION bound: "nothing
+# for four hours of trading". On the wall clock, the 17.5 closed hours overnight made every
+# open read as a flatline until the day's first alert landed (12-03: tradingview at 10:05 ET,
+# last row 15:59 ET the day before). The 4-hour limit itself is unchanged.
+#
+# NOT footprint (96h) or STRIKE_IB_BREAK (5 days): those bounds were MEASURED on wall-clock gap
+# distributions (R-IV.1089(c)), so re-reading them in market time would quietly loosen them.
+MARKET_TIME_AGE_CLASSES = frozenset({"tradingview", "server_scanner"})
+
+
+def market_age_seconds(cls: str, age: float | None, now: datetime | None = None) -> float | None:
+    """`age` as the class is JUDGED: market-open seconds for MARKET_TIME_AGE_CLASSES, else as is."""
+    if age is None or cls not in MARKET_TIME_AGE_CLASSES:
+        return age
+    from datetime import timedelta
+    from stable_engine.market_calendar import market_open_seconds
+    end = now or datetime.now(timezone.utc)
+    return market_open_seconds(end - timedelta(seconds=age), end)
+
+
 def _class_status(cls: str, age: float | None, rejected: int,
-                  last_session_date=None) -> str:
+                  last_session_date=None, now: datetime | None = None) -> str:
     """Rejections escalate independently of age, at any hour."""
     if rejected > 0:
         return "flatline"
@@ -366,7 +387,8 @@ def _class_status(cls: str, age: float | None, rejected: int,
     rth_gated = cls in RTH_ONLY_CLASSES and not is_market_hours()
     if age is None:
         return "ok" if rth_gated else "no_data"
-    if age > SLO_SECONDS.get(cls, DEFAULT_SLO_SECONDS) and not rth_gated:
+    judged = market_age_seconds(cls, age, now)
+    if judged > SLO_SECONDS.get(cls, DEFAULT_SLO_SECONDS) and not rth_gated:
         return "flatline"
     return "ok"
 
@@ -597,7 +619,7 @@ async def signals_freshness_summary() -> dict:
         else:
             alive_note = None
             status = _class_status(cls, age, c["rejected"],
-                                   last_session_date=session_dates.get(cls))
+                                   last_session_date=session_dates.get(cls), now=now)
         # R-IV.1059(b): ONLY A REGISTERED CLASS MOVES THE AGGREGATE.
         #
         # The union above is right -- an unregistered class must surface rather than hide --
@@ -630,6 +652,10 @@ async def signals_freshness_summary() -> dict:
             "registered": cls in REGISTERED_CLASSES,
             "last_error": _LAST_ERROR.get(cls),
         }
+        if cls in MARKET_TIME_AGE_CLASSES:
+            # R-IV.1577(d)2: the age the status was judged on, beside the wall-clock one.
+            mkt = market_age_seconds(cls, age, now)
+            classes[cls]["market_open_age_s"] = round(mkt) if mkt is not None else None
         if cls in JOB_ALIVE_CLASSES:
             # R-IV.617(b): the second signal, reported and inert. `signals_emitted` is what the
             # run produced; `judged_on` says plainly which of the two moved the status, so a

@@ -297,6 +297,31 @@ def in_market_hours(dt_et: datetime) -> bool:
     return _SESSION_OPEN_ET <= dt_et.time().replace(tzinfo=None) < close
 
 
+def market_open_seconds(start: datetime, end: datetime) -> float:
+    """Seconds of REGULAR SESSION between two instants (R-IV.1577(d)2).
+
+    Counts only 09:30 ET to each day's close (13:00 on a listed half day), skips weekends and
+    listed holidays. So an alert at 15:59 ET one day and a read at 10:05 ET the next are about
+    36 minutes apart, not 18 hours. Naive instants are read as UTC, as `_now_et` does.
+    Never raises; 0.0 when `end` is not after `start`.
+    """
+    a, b = _now_et(start), _now_et(end)
+    if b <= a:
+        return 0.0
+    total = 0.0
+    d = a.date()
+    while d <= b.date():
+        close = session_close(d)
+        if close is not None:
+            lo = datetime.combine(d, _SESSION_OPEN_ET, tzinfo=MARKET_TZ)
+            hi = datetime.combine(d, close, tzinfo=MARKET_TZ)
+            lo, hi = max(lo, a), min(hi, b)
+            if hi > lo:
+                total += (hi - lo).total_seconds()
+        d += timedelta(days=1)
+    return total
+
+
 def calendar_expiry_state(today: Optional[date] = None) -> str:
     """'ok', 'warning' (within 60 days of the horizon) or 'expired' (past it)."""
     today = today or _now_et().date()

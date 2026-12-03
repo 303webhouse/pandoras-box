@@ -1462,12 +1462,44 @@ async def unmatched_run(conn, rules_version: Optional[str] = None) -> Dict[str, 
 #: distrust the screen and nothing about how far back to look.
 DATA_STALE_HEADLINE = "DATA STALE · last settled %s"
 
-#: How many trading days the newest designated bar may lag before the headline fires. ONE, not
-#: zero, and the reason is this plan's own entitlement edge: Polygon withholds a session while
-#: it is still current, so between the close and the next session's release the newest bar is
-#: ALWAYS one session old. A threshold of zero would print DATA STALE every single evening and
-#: the headline would stop meaning anything within a week.
+#: How many trading days the newest designated bar may lag before the headline fires.
+#:
+#: THE RUN IS ONE SESSION BACK (R-IV.1423(h)2, since 2026-10-24): each night's `regime_v1`
+#: stores the session BEFORE the one that just closed, because Polygon withholds a session while
+#: it is still current and for more than six hours after its close. So the newest bar is, by design:
+#:   * ONE session behind the last settled session from that night's run until the next close;
+#:   * TWO sessions behind from a close (16:00 ET) until that night's run finishes (~21:30 ET).
+#: The allowance follows the same two phases (R-IV.1577(d)1). It is 2 ONLY on the evening of
+#: the settled session itself and only while that session's `regime_v1` pass has not completed;
+#: from midnight ET, or once the pass is done, it is 1 again. So a night the job really misses
+#: still reads DATA STALE the next morning, and an ordinary evening no longer does.
+#: (A flat 1 here, set on 10-21 for the old run-the-current-session design, printed DATA STALE
+#: on every trading evening from 10-24 to 12-03 -- R-IV.1576, QUERY's 0545Z report.)
 DATA_STALE_LAG = 1
+DATA_STALE_LAG_EVENING = 2
+
+
+def _now_market() -> _datetime:
+    """Eastern wall clock now. One function so a test can move the clock."""
+    from zoneinfo import ZoneInfo
+    return _datetime.now(_timezone.utc).astimezone(ZoneInfo("America/New_York"))
+
+
+async def _regime_pass_done(conn, session: _date) -> Optional[bool]:
+    """Has `regime_v1` completed for `session`? Tri-state, on the CALLER'S connection.
+
+    Same question and statuses as `job_runs.has_completed`, asked on the connection the card
+    already holds rather than a second one from the pool. None = could not tell.
+    """
+    from jobs.job_runs import JOB_REGIME, PASS_COMPLETE_STATUSES
+    try:
+        found = await conn.fetchval(
+            "SELECT 1 FROM job_runs WHERE job_name = $1 AND session_date = $2 "
+            "AND status = ANY($3::text[]) LIMIT 1",
+            JOB_REGIME, session, list(PASS_COMPLETE_STATUSES))
+        return found is not None
+    except Exception:                                               # noqa: BLE001
+        return None
 
 
 async def bar_freshness(conn) -> Dict[str, Any]:
@@ -1521,7 +1553,17 @@ async def bar_freshness(conn) -> Dict[str, Any]:
     except Exception:                                               # noqa: BLE001
         lag = max(0, (settled - newest_d).days)
 
-    stale = lag > DATA_STALE_LAG
+    # R-IV.1577(d)1: the evening allowance. "The evening of the settled session" is exactly
+    # "today in New York IS the last settled session" -- before the close it is yesterday's,
+    # at weekends Friday's. UNKNOWN completion counts as not done here, and that is bounded:
+    # the allowance ends at midnight ET whatever the database says.
+    allowed = DATA_STALE_LAG
+    if _now_market().date() == settled:
+        if await _regime_pass_done(conn, settled) is not True:
+            allowed = DATA_STALE_LAG_EVENING
+    out["threshold_sessions"] = allowed
+
+    stale = lag > allowed
     return dict(out, stale=stale, newest_bar=newest_d.isoformat(),
                 last_settled_session=settled.isoformat(), lag_sessions=lag,
                 headline=(DATA_STALE_HEADLINE % newest_d.isoformat()) if stale else None,
@@ -1532,7 +1574,7 @@ async def bar_freshness(conn) -> Dict[str, Any]:
                         "the newest %s bar is %s, %d session(s) behind %s, inside the %d-session "
                         "allowance this plan's withheld current session requires"
                         % (CLOSE_SOURCE, newest_d.isoformat(), lag, settled.isoformat(),
-                           DATA_STALE_LAG)))
+                           allowed)))
 
 
 #: B8 section 7: how many settled sessions the ribbon shows.

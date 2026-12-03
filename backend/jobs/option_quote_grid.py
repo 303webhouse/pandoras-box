@@ -85,6 +85,25 @@ logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 
+
+#: R-IV.1577(d)3: how long after a slot comes DUE before /health lists it as MISSED. The job
+#: writes a few seconds into its slot, so a read on the minute (12-03 15:05:01Z, grid 10:05)
+#: listed a slot that was stored twelve seconds later. Inside the grace the slot is listed in
+#: `slots_pending`, never silently dropped; after it, an absent slot is missed exactly as before.
+MISSED_GRACE_S = 30
+
+
+def _split_missed(expected, captured, now_et):
+    """(missed, pending) among `expected` "HH:MM" slots not in `captured`."""
+    missed, pending = [], []
+    for s in expected:
+        if s in captured:
+            continue
+        hh, mm = (int(x) for x in s.split(":"))
+        due = datetime.combine(now_et.date(), time(hh, mm), tzinfo=ET)
+        (pending if (now_et - due).total_seconds() < MISSED_GRACE_S else missed).append(s)
+    return missed, pending
+
 JOB_NAME = "option_quote_grid"
 
 #: Its own tag, so its spend is attributable and it can be shed without touching the
@@ -942,6 +961,7 @@ async def capture_status() -> dict:
         except Exception as exc:                                    # noqa: BLE001
             source = "memory (db unreadable: %s)" % type(exc).__name__
 
+    missed, pending = _split_missed(expected, captured, now_et)
     return {
         "job": JOB_NAME,
         "caller_tag": CALLER_TAG,
@@ -954,7 +974,8 @@ async def capture_status() -> dict:
         "slots_total": len(SLOT_TIMES_ET),
         "slots_expected_so_far": len(expected),
         "slots_captured": len(captured),
-        "slots_missed": [s for s in expected if s not in captured],
+        "slots_missed": missed,
+        "slots_pending": pending,
         "coverage_source": source,
         "calls_used_session": _calls_used,
         "ceiling": session_ceiling(),
