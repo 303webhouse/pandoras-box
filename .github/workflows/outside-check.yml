@@ -20,11 +20,12 @@ name: Outside check
 
 on:
   schedule:
-    # Weekdays 13:00Z through 03:00Z the next day, every 15 minutes (GitHub may start a run some
-    # minutes late; that is fine for an outage that lasts hours).
-    - cron: '*/15 13-23 * * 1-5'   # Mon-Fri 13:00Z-23:45Z
-    - cron: '*/15 0-2 * * 2-6'     # the next day 00:00Z-02:45Z (Tue-Sat)
-    - cron: '0 3 * * 2-6'          # and 03:00Z
+    # Weekdays 13:07Z through 03:07Z the next day, every 15 minutes. Off the quarter-hours on
+    # purpose (R-IV.1585): GitHub delays or drops scheduled runs under load, worst on the hour and
+    # the quarter-hours, and none had started in the 85 minutes it ran at :00/:15/:30/:45.
+    - cron: '7,22,37,52 13-23 * * 1-5'   # Mon-Fri 13:07Z-23:52Z
+    - cron: '7,22,37,52 0-2 * * 2-6'     # the next day 00:07Z-02:52Z (Tue-Sat)
+    - cron: '7 3 * * 2-6'                # and 03:07Z
   workflow_dispatch:
     inputs:
       path:
