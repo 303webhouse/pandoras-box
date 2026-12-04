@@ -269,6 +269,17 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 #pv2 .pv2-ladder .pv2-va { position: absolute; top: 2px; height: 10px; border-radius: 3px; background: rgba(20, 184, 166, 0.35); }
 #pv2 .pv2-ladder .pv2-poc { position: absolute; top: 0; width: 2px; height: 14px; margin-left: -1px; background: #14b8a6; }
 #pv2 .pv2-ladder b { position: absolute; top: 1px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; box-sizing: border-box; border: 2px solid #050810; }
+/* Piece 7 (R-IV.1583): Next, ten session columns and the day rows. */
+#pv2 .pv2-ten { display: flex; gap: 4px; height: 84px; }
+#pv2 .pv2-ten-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+#pv2 .pv2-ten-dots { display: flex; flex-direction: column; gap: 3px; height: 24px; justify-content: flex-end; }
+#pv2 .pv2-ten-dots i { display: block; width: 6px; height: 6px; border-radius: 50%; }
+#pv2 .pv2-ten-bar { flex: 1; width: 100%; display: flex; align-items: flex-end; background: #0f1a33; border-radius: 3px; }
+#pv2 .pv2-ten-bar b { display: block; width: 100%; background: rgba(20, 184, 166, 0.55); border-radius: 3px; }
+#pv2 .pv2-ten-dow { font-size: 12px; color: #70829d; }
+#pv2 .pv2-day { display: flex; gap: 12px; align-items: baseline; padding: 8px 0; border-top: 1px solid #1b2745; }
+#pv2 .pv2-day .pv2-when { width: 72px; }
+#pv2 .pv2-day-ev { font-size: 15px; }
 /* Tone classes LAST, so a tone always wins over the grey text class it sits with (.pv2-small,
    .pv2-q, .pv2-note are declared later than .pv2-up/.pv2-down above, at the same specificity). */
 #pv2 .pv2-up { color: #7CFF6B; }

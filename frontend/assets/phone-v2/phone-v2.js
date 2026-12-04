@@ -45,7 +45,7 @@
       return '<div class="pv2-screen pv2-home" role="group" aria-label="Home">'
         + answer(1, 'THE MARKET', '<span class="pv2-stack" data-pv2-home="market">' + LOADING + '</span>')
         + answer(3, 'WHAT OPTIONS CHARGE', '<span class="pv2-stack" data-pv2-home="fear">' + LOADING + '</span>')
-        + answer(5, 'WHAT\'S NEXT', NOT_WIRED)
+        + answer(5, 'WHAT\'S NEXT', '<span class="pv2-stack" data-pv2-home="next">' + LOADING + '</span>')
         + CLASSIC_LINK
         + '</div>';
     }
@@ -130,7 +130,7 @@
       + swipeScreen(2, MOCK ? notWiredCard(2) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FLOW</span>' + LOADING + '</div>')
       + swipeScreen(3, MOCK ? notWiredCard(3) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FEAR AND CROWD</span>' + LOADING + '</div>')
       + swipeScreen(4, MOCK ? notWiredCard(4) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BREADTH AND LEADERS</span>' + LOADING + '</div>')
-      + swipeScreen(5, notWiredCard(5))
+      + swipeScreen(5, MOCK ? notWiredCard(5) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">NEXT</span>' + LOADING + '</div>')
       + swipeScreen(6, MOCK ? notWiredCard(6) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">LEVELS</span>' + LOADING + '</div>')
       + swipeScreen(7, MOCK ? notWiredCard(7) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BACKDROP</span>' + LOADING + '</div>')
       + '</div>'
@@ -922,6 +922,106 @@
       + NOT_WIRED + '<span class="pv2-say">No route serves the prior session\'s high and low yet.</span></div></section>';
   }
 
+  /* ── Next (piece 7, R-IV.1566(e)7): the next 10 sessions, and nothing of the Plan ─────────────
+     /api/event-strip, the desktop's own B4 Event Strip read (signed in: it also reads the book).
+     The phone draws the MARKET's calendar only: the macro events, the earnings reporting each
+     session, and the next monthly OpEx. The book's expiries (kind "book") and the "yours" marks
+     are left out, and so are the "yours" earnings chips: the strip ranks held names first, so the
+     chips that remain are put in alphabetical order, which says nothing about what is held. The
+     strip's macro calendar is cached 30 minutes on the server; the phone reads it at most every
+     10 minutes. */
+  var NEXT_TTL_MS = 10 * 60 * 1000;
+  var nextAt = 0;
+  var EVENT_TONE = { top: '#f5a524', macro: '#e2e8f0' };
+  function dayName(iso) {
+    var d = new Date(iso + 'T12:00:00Z');          // a session date: noon UTC is that day in New York
+    return Number.isFinite(d.getTime()) ? ET_DAY.format(d).replace(',', '') : iso;
+  }
+  function nextView(res) {
+    if (!res) return { ok: false, why: 'Loading' };
+    if (res.status === 401) return { ok: false, signin: true };
+    var s = res.data;
+    if (!s) return { ok: false, why: 'The calendar read failed.' };
+    if (s.error || !Array.isArray(s.days) || !s.days.length) return { ok: false, why: 'The calendar read failed on the server.' };
+    var deg = (s.degraded || []).map(String);
+    var days = s.days.map(function (d) {
+      var ev = (d.events || []).filter(function (e) { return e && (e.kind === 'top' || e.kind === 'macro') && e.k; });
+      var chips = (d.earn_chips || []).filter(function (c) { return c && c.t && !c.yours; })
+        .map(function (c) { return { t: String(c.t), timing: c.timing || '', implied: num(c.implied) }; })
+        .sort(function (a, b) { return a.t < b.t ? -1 : a.t > b.t ? 1 : 0; });
+      return { iso: d.iso, name: dayName(d.iso), events: ev, earn: Number(d.earn) || 0, chips: chips };
+    });
+    var lead = null;
+    days.forEach(function (d, i) {
+      d.events.forEach(function (e) {
+        if (!lead || (e.kind === 'top' && lead.kind !== 'top')) lead = { k: e.k, kind: e.kind, day: d, ix: i };
+      });
+    });
+    return { ok: true, days: days, lead: lead,
+             macroGone: deg.some(function (x) { return x.indexOf('economic calendar') === 0; }),
+             earnGone: deg.some(function (x) { return x.indexOf('earnings_calendar') === 0; }),
+             feedEmpty: !!s.earn_feed_empty,
+             opex: s.next_opex_date ? dayName(s.next_opex_date) : null, age: ageOf(s.as_of) };
+  }
+  function sessionsAway(ix) { return ix === 0 ? 'the first of the ten' : ix + ' session' + (ix === 1 ? '' : 's') + ' away'; }
+  /* The ten sessions as ten columns: a dot per macro event (amber for the FOMC decision), and a
+     bar for how many companies report that day. */
+  function strip10(v) {
+    var maxE = Math.max.apply(null, v.days.map(function (d) { return d.earn; }).concat([1]));
+    return '<span class="pv2-ten" role="img" aria-label="' + esc('Next ' + v.days.length + ' sessions: '
+        + v.days.map(function (d) { return d.name + ' ' + d.events.length + ' events, ' + d.earn + ' reporting'; }).join('; ')) + '">'
+      + v.days.map(function (d) {
+        return '<span class="pv2-ten-col"><span class="pv2-ten-dots">' + d.events.slice(0, 3).map(function (e) {
+            return '<i style="background:' + EVENT_TONE[e.kind] + '"></i>';
+          }).join('') + '</span>'
+          + '<span class="pv2-ten-bar"><b style="height:' + Math.round(d.earn / maxE * 100) + '%"></b></span>'
+          + '<span class="pv2-ten-dow pv2-mono">' + esc(d.name.slice(0, 2)) + '</span></span>';
+      }).join('') + '</span>';
+  }
+  function nextCard(v) {
+    if (v.signin) return signInCard('NEXT TEN SESSIONS');
+    if (!v.ok) return v.why === 'Loading' ? '' : noDataCard('NEXT TEN SESSIONS', v.why);
+    var head = v.lead
+      ? '<span class="pv2-baseline"><span class="pv2-word pv2-orbit" style="color:' + EVENT_TONE[v.lead.kind] + '">' + esc(v.lead.k) + '</span>'
+        + '<span class="pv2-say pv2-mono">' + esc(v.lead.day.name) + '</span></span>'
+        + '<span class="pv2-say">' + esc((v.lead.kind === 'top' ? 'The Fed decides, ' : 'The next report, ') + sessionsAway(v.lead.ix) + '.') + '</span>'
+      : '<span class="pv2-say">' + esc(v.macroGone ? 'The macro calendar did not answer.' : 'No macro report in the next ' + v.days.length + ' sessions.') + '</span>';
+    var chips = [];
+    if (v.opex) chips.push('<span class="pv2-chip pv2-mono">OpEx ' + esc(v.opex) + '</span>');
+    if (v.feedEmpty) chips.push('<span class="pv2-chip pv2-chip-warn pv2-mono">earnings feed empty</span>');
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">NEXT TEN SESSIONS</span>' + head + '</div>'
+      + strip10(v)
+      + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc((v.age || 'age not known') + ' · dots: reports, bars: companies reporting') + '</span></section>';
+  }
+  function dayCard(v) {
+    if (!v.ok) return '';
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">DAY BY DAY</span></div>'
+      + '<div class="pv2-rows">' + v.days.map(function (d) {
+        var ev = d.events.map(function (e) { return '<span style="color:' + EVENT_TONE[e.kind] + '">' + esc(e.k) + '</span>'; }).join(' · ');
+        var earn = v.earnGone ? 'earnings not read'
+          : d.earn ? d.earn + ' reporting' + (d.chips.length ? ': ' + d.chips.map(function (c) {
+              return c.t + (c.timing ? ' ' + c.timing : '') + (c.implied != null ? ' ±' + c.implied.toFixed(1) + '%' : '');
+            }).join(', ') : '') : '';
+        return '<div class="pv2-day"><span class="pv2-when pv2-mono">' + esc(d.name) + '</span><span class="pv2-stack">'
+          + (ev ? '<span class="pv2-day-ev">' + ev + '</span>' : '')
+          + (earn ? '<span class="pv2-small pv2-mono">' + esc(earn) + '</span>' : '')
+          + (!ev && !earn ? '<span class="pv2-small">nothing scheduled</span>' : '')
+          + '</span></div>';
+      }).join('') + '</div></section>';
+  }
+  /* Home's "What's Next": the first two sessions that carry a macro report. */
+  function homeNext(v) {
+    if (v.signin) return '<span class="pv2-say">Sign in to the hub to see the calendar.</span>';
+    if (!v.ok) return v.why === 'Loading' ? LOADING : '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(v.why) + '</span>';
+    var rows = v.days.filter(function (d) { return d.events.length; }).slice(0, 2);
+    if (!rows.length) return '<span class="pv2-say">' + esc(v.macroGone ? 'The macro calendar did not answer.' : 'No macro report in the next ' + v.days.length + ' sessions.') + '</span>';
+    return rows.map(function (d) {
+      var top = d.events.some(function (e) { return e.kind === 'top'; });
+      return nextRow(esc(d.name), esc(d.events.map(function (e) { return e.k; }).join(' · ')), top ? EVENT_TONE.top : EVENT_TONE.macro);
+    }).join('') + (v.opex ? '<span class="pv2-age pv2-mono">' + esc('OpEx ' + v.opex) + '</span>' : '');
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
@@ -937,7 +1037,7 @@
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
-               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null };
+               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -963,6 +1063,15 @@
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', breadthCard(breadthView(live.breadth)) + moversCard(moversView(live.movers))
       + themesCard(themesView(live.themes)));
+  }
+  function paintNext() {
+    var v = nextView(live.next);
+    var html = nextCard(v);
+    root.querySelector('[data-pv2-home="next"]').innerHTML = homeNext(v);
+    if (!html) return;                      // not read yet: keep "Loading"
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="5"]');
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', html + dayCard(v));
   }
   function paintLevels() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="6"]');
@@ -1011,6 +1120,10 @@
       live.breadth = r[0]; live.movers = r[1]; live.themes = r[2];
       paintBreadth();
     });
+    if (Date.now() - nextAt >= NEXT_TTL_MS - 5000) {   // same 5 s slack as the levels read
+      nextAt = Date.now();
+      settleWhy(getJson('/api/event-strip')).then(function (res) { live.next = res; paintNext(); });
+    }
     Promise.all([R('/api/yield-curve'), R('/api/stable/fx')]).then(function (r) {
       live.yc = r[0]; live.fx = r[1];
       paintBackdrop();
