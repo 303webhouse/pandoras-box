@@ -1,0 +1,101 @@
+name: Outside check
+
+# R-IV.1582(c). On 2026-12-03 the app's database pool wedged at 16:11Z and stayed wedged until a
+# restart at 05:56Z the next day. /health queued behind the wedge and gave no answer, and nothing
+# that runs inside the app could say so. This check runs OUTSIDE the app, on GitHub's machines,
+# and a failed run sends GitHub's own failure email.
+#
+# What it reads: the public /health address and nothing else. No secret, no token, no topic.
+#
+# When it fails:
+#   - neither of two reads, a minute apart, answers within 20 s (an "answer" is a JSON object
+#     with a "status" field; a 404 or an HTML error page is not one), or
+#   - every read that answered lists a degraded_by entry starting with "postgres:".
+# It does NOT fail on any other degraded_by entry (signals_freshness, stable_jobs, ...): those
+# are not outages. The second read is made only when the first is not clean, so one slow answer
+# or one passing blip does not send an email.
+#
+# Email: GitHub mails a scheduled run's failure to whoever last changed the cron lines below, and
+# a manual run's failure to whoever started it.
+
+on:
+  schedule:
+    # Weekdays 13:00Z through 03:00Z the next day, every 15 minutes (GitHub may start a run some
+    # minutes late; that is fine for an outage that lasts hours).
+    - cron: '*/15 13-23 * * 1-5'   # Mon-Fri 13:00Z-23:45Z
+    - cron: '*/15 0-2 * * 2-6'     # the next day 00:00Z-02:45Z (Tue-Sat)
+    - cron: '0 3 * * 2-6'          # and 03:00Z
+  workflow_dispatch:
+    inputs:
+      path:
+        description: 'Path to read. Leave as /health; a path that does not answer makes a deliberate failing run.'
+        required: false
+        default: '/health'
+
+permissions: {}
+
+concurrency:
+  group: outside-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Read /health from outside
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read twice, a minute apart if the first is not clean
+        env:
+          BASE: https://pandoras-box-production.up.railway.app
+          # Passed through the environment, never pasted into the script, and checked below.
+          CHECK_PATH: ${{ github.event.inputs.path || '/health' }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys, time, urllib.error, urllib.request
+
+          path = os.environ["CHECK_PATH"]
+          if not re.fullmatch(r"/[A-Za-z0-9/_\-]{0,100}", path):
+              sys.exit("refused: the path may hold only letters, digits, / _ -")
+          url = os.environ["BASE"] + path
+
+          def read(n):
+              t0 = time.time()
+              try:
+                  with urllib.request.urlopen(url, timeout=20) as r:
+                      code, raw = r.status, r.read()
+              except urllib.error.HTTPError as e:
+                  code, raw = e.code, e.read()
+              except Exception as e:
+                  print("read %d: no answer within 20 s (%s: %s)" % (n, type(e).__name__, e))
+                  return None
+              took = time.time() - t0
+              try:
+                  body = json.loads(raw)
+              except Exception:
+                  body = None
+              if not isinstance(body, dict) or "status" not in body:
+                  print("read %d: HTTP %d in %.1f s, not a health answer" % (n, code, took))
+                  return None
+              deg = [str(x) for x in (body.get("degraded_by") or [])]
+              build = (body.get("build") or {}).get("commit", "?")
+              print("read %d: HTTP %d in %.1f s, status=%s, build=%s, degraded_by=%s, pool=%s"
+                    % (n, code, took, body.get("status"), str(build)[:8], deg,
+                       (body.get("postgres_pool") or {}).get("state")))
+              return deg
+
+          def bad(deg):
+              return [d for d in deg if d.startswith("postgres:")]
+
+          first = read(1)
+          if first is not None and not bad(first):
+              print("PASS: answered, no postgres entry")
+              sys.exit(0)
+          time.sleep(60)
+          second = read(2)
+          answers = [d for d in (first, second) if d is not None]
+          if not answers:
+              sys.exit("FAIL: neither read answered within 20 s -- the app may be down or wedged")
+          if all(bad(d) for d in answers):
+              sys.exit("FAIL: every answer names the database: %s" % bad(answers[-1]))
+          print("PASS: the second read cleared it")
+          PY
