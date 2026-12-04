@@ -131,7 +131,7 @@
       + swipeScreen(3, MOCK ? notWiredCard(3) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FEAR AND CROWD</span>' + LOADING + '</div>')
       + swipeScreen(4, MOCK ? notWiredCard(4) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BREADTH AND LEADERS</span>' + LOADING + '</div>')
       + swipeScreen(5, notWiredCard(5))
-      + swipeScreen(6, notWiredCard(6))
+      + swipeScreen(6, MOCK ? notWiredCard(6) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">LEVELS</span>' + LOADING + '</div>')
       + swipeScreen(7, MOCK ? notWiredCard(7) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BACKDROP</span>' + LOADING + '</div>')
       + '</div>'
       + '<div class="pv2-dots" role="img"><span class="pv2-dotrow">' + dots + '</span><span class="pv2-more">swipe for more</span></div>'
@@ -828,6 +828,100 @@
       + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + ' · score out of 100, change since the night before') + '</section>';
   }
 
+  /* ── Levels (piece 6, R-IV.1566(e)6) ──────────────────────────────────────────────────────
+     PYTHIA's market-profile levels from /api/board/levels/{ticker}, the read the desktop's
+     Kairos "L" evidence makes (no sign-in), for the index strip's six ETFs. Price is the index
+     strip's own last price (`extra`, the spot its day % is computed from). Where price sits is
+     a plain comparison, nothing more: above VAH is ABOVE VALUE, below VAL is BELOW VALUE,
+     otherwise IN VALUE. The levels move on PYTHIA's Pine events, not on this page's clock, so
+     they are read at most every 4 minutes (the desktop's LEVEL_TTL_MS), three at a time, and
+     each row says when its levels were set. The prior day's high and low have no route yet. */
+  var LEVEL_TICKERS = ['SPY', 'QQQ', 'IWM', 'DIA', 'SMH', 'RSP'];
+  var LEVEL_TTL_MS = 4 * 60 * 1000;
+  var levelsAt = 0;
+  function readLevels() {
+    var out = {};
+    var batch = function (list) {
+      return Promise.all(list.map(function (tk) {
+        return settle(getJson('/api/board/levels/' + encodeURIComponent(tk))).then(function (d) { out[tk] = d; });
+      }));
+    };
+    return batch(LEVEL_TICKERS.slice(0, 3)).then(function () { return batch(LEVEL_TICKERS.slice(3)); })
+      .then(function () { return out; });
+  }
+  function num(v) { var n = v == null ? NaN : Number(v); return Number.isFinite(n) ? n : null; }
+  function setAt(iso) {
+    var t = Date.parse(isoUtc(iso));
+    if (!Number.isFinite(t)) return '';
+    var d = new Date(t);
+    var today = ET_DAY.format(d) === ET_DAY.format(new Date());
+    return 'set ' + (today ? '' : ET_DAY.format(d) + ' ') + ET_HM.format(d) + ' ET';
+  }
+  var WHERE_TONE = { 'ABOVE VALUE': '#7CFF6B', 'BELOW VALUE': '#ff5c33', 'IN VALUE': '#e2e8f0' };
+  function levelRow(tk, d, ix) {
+    if (!d) return { tk: tk, ok: false, why: 'the levels read failed' };
+    if (!d.available || !d.levels) return { tk: tk, ok: false, why: 'no PYTHIA levels stored' };
+    if (d.degraded) return { tk: tk, ok: false, why: 'PYTHIA reports these levels degraded' };
+    var L = d.levels;
+    var vah = num(L.vah), val = num(L.val);
+    if (vah == null || val == null) return { tk: tk, ok: false, why: 'no value area stored' };
+    var row = ix && (ix.indices || []).filter(function (r) { return r.symbol === tk; })[0];
+    var bad = ix && (ix.incoherent || []).indexOf(tk) !== -1;
+    var price = row && !bad ? num(row.extra) : null;
+    return { tk: tk, ok: true, vah: vah, val: val, poc: num(L.poc), ibh: num(L.ib_high), ibl: num(L.ib_low), price: price,
+             where: price == null ? null : price > vah ? 'ABOVE VALUE' : price < val ? 'BELOW VALUE' : 'IN VALUE',
+             set: setAt(d.as_of) };
+  }
+  function levelsView(lv, ix) {
+    if (!lv) return { ok: false, why: 'Loading' };
+    var rows = LEVEL_TICKERS.map(function (tk) { return levelRow(tk, lv[tk], ix); });
+    if (!rows.some(function (r) { return r.ok; })) return { ok: false, why: 'No PYTHIA levels could be read.' };
+    var stale = ix && ix.flatline ? staleOf(ix, 'prices: the feed has stopped moving')
+      : staleInSession(ix) ? staleOf(ix, 'prices late during the session') : null;
+    return { ok: true, rows: rows, age: ix ? 'prices ' + (ageOf(ix.as_of) || 'age not known') : 'no prices', stale: stale };
+  }
+  function ladder(r) {
+    var pts = [r.val, r.vah, r.poc, r.ibl, r.ibh, r.price].filter(function (v) { return v != null; });
+    var lo = Math.min.apply(null, pts), hi = Math.max.apply(null, pts);
+    var pad = (hi - lo) * 0.08 || 0.5;
+    lo -= pad; hi += pad;
+    var x = function (v) { return ((v - lo) / (hi - lo) * 100).toFixed(1); };
+    return '<span class="pv2-ladder" role="img" aria-label="' + esc(r.tk + ': value area ' + r.val.toFixed(2) + ' to ' + r.vah.toFixed(2)
+        + (r.price != null ? ', price ' + r.price.toFixed(2) : '')) + '">'
+      + (r.ibl != null && r.ibh != null ? '<i class="pv2-ib" style="left:' + x(r.ibl) + '%;width:' + (x(r.ibh) - x(r.ibl)).toFixed(1) + '%"></i>' : '')
+      + '<i class="pv2-va" style="left:' + x(r.val) + '%;width:' + (x(r.vah) - x(r.val)).toFixed(1) + '%"></i>'
+      + (r.poc != null ? '<i class="pv2-poc" style="left:' + x(r.poc) + '%"></i>' : '')
+      + (r.price != null ? '<b style="left:' + x(r.price) + '%;background:' + WHERE_TONE[r.where] + '"></b>' : '')
+      + '</span>';
+  }
+  function levelsCard(v) {
+    if (!v.ok) return v.why === 'Loading' ? '' : noDataCard('PYTHIA LEVELS', v.why);
+    var spy = v.rows[0];
+    var head = spy.ok && spy.where
+      ? '<span class="pv2-baseline"><span class="pv2-word pv2-state" style="color:' + WHERE_TONE[spy.where] + '">' + spy.where + '</span>'
+        + '<span class="pv2-say pv2-mono">SPY ' + spy.price.toFixed(2) + '</span></span>'
+      : '<span class="pv2-say">SPY: ' + esc(spy.ok ? 'no trustworthy price to place against its levels' : spy.why) + '.</span>';
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">PYTHIA LEVELS</span>' + head
+      + '<span class="pv2-say">Where price sits against each value area: shaded VAL to VAH, the line is POC, the thin bar the opening range.</span></div>'
+      + '<div class="pv2-rows">' + v.rows.map(function (r) {
+        if (!r.ok) {
+          return '<div class="pv2-lv"><span class="pv2-split"><span class="pv2-tk pv2-mono">' + r.tk + '</span>'
+            + '<span class="pv2-small">' + esc(r.why) + '</span></span></div>';
+        }
+        return '<div class="pv2-lv"><span class="pv2-split"><span class="pv2-tk pv2-mono">' + r.tk + '</span>'
+          + '<span class="pv2-mono pv2-small" style="color:' + (r.where ? WHERE_TONE[r.where] : '#70829d') + '">'
+          + esc(r.where ? r.where.toLowerCase() + ' · ' + r.price.toFixed(2) : 'no price') + '</span></span>'
+          + ladder(r)
+          + '<span class="pv2-small pv2-mono">' + esc('VAL ' + r.val.toFixed(2) + (r.poc != null ? ' · POC ' + r.poc.toFixed(2) : '')
+            + ' · VAH ' + r.vah.toFixed(2) + (r.set ? ' · ' + r.set : '')) + '</span></div>';
+      }).join('') + '</div>'
+      + ageLine(v, v.age + ' · levels from PYTHIA\'s last event per ticker') + '</section>';
+  }
+  function priorDayCard() {
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">PRIOR DAY HIGH AND LOW</span>'
+      + NOT_WIRED + '<span class="pv2-say">No route serves the prior session\'s high and low yet.</span></div></section>';
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
@@ -843,7 +937,7 @@
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
-               fear: null, crowd: null, breadth: null, movers: null, themes: null };
+               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -870,6 +964,13 @@
     scr.insertAdjacentHTML('beforeend', breadthCard(breadthView(live.breadth)) + moversCard(moversView(live.movers))
       + themesCard(themesView(live.themes)));
   }
+  function paintLevels() {
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="6"]');
+    var html = levelsCard(levelsView(live.levels, live.ix));
+    if (!html) return;                      // levels not read yet: keep "Loading"
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', html + priorDayCard());
+  }
   function paintBackdrop() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="7"]');
     var closed = !!(live.fx && live.fx.market_session != null && live.fx.market_session !== 'regular');
@@ -886,7 +987,18 @@
     Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d')]).then(function (r) {
       live.strat = r[0]; live.ix = r[1]; live.div = r[2];
       paintMarket();
+      if (live.levels) paintLevels();       // the prices move every minute; the levels do not
     });
+    /* levelsAt starts at 0, so the first refresh reads. The 5 s slack: the minute timer fires a few ms
+       short of four minutes after the read it is measured from, which would push every read to five. */
+    if (Date.now() - levelsAt >= LEVEL_TTL_MS - 5000) {
+      levelsAt = Date.now();
+      Promise.all([readLevels(), ix]).then(function (r) {
+        live.levels = r[0];
+        live.ix = r[1] || live.ix;
+        paintLevels();
+      });
+    }
     Promise.all([R('/api/board/tide'), settleWhy(getJson('/api/flow/radar'))]).then(function (r) {
       live.tide = r[0]; live.radar = r[1];
       paintFlow();

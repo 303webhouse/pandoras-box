@@ -261,6 +261,14 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 /* R-IV.1584(b): the new-version bar, above the deck bar, a full-width 44px target. */
 #pv2 .pv2-newver { position: fixed; left: 12px; right: 12px; bottom: 84px; z-index: 5; min-height: 44px;
   border: 1px solid #14b8a6; border-radius: 10px; background: #0b1122; color: #14b8a6; font-size: 14px; letter-spacing: 1px; }
+/* Piece 6 (R-IV.1583): the Levels ladder. */
+#pv2 .pv2-lv { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-top: 1px solid #1b2745; }
+#pv2 .pv2-lv:last-child { border-bottom: 1px solid #1b2745; }
+#pv2 .pv2-ladder { position: relative; display: block; height: 14px; margin: 4px 0; }
+#pv2 .pv2-ladder .pv2-ib { position: absolute; top: 6px; height: 2px; background: #70829d; }
+#pv2 .pv2-ladder .pv2-va { position: absolute; top: 2px; height: 10px; border-radius: 3px; background: rgba(20, 184, 166, 0.35); }
+#pv2 .pv2-ladder .pv2-poc { position: absolute; top: 0; width: 2px; height: 14px; margin-left: -1px; background: #14b8a6; }
+#pv2 .pv2-ladder b { position: absolute; top: 1px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; box-sizing: border-box; border: 2px solid #050810; }
 /* Tone classes LAST, so a tone always wins over the grey text class it sits with (.pv2-small,
    .pv2-q, .pv2-note are declared later than .pv2-up/.pv2-down above, at the same specificity). */
 #pv2 .pv2-up { color: #7CFF6B; }
