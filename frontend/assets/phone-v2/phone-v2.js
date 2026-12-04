@@ -44,7 +44,7 @@
     if (!MOCK) {
       return '<div class="pv2-screen pv2-home" role="group" aria-label="Home">'
         + answer(1, 'THE MARKET', '<span class="pv2-stack" data-pv2-home="market">' + LOADING + '</span>')
-        + answer(3, 'WHAT OPTIONS CHARGE', NOT_WIRED)
+        + answer(3, 'WHAT OPTIONS CHARGE', '<span class="pv2-stack" data-pv2-home="fear">' + LOADING + '</span>')
         + answer(5, 'WHAT\'S NEXT', NOT_WIRED)
         + CLASSIC_LINK
         + '</div>';
@@ -128,7 +128,7 @@
       + homeScreen()
       + swipeScreen(1, MOCK ? mockMarketCard() : '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET</span>' + LOADING + '</div>')
       + swipeScreen(2, MOCK ? notWiredCard(2) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FLOW</span>' + LOADING + '</div>')
-      + swipeScreen(3, notWiredCard(3))
+      + swipeScreen(3, MOCK ? notWiredCard(3) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FEAR AND CROWD</span>' + LOADING + '</div>')
       + swipeScreen(4, notWiredCard(4))
       + swipeScreen(5, notWiredCard(5))
       + swipeScreen(6, notWiredCard(6))
@@ -145,8 +145,9 @@
   }
 
   /* ── Live data (R-IV.1566(d)(e)(g)) ──────────────────────────────────────
-     Only routes the desktop tiles already read, through the page's own apiFetch. A failed,
-     degraded or stale read is drawn as NO DATA with the reason: never an old value as if current.
+     Only routes the desktop tiles already read, through the page's own apiFetch. A failed, empty
+     or degraded read is drawn as NO DATA with the reason. A STALE read keeps its last value, dimmed,
+     with its date and age (R-IV.1583(e)): never an old value as if current, and never hidden.
      Each rule below mirrors the desktop tile it names, so the two screens cannot disagree. */
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -190,6 +191,30 @@
     return p && p.market_session === 'regular' && Number(p.data_age_seconds) > 900;
   }
 
+  /* R-IV.1583(e): A STALE READING IS SHOWN, NOT HIDDEN. When a feed's newest reading is late, the
+     card keeps that reading, dimmed, and says its date and age in plain words in amber ("as of
+     Tue, 12/1, 2 sessions old"). NO DATA is only for a read that failed, returned nothing, or a
+     feed that calls its own reading untrustworthy (degraded, incoherent). A view that is stale
+     carries `stale` (the words); cardOpen and ageLine draw it the same way on every card. */
+  function cardOpen(v) { return '<section class="pv2-card pv2-fit' + (v.stale ? ' pv2-stale' : '') + '">'; }
+  function ageLine(v, text) {
+    return v.stale ? '<span class="pv2-age pv2-mono pv2-staleage">' + esc(v.stale) + '</span>'
+      : '<span class="pv2-age pv2-mono">' + esc(text || '') + '</span>';
+  }
+  /* The age the stale decision itself used (data_age_seconds), else the payload's as_of. */
+  function staleOf(p, why) {
+    var a = p && p.data_age_seconds != null ? Number(p.data_age_seconds) : NaN;
+    return staleWords(Number.isFinite(a) ? new Date(Date.now() - a * 1000).toISOString() : p && p.as_of, why);
+  }
+  function staleWords(iso, why) {
+    var t = Date.parse(isoUtc(iso));
+    if (!Number.isFinite(t)) return 'late, time not known' + (why ? ' · ' + why : '');
+    var d = new Date(t);
+    var old = Date.now() - t > 20 * 3600e3;
+    return 'as of ' + (old ? ET_DAY.format(d) + ' ' + ET_HM.format(d) + ' ET' : ET_HM.format(d) + ' ET, ' + ageOf(iso))
+      + (why ? ' · ' + why : '');
+  }
+
   /* R-IV.1580(g): STATE WORDS ARE SET IN THE PLAIN FACE. The logo lettering ('Orbit') draws an
      N as a Greek letter, which Nick's screenshots caught in "NO DATA". A word that says the hub
      has no reading (NO DATA, NO READING, ...) is a state, not a name or heading, so it is never
@@ -221,17 +246,18 @@
   function regimeView(s) {
     if (!s) return { ok: false, why: 'The regime read failed.' };
     if (s.available === false) return { ok: false, why: s.unavailable_reason || 'No regime label is stored.' };
-    var fr = s.data_freshness || {};
-    if (fr.stale) {
-      return { ok: false, why: 'The regime data is stale: its newest bar is ' + (fr.newest_bar || 'unknown')
-        + (fr.lag_sessions != null ? ', ' + fr.lag_sessions + ' sessions behind.' : '.') };
-    }
     if (!s.regime_label) return { ok: false, why: 'No regime label is stored.' };
+    var fr = s.data_freshness || {};
+    var lag = fr.lag_sessions;
+    var stale = fr.stale
+      ? 'as of ' + (fredDay(fr.newest_bar || s.settled_close) || 'an unknown day')
+        + (lag != null ? ', ' + lag + ' session' + (lag === 1 ? '' : 's') + ' old' : ', late')
+      : null;
     var color = RS_LIME.indexOf(s.regime_key) !== -1 ? '#7CFF6B'
       : RS_VERMILION.indexOf(s.regime_key) !== -1 ? '#ff5c33' : '#8b98ad';
     var r = s.ma200_row || {};
     var row = r.available && (r.side === 'ABOVE' || r.side === 'BELOW') && Number.isFinite(Number(r.pct)) ? r : null;
-    return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close) };
+    return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close), stale: stale };
   }
   function ma200Line(r) {
     return 'SPY is ' + (r.side === 'BELOW' ? 'below' : 'above') + ' its 200-day line'
@@ -240,12 +266,12 @@
   function regimeCard(v) {
     if (!v.ok) return noDataCard('THE MARKET', v.why);
     var r = v.row;
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">THE MARKET</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">THE MARKET</span>'
       + '<span class="pv2-word pv2-orbit" style="color:' + v.color + '">' + esc(v.word) + '</span>'
       + (r ? '<span class="pv2-say">' + esc(ma200Line(r)) + '</span>' : '') + '</div>'
       + (r ? '<div class="pv2-split"><span class="pv2-q">SPY vs its 200-day</span><span class="pv2-mono '
         + (r.side === 'BELOW' ? 'pv2-down' : 'pv2-up') + '" style="font-size:20px">' + signed(Number(r.pct), 1) + '%</span></div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(v.age) + '</span></section>';
+      + ageLine(v, v.age) + '</section>';
   }
 
   /* The index tile: /api/stable/index-strip, `value` = the day's % change; `incoherent` is skipped. */
@@ -253,8 +279,8 @@
   function indexView(ix) {
     if (!ix) return { ok: false, why: 'The index read failed.' };
     if (ix.degraded) return { ok: false, why: 'The index feed reports itself degraded.' };
-    if (ix.flatline) return { ok: false, why: 'The index feed has stopped moving.' };
-    if (staleInSession(ix)) return { ok: false, why: 'The index feed is ' + ageOf(ix.as_of) + ' during the session.' };
+    var stale = ix.flatline ? staleOf(ix, 'the feed has stopped moving')
+      : staleInSession(ix) ? staleOf(ix, 'late during the session') : null;
     var bad = ix.incoherent || [];
     var rows = [];
     IX_ORDER.forEach(function (sym) {
@@ -263,25 +289,25 @@
     });
     var spy = rows.filter(function (r) { return r.sym === 'SPY'; })[0];
     if (!spy) return { ok: false, why: 'There is no trustworthy SPY reading.' };
-    return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: ix.market_session === 'regular' };
+    return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: ix.market_session === 'regular', stale: stale };
   }
   function indexCard(v) {
     if (!v.ok) return noDataCard('INDEXES', v.why);
     var others = v.rows.filter(function (r) { return r.sym === 'QQQ' || r.sym === 'IWM'; });
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">INDEXES</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">INDEXES</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono ' + upDown(v.spy) + '">' + signed(v.spy, 2) + '%</span>'
       + '<span class="pv2-say">SPY ' + (v.open ? 'today' : 'on the day') + '</span></span></div>'
       + bars(v.rows, 2.0)
       + (others.length ? '<div class="pv2-chips">' + others.map(function (r) {
         return '<span class="pv2-chip pv2-mono ' + upDown(r.v) + '">' + r.sym + ' ' + signed(r.v, 2) + '%</span>';
       }).join('') + '</div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(v.age || '') + (v.open ? '' : ' · market closed') + '</span></section>';
+      + ageLine(v, (v.age || '') + (v.open ? '' : ' · market closed')) + '</section>';
   }
 
   /* Sectors vs SPY: each sector's last 1-day % minus SPY's (v2.js renderSectorBars). */
   function sectorView(d, ix) {
     if (!d || !d.sectors || d.degraded) return { ok: false, why: 'The sector feed is unavailable.' };
-    if (staleInSession(d)) return { ok: false, why: 'The sector feed is ' + ageOf(d.as_of) + ' during the session.' };
+    var stale = staleInSession(d) ? staleOf(d, 'late during the session') : null;
     var spyRow = ix && (ix.indices || []).filter(function (r) { return r.symbol === 'SPY'; })[0];
     var spy = spyRow && spyRow.value != null ? Number(spyRow.value) : null;
     if (spy == null || !Number.isFinite(spy) || (ix.incoherent || []).indexOf('SPY') !== -1) {
@@ -298,18 +324,18 @@
     var spyTs = Date.parse(isoUtc(spyRow.as_of || ix.as_of));
     var mixed = Number.isFinite(lastTs) && Number.isFinite(spyTs) && Math.abs(lastTs - spyTs) > 120e3;
     return { ok: true, rows: rows, beating: rows.filter(function (r) { return r.v > 0; }).length,
-      age: Number.isFinite(lastTs) ? ageOf(new Date(lastTs).toISOString()) : null, mixed: mixed };
+      age: Number.isFinite(lastTs) ? ageOf(new Date(lastTs).toISOString()) : null, mixed: mixed, stale: stale };
   }
   function sectorCard(v) {
     if (!v.ok) return noDataCard('SECTORS VS SPY', v.why);
     var top = v.rows[0], bot = v.rows[v.rows.length - 1];
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + v.beating + ' of ' + v.rows.length + '</span>'
       + '<span class="pv2-say">beating SPY today</span></span></div>'
       + bars(v.rows, 2.0)
       + '<div class="pv2-chips"><span class="pv2-chip pv2-mono ' + upDown(top.v) + '">' + esc(top.sym) + ' ' + signed(top.v, 2) + '</span>'
       + '<span class="pv2-chip pv2-mono ' + upDown(bot.v) + '">' + esc(bot.sym) + ' ' + signed(bot.v, 2) + '</span></div>'
-      + '<span class="pv2-age pv2-mono">' + esc(v.mixed ? 'mixed: sector and SPY readings minutes apart' : (v.age || '')) + '</span></section>';
+      + ageLine(v, v.mixed ? 'mixed: sector and SPY readings minutes apart' : (v.age || '')) + '</section>';
   }
 
   /* ── Flow (piece 2) ──────────────────────────────────────────────────────
@@ -328,18 +354,18 @@
     var closed = t.market_session != null && t.market_session !== 'regular';
     var has = t.tide && t.tide.net_call_premium != null && t.tide.net_put_premium != null;
     if (!has && !closed) return { ok: false, why: t.degraded ? 'The tide feed reports no reading.' : 'There is no tide reading.' };
-    if (has && staleInSession(t)) return { ok: false, why: 'The tide reading is ' + ageOf(t.as_of) + ' during the session.' };
+    var stale = has && staleInSession(t) ? staleOf(t, 'late during the session') : null;
     var tv = rule(t, null, closed);
-    return { ok: true, tv: tv, age: has ? ageOf(t.as_of) : null, closed: closed };
+    return { ok: true, tv: tv, age: has ? ageOf(t.as_of) : null, closed: closed, stale: stale };
   }
   function tideCard(v) {
     if (!v.ok) return noDataCard('MARKET TIDE', v.why);
     var tv = v.tv;
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET TIDE</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET TIDE</span>'
       + '<span class="pv2-baseline"><span class="pv2-word ' + (isStateWord(tv.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + (TIDE_COLOR[tv.cls] || '#8b98ad') + '">'
       + esc(tv.word) + '</span>' + (tv.lean ? '<span class="pv2-say pv2-mono">' + esc(tv.lean) + '</span>' : '') + '</span>'
       + '<span class="pv2-say">' + esc(tv.line2) + '</span></div>'
-      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'whole market, options flow since the open') + '</span></section>';
+      + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, options flow since the open') + '</section>';
   }
   /* The radar's own emptiness and age; the session is the tide's (the server's answer). */
   function radarView(res, session) {
@@ -349,11 +375,10 @@
     if (r.source === 'none' || (r.market_pulse && r.market_pulse.flow_data_available === false)) {
       return { ok: false, why: 'No options flow has been collected yet.' };
     }
-    if (session === 'regular' && Number(r.data_age_seconds) > 900) {
-      return { ok: false, why: 'The flow data is ' + Math.round(Number(r.data_age_seconds) / 60) + ' min old during the session.' };
-    }
+    var stale = session === 'regular' && Number(r.data_age_seconds) > 900
+      ? staleWords(new Date(Date.now() - Number(r.data_age_seconds) * 1000).toISOString(), 'late during the session') : null;
     var age = r.data_age_seconds != null ? Math.round(Number(r.data_age_seconds) / 60) + ' min old' : 'age not known';
-    return { ok: true, r: r, age: age + (r.source === 'db_fallback' ? ' · from the stored ledger' : '') };
+    return { ok: true, r: r, age: age + (r.source === 'db_fallback' ? ' · from the stored ledger' : ''), stale: stale };
   }
   var SENT = { BULLISH: 'pv2-up', BEARISH: 'pv2-down' };
   function flowRow(tk, sentiment, premium, note) {
@@ -365,24 +390,24 @@
     if (v.signin) return signInCard('UNUSUAL FLOW');
     if (!v.ok) return noDataCard('UNUSUAL FLOW', v.why);
     var rows = (v.r.watchlist_unusual || []).slice(0, 5);
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">UNUSUAL FLOW</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">UNUSUAL FLOW</span>'
       + '<span class="pv2-say">' + (rows.length ? 'Watchlist names with lopsided options flow.' : 'Nothing unusual on the watchlist.') + '</span></div>'
       + (rows.length ? '<div class="pv2-rows">' + rows.map(function (w) {
         return flowRow(w.ticker, w.sentiment, w.premium_display, w.divergence ? 'against the price' : '');
       }).join('') + '</div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(v.age + ' · each ticker\'s own flow') + '</span></section>';
+      + ageLine(v, v.age + ' · each ticker\'s own flow') + '</section>';
   }
   function sectorFlowCard(v) {
     if (v.signin) return signInCard('SECTOR FLOW');
     if (!v.ok) return noDataCard('SECTOR FLOW', v.why);
     var rows = (v.r.sector_flow || []).slice(0, 5);
     if (!rows.length) return noDataCard('SECTOR FLOW', 'No sector has flow yet.');
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTOR FLOW</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">SECTOR FLOW</span>'
       + '<span class="pv2-say">Biggest options premium, by sector.</span></div>'
       + '<div class="pv2-rows">' + rows.map(function (s) {
         return flowRow(s.etf, s.sentiment, s.premium_display, s.ticker_count != null ? s.ticker_count + ' names' : '');
       }).join('') + '</div>'
-      + '<span class="pv2-age pv2-mono">' + esc(v.age + ' · polled names only, not the whole market') + '</span></section>';
+      + ageLine(v, v.age + ' · polled names only, not the whole market') + '</section>';
   }
 
   /* ── Backdrop (R-IV.1566(e)3): yields and the curve, USD carry, and the River link ─────────
@@ -517,19 +542,19 @@
   function fxView(f) {
     if (!f) return { ok: false, why: 'The FX read failed.' };
     if (f.degraded) return { ok: false, why: 'The FX feed reports itself degraded.' };
-    if (f.flatline) return { ok: false, why: 'The FX feed has stopped moving.' };
-    if (staleInSession(f)) return { ok: false, why: 'The FX feed is ' + ageOf(f.as_of) + ' during the session.' };
+    var stale = f.flatline ? staleOf(f, 'the feed has stopped moving')
+      : staleInSession(f) ? staleOf(f, 'late during the session') : null;
     var rows = (f.fx || []).filter(function (r) { return r.level != null && Number.isFinite(Number(r.level)); });
     var dxy = rows.filter(function (r) { return r.symbol === 'DXY'; })[0];
     if (!dxy) return { ok: false, why: 'There is no dollar index reading.' };
     return { ok: true, dxy: dxy, others: rows.filter(function (r) { return r !== dxy; }), age: ageOf(f.as_of),
-             open: f.market_session === 'regular' };
+             open: f.market_session === 'regular', stale: stale };
   }
   function pct(v) { return v == null || !Number.isFinite(Number(v)) ? '' : signed(Number(v), 2) + '%'; }
   function fxCard(v) {
     if (!v.ok) return noDataCard('USD CARRY', v.why);
     var d = v.dxy;
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">USD CARRY · DOLLAR INDEX</span>'
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">USD CARRY · DOLLAR INDEX</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + Number(d.level).toFixed(2) + '</span>'
       + '<span class="pv2-say pv2-mono ' + upDown(d.day_change_pct) + '">' + pct(d.day_change_pct) + '</span></span>'
       + '<span class="pv2-say">The dollar, and AUD/JPY as the carry-trade gauge.</span></div>'
@@ -538,7 +563,7 @@
         return '<span class="pv2-chip pv2-mono">' + esc(r.symbol) + ' ' + Number(r.level).toFixed(2)
           + ' <span class="' + upDown(r.day_change_pct) + '">' + pct(r.day_change_pct) + '</span></span>';
       }).join('') + '</div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc((v.age || 'age not known') + (v.open ? '' : ' · market closed')) + '</span></section>';
+      + ageLine(v, (v.age || 'age not known') + (v.open ? '' : ' · market closed')) + '</section>';
   }
 
   /* The River has no page of its own: it is a desktop tile. The link opens the classic page for
@@ -549,20 +574,154 @@
       + '<a class="pv2-link pv2-mono" href="/app?phone=peek#riverTile">Open the River</a></section>';
   }
 
+  /* ── Fear and Crowd (piece 4, R-IV.1566(e)4) ─────────────────────────────────────────────
+     /api/fear-price and /api/crowd: the desktop FEAR PRICE and CROWD tiles' own reads (v2.js
+     AGORA_LIVE). Neither needs sign-in. The words, sides and colours follow those tiles:
+     a positive gap (implied over realized) is RICH and teal, not lime; a crowded side is
+     notable (teal), never bull or bear; one axis for both gauges, bears crowded on the left. */
+  var LEAN_HEX = { 'strong-bear': '#ff5c33', 'bear': '#ff5c33', 'neutral': '#8b98ad', 'notable': '#14b8a6',
+                   'bull': '#7CFF6B', 'strong-bull': '#7CFF6B' };
+  /* Some server text arrives double-encoded (UTF-8 read as Windows-1252: "Â·" for "·", "â†’" for
+     "→"). Undo exactly that and nothing else: a string that does not round-trip stays as it was. */
+  var CP1252 = { 0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85, 0x2020: 0x86, 0x2021: 0x87,
+    0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A, 0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91, 0x2019: 0x92,
+    0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97, 0x02DC: 0x98, 0x2122: 0x99, 0x0161: 0x9A,
+    0x203A: 0x9B, 0x0153: 0x9C, 0x017E: 0x9E, 0x0178: 0x9F };
+  function fixText(v) {
+    var s = String(v == null ? '' : v);
+    if (!/[\u00c2\u00c3\u00e2]/.test(s) || typeof TextDecoder === 'undefined') return s;
+    var bytes = [];
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 256) bytes.push(c);
+      else if (CP1252[c] != null) bytes.push(CP1252[c]);
+      else return s;
+    }
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes)); } catch (e) { return s; }
+  }
+
+  function fearView(m) {
+    if (!m) return { ok: false, why: 'The fear price read failed.' };
+    if (m._mock) return { ok: false, why: 'The fear price is serving sample figures, not a reading.' };
+    if (!m.headline) return { ok: false, why: fixText(m.reason || m.headline_basis || 'The fear price read returned no headline.') };
+    var gaps = (m.gaps || []).map(function (g) {
+      var v = g.pts == null ? null : Number(g.pts);
+      return { sym: g.ticker, v: Number.isFinite(v) ? v : null };
+    });
+    var cv = m.curve || {}, sk = m.skew || {}, em = m.expected_move || {};
+    return { ok: true, word: fixText(m.headline), color: LEAN_HEX[m.headline_lean] || LEAN_HEX.neutral,
+             basis: fixText(m.headline_basis), gaps: gaps, curve: cv.label ? fixText(cv.label) : null,
+             skew: sk.pct_label ? fixText(sk.pct_label) : null,
+             move: em.available !== false && em.value ? (em.approx ? '≈ ' : '') + fixText(em.value) : null,
+             moveDays: em.days ? fixText(em.days) : '', age: ageOf(m.as_of) };
+  }
+  /* Implied minus realized, per index: centred bars, CHEAP left and RICH right (the desktop's
+     ±10-point scale). An index with no reading keeps its row and says so. */
+  function gapBars(rows) {
+    return '<div class="pv2-bars" role="img" aria-label="'
+      + esc('Implied minus realized volatility: ' + rows.map(function (r) {
+        return r.sym + ' ' + (r.v == null ? 'no reading' : signed(r.v, 1) + ' points');
+      }).join(', ')) + '">'
+      + rows.map(function (r) {
+        var w = r.v == null ? 0 : Math.min(Math.abs(r.v), 10) / 10 * 50;
+        var st = r.v == null ? '' : (r.v >= 0 ? 'left:50%;width:' + w.toFixed(2) + '%;background:#14b8a6'
+          : 'left:' + (50 - w).toFixed(2) + '%;width:' + w.toFixed(2) + '%;background:#8b98ad');
+        return '<div class="pv2-bars-row"><span class="pv2-bars-sym pv2-mono">' + esc(r.sym) + '</span>'
+          + '<span class="pv2-bars-track"><i style="' + st + '"></i></span>'
+          + '<span class="pv2-bars-val pv2-mono">' + (r.v == null ? '—' : signed(r.v, 1)) + '</span></div>';
+      }).join('') + '</div>'
+      + '<span class="pv2-ends pv2-mono"><span>◀ CHEAP</span><span>RICH ▶</span></span>';
+  }
+  function fearCard(v) {
+    if (!v.ok) return noDataCard('FEAR PRICE', v.why);
+    var chips = [];
+    if (v.curve) chips.push('VIX curve ' + v.curve);
+    if (v.skew) chips.push('Put demand ' + v.skew);
+    if (v.move) chips.push('SPY move ' + v.move + (v.moveDays ? ' · ' + v.moveDays : ''));
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">FEAR PRICE</span>'
+      + '<span class="pv2-word ' + (isStateWord(v.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + v.color + '">' + esc(v.word) + '</span>'
+      + '<span class="pv2-say">' + esc(v.basis) + '</span></div>'
+      + gapBars(v.gaps)
+      + (chips.length ? '<div class="pv2-chips">' + chips.map(function (c) {
+        return '<span class="pv2-chip pv2-mono">' + esc(c) + '</span>';
+      }).join('') + '</div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'implied minus 20-day realized') + '</span></section>';
+  }
+
+  var CROWD_PLOT = { 'FUTURES': function (p) { return p; }, 'PUT/CALL': function (p) { return 100 - p; } };
+  function crowdView(m) {
+    if (!m) return { ok: false, why: 'The crowd read failed.' };
+    if (m._mock) return { ok: false, why: 'The crowd read is serving sample figures, not a reading.' };
+    var rows = m.rows || [];
+    var by = {};
+    rows.forEach(function (r) { by[r.key] = r; });
+    if (!by['FUTURES'] && !by['PUT/CALL']) return { ok: false, why: 'The crowd read returned no rows.' };
+    var word = m.headline ? fixText(m.headline).replace(/^CROWD\s+/i, '') : null;
+    var lean = m.headline_lean;
+    return { ok: true, word: word, color: (!lean || lean === 'neutral') ? '#e2e8f0' : (LEAN_HEX[lean] || '#e2e8f0'),
+             basis: fixText(m.headline_basis), fut: by['FUTURES'] || null, pc: by['PUT/CALL'] || null,
+             si: by['SHORT INT'] || null, age: ageOf(m.as_of) };
+  }
+  function gauge(name, r, line) {
+    if (!r) {
+      return '<div class="pv2-gauge-row"><span class="pv2-q">' + esc(name) + '</span>'
+        + '<span class="pv2-small">— the crowd read did not include this row</span></div>';
+    }
+    var plot = CROWD_PLOT[r.key];
+    var has = r.pct != null && Number.isFinite(Number(r.pct)) && plot;
+    var at = has ? Math.max(0, Math.min(100, plot(Number(r.pct)))) : null;
+    return '<div class="pv2-gauge-row"><span class="pv2-split"><span class="pv2-q">' + esc(name) + '</span>'
+      + '<span class="pv2-mono pv2-small">' + esc(line) + '</span></span>'
+      + '<span class="pv2-gauge" role="img" aria-label="' + esc(name + ': ' + (has ? fixText(r.pct_label) + ' percentile' : 'not ranked')) + '">'
+      + '<i style="left:10%"></i><i style="left:50%"></i><i style="left:90%"></i>'
+      + (has ? '<b class="' + (r.thin ? 'pv2-thin' : '') + '" style="left:' + at.toFixed(1) + '%"></b>' : '') + '</span></div>';
+  }
+  function crowdCard(v) {
+    if (!v.ok) return noDataCard('CROWD', v.why);
+    var f = v.fut, pc = v.pc, si = v.si;
+    var futLine = f ? fixText(f.value || '—') + (f.as_of ? ' · as of ' + fredDay(f.as_of) : '') + (f.thin ? ' · short history' : '') : '';
+    var pcDays = pc ? ((/(\d+)D/.exec(fixText(pc.sub || '')) || [])[1] || '?') : '';
+    var pcLine = pc ? fixText(pc.value || '—') + ' over ' + pcDays + ' days' + (pc.thin ? ' · short history' : '') : '';
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">CROWD</span>'
+      + '<span class="pv2-word ' + (isStateWord(v.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + v.color + '">' + esc(v.word || '—') + '</span>'
+      + '<span class="pv2-say">' + esc(v.basis) + '</span></div>'
+      + '<span class="pv2-ends pv2-mono"><span>◀ BEARS CROWDED</span><span>BULLS CROWDED ▶</span></span>'
+      + gauge('Futures positioning', f, futLine)
+      + gauge('Put/call · UW flow', pc, pcLine)
+      + (si && si.value != null ? '<div class="pv2-chips"><span class="pv2-chip pv2-mono">'
+        + esc((si.symbol ? si.symbol + ' ' : '') + 'short interest ' + si.value + ' days to cover')
+        + (si.crowded_short === true ? ' · CROWDED SHORT' : '') + '</span></div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'context, not a signal'
+        + (si && si.attribution ? ' · short interest: ' + fixText(si.attribution) : '')) + '</span></section>';
+  }
+  /* Home's "What options charge": the fear word, its basis, and the crowd beside it. */
+  function homeFear(fv, cv) {
+    if (!fv.ok) return '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(fv.why) + '</span>';
+    var chips = [];
+    if (cv.ok && cv.word) chips.push('<span class="pv2-chip pv2-mono">Crowd: ' + esc(cv.word.toLowerCase()) + '</span>');
+    if (fv.skew) chips.push('<span class="pv2-chip pv2-mono">Put demand ' + esc(fv.skew) + '</span>');
+    return '<span class="pv2-word ' + (isStateWord(fv.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + fv.color + '">' + esc(fv.word) + '</span>'
+      + '<span class="pv2-say">' + esc(fv.basis) + '</span>'
+      + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(fv.age || '') + '</span>';
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
     if (iv.ok) chips.push('<span class="pv2-chip pv2-mono ' + upDown(iv.spy) + '">SPY ' + signed(iv.spy, 2) + '%</span>');
     if (sv.ok) chips.push('<span class="pv2-chip pv2-mono">' + sv.beating + ' of ' + sv.rows.length + ' sectors beat SPY</span>');
     return (rv.ok
-        ? '<span class="pv2-word pv2-orbit" style="color:' + rv.color + '">' + esc(rv.word) + '</span>'
+        ? '<span class="pv2-word pv2-orbit' + (rv.stale ? ' pv2-dimmed' : '') + '" style="color:' + rv.color + '">' + esc(rv.word) + '</span>'
           + (rv.row ? '<span class="pv2-say">' + esc(ma200Line(rv.row)) + '</span>' : '')
         : '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(rv.why) + '</span>')
       + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>';
+      + (rv.ok && rv.stale ? '<span class="pv2-age pv2-mono pv2-staleage">' + esc('regime ' + rv.stale) + '</span>'
+        : '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>');
   }
 
-  var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null };
+  var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
+               fear: null, crowd: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -575,6 +734,13 @@
     var rv = radarView(live.radar, live.tide && live.tide.market_session);
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', tideCard(tideCardView(live.tide)) + unusualCard(rv) + sectorFlowCard(rv));
+  }
+  function paintFear() {
+    var fv = fearView(live.fear), cv = crowdView(live.crowd);
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="3"]');
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', fearCard(fv) + crowdCard(cv));
+    root.querySelector('[data-pv2-home="fear"]').innerHTML = homeFear(fv, cv);
   }
   function paintBackdrop() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="7"]');
@@ -593,11 +759,14 @@
       settleWhy(getJson('/api/flow/radar')),
       settle(getJson('/api/yield-curve')),
       settle(getJson('/api/stable/fx')),
+      settle(getJson('/api/fear-price')),
+      settle(getJson('/api/crowd')),
     ]).then(function (r) {
       live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.tide = r[3]; live.radar = r[4];
-      live.yc = r[5]; live.fx = r[6];
+      live.yc = r[5]; live.fx = r[6]; live.fear = r[7]; live.crowd = r[8];
       paintMarket();
       paintFlow();
+      paintFear();
       paintBackdrop();
     });
   }

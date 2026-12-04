@@ -191,7 +191,8 @@ with sync_playwright() as p:
     ctx, pg, errs = load(b, fx=fx(age=2000))
     cards = pg.evaluate(CARDS)
     check('every yield read failing: YIELDS and THE CURVE say NO DATA', 'NO DATA' in cards[0] and 'NO DATA' in cards[1], cards[:2])
-    check('FX 33 min old in session: NO DATA with the age', 'NO DATA' in cards[2] and 'during the session' in cards[2], cards[2])
+    check('FX 33 min old in session (R-IV.1583(e)): the dollar index stays, with "33 min old" and why',
+          'NO DATA' not in cards[2] and '104.86' in cards[2] and '33 min old' in cards[2] and 'late during the session' in cards[2], cards[2])
     fonts = pg.evaluate(STATE_FONTS)
     check('R-IV.1580(g): every NO DATA word is in the plain face, never the logo lettering',
           fonts and all('Orbit' not in f for _, f in fonts), fonts)

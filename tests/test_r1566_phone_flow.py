@@ -1,10 +1,10 @@
 """R-IV.1566(d)(e)2, R-IV.1574(d)3 -- piece 2: the Flow screen, wired.
 
 Rules (each has a check): the tide word is the DESKTOP's own rule (window.__v2.tideView), never a
-copy, so the two screens cannot disagree; a stale or missing tide in session is NO DATA with the
+copy, so the two screens cannot disagree; a missing tide in session is NO DATA (a stale one is kept, dimmed, with its age) with the
 reason; after hours the tide says the market is closed; unusual flow and sector flow come from
 /api/flow/radar; signed out (401) those two cards say "Sign in" with a link to the hub's sign-in
-that comes back to the phone view, and no figure; an empty or stale radar is NO DATA; no text
+that comes back to the phone view, and no figure; an empty radar is NO DATA, a stale one is kept, dimmed, with its age; no text
 under 12px; the Sign in link is at least 44px tall.
 
 Run:  python tests/test_r1566_phone_flow.py
@@ -145,10 +145,14 @@ with sync_playwright() as p:
           len(links) == 2 and all(h == '/app?phone=v2' and hh >= 44 for h, hh in links), links)
     ctx.close()
 
-    # 3. The tide 33 minutes old in session: NO DATA. No tide after hours: market closed.
+    # 3. The tide 33 minutes old in session: kept, dimmed, with its age (R-IV.1583(e)).
+    #    No tide after hours: market closed.
     ctx, pg, errs = load(b, tide=tide(age=2000), radar=radar())
     t0 = pg.evaluate(CARDS)[0]
-    check('tide 33 min old in session: NO DATA with the age', 'NO DATA' in t0 and 'during the session' in t0, t0)
+    check('tide 33 min old in session: the word stays, with "33 min old" and why',
+          'NO DATA' not in t0 and 'BULL FLOW' in t0 and '33 min old' in t0 and 'late during the session' in t0, t0)
+    check('tide 33 min old in session: that card is dimmed',
+          pg.evaluate("""() => document.querySelector('#pv2 .pv2-screen[data-pv2-n="2"] .pv2-card').classList.contains('pv2-stale')"""))
     ctx.close()
     ctx, pg, errs = load(b, tide=tide(none=True, session='after_hours'), radar=radar())
     t0 = pg.evaluate(CARDS)[0]
@@ -159,14 +163,15 @@ with sync_playwright() as p:
     check('no tide in session: NO DATA', 'NO DATA' in t0, t0)
     ctx.close()
 
-    # 4. An empty radar, and a stale one in session: NO DATA.
+    # 4. An empty radar: NO DATA. A stale one in session: kept, dimmed, with its age.
     ctx, pg, errs = load(b, tide=tide(), radar=radar(source='none'))
     cards = pg.evaluate(CARDS)
     check('empty radar: both flow cards NO DATA', all('NO DATA' in c and 'collected' in c for c in cards[1:]), cards[1:])
     ctx.close()
     ctx, pg, errs = load(b, tide=tide(), radar=radar(age=2000))
     cards = pg.evaluate(CARDS)
-    check('radar 33 min old in session: NO DATA', all('NO DATA' in c and '33 min old' in c for c in cards[1:]), cards[1:])
+    check('radar 33 min old in session: both flow cards keep their rows, with "33 min old"',
+          all('NO DATA' not in c and '33 min old' in c and 'late during the session' in c for c in cards[1:]), cards[1:])
     ctx.close()
 
     # 5. Every read failing: three NO DATA cards, no page error.

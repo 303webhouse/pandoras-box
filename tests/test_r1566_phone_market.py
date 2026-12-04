@@ -1,10 +1,11 @@
 """R-IV.1566(d)(e)1 -- piece 1: the Market screen and Home's "The Market", wired.
 
 Rules (each has a check): the regime word comes from /api/stable/regime-strategy in the Strategy
-card's colours; a stale, unavailable or failed read shows NO DATA with its reason and never the old
-word; the index card's SPY figure is the index strip's own day %; the sectors-vs-SPY figures are
+card's colours; an unavailable or failed read shows NO DATA with its reason; a STALE read keeps the
+stored word, dimmed, with its date and age in amber (R-IV.1583(e)); the index card's SPY figure is the index strip's own day %; the sectors-vs-SPY figures are
 each sector's last 1-day % minus SPY's, as the desktop tile computes them; an incoherent SPY blanks
-both; an index read older than 15 minutes during the session is NO DATA; no text under 12px.
+both; an index read older than 15 minutes during the session is shown dimmed with its age; no text
+under 12px.
 
 Run:  python tests/test_r1566_phone_market.py
 The payloads are made-up shapes of the three routes (2026-12-02); nothing about the book.
@@ -144,14 +145,21 @@ with sync_playwright() as p:
     check('fresh: no page errors', not errs, errs)
     ctx.close()
 
-    # 2. The regime read says it is stale: NO DATA, and the old word appears nowhere.
+    # 2. R-IV.1583(e): the regime read says it is stale. The stored word STAYS, dimmed, with its date
+    #    and age in amber; NO DATA is only for a read that failed or returned nothing.
     ctx, pg, errs = load(b, **{'regime-strategy': strategy(stale=True), 'index-strip': strip(), 'sector-divergence': divergence()})
     reg = pg.evaluate(CARDS)[0]
-    allv = pg.evaluate("() => document.getElementById('pv2').innerText")
-    check('stale regime: NO DATA with the reason', 'NO DATA' in reg and 'stale' in reg and '2 sessions behind' in reg, reg)
-    check('stale regime: BREAKDOWN appears nowhere on the view', 'BREAKDOWN' not in allv)
-    check('stale regime: Home says NO DATA but keeps the current SPY figure',
-          'NO DATA' in pg.evaluate(HOME) and m(SPY) in pg.evaluate(HOME), pg.evaluate(HOME))
+    check('stale regime: the stored word, not NO DATA', 'BREAKDOWN' in reg and 'NO DATA' not in reg, reg)
+    check('stale regime: dated and aged in plain words', 'as of Mon, 11/30, 2 sessions old' in reg, reg)
+    dim = pg.evaluate("""() => { const c = document.querySelector('#pv2 .pv2-screen[data-pv2-n="1"] .pv2-card');
+      return [c.classList.contains('pv2-stale'), getComputedStyle(c.querySelector('.pv2-word')).opacity,
+              getComputedStyle(c.querySelector('.pv2-staleage')).color]; }""")
+    check('stale regime: the card is dimmed and its age line amber', dim == [True, '0.5', 'rgb(245, 165, 36)'], dim)
+    home = pg.evaluate(HOME)
+    check('stale regime: Home keeps the word, dimmed, says "regime as of", and keeps the current SPY figure',
+          'BREAKDOWN' in home and 'NO DATA' not in home and 'regime as of Mon, 11/30' in home and m(SPY) in home, home)
+    check('stale regime: the Home word is dimmed',
+          pg.evaluate("() => getComputedStyle(document.querySelector('#pv2 [data-pv2-home=market] .pv2-word')).opacity") == '0.5')
     ctx.close()
 
     # 3. Unavailable, and failed.
@@ -164,9 +172,15 @@ with sync_playwright() as p:
     check('every read failing: no page errors', not errs, errs)
     ctx.close()
 
-    # 4. An index read 2,000 s old during the session: NO DATA. After hours the same age is fine.
+    # 4. An index read 2,000 s old during the session: shown, dimmed, with its age (R-IV.1583(e)).
+    #    After hours the same age is simply shown, marked market closed.
     ctx, pg, errs = load(b, **{'regime-strategy': strategy(), 'index-strip': strip(age=2000), 'sector-divergence': divergence()})
-    check('index 33 min old in session: NO DATA', 'NO DATA' in pg.evaluate(CARDS)[1], pg.evaluate(CARDS)[1])
+    idx = pg.evaluate(CARDS)[1]
+    check('index 33 min old in session: the figures stay, with "33 min old" and why',
+          'NO DATA' not in idx and m(SPY) + '%' in idx and '33 min old' in idx and 'late during the session' in idx, idx)
+    check('index 33 min old in session: that card is dimmed',
+          pg.evaluate("""() => Array.from(document.querySelectorAll('#pv2 .pv2-screen[data-pv2-n="1"] .pv2-card'))
+            .map(c => c.classList.contains('pv2-stale'))""") == [False, True, False])
     ctx.close()
     ctx, pg, errs = load(b, **{'regime-strategy': strategy(), 'index-strip': strip(age=2000, session='after_hours'),
                                'sector-divergence': divergence()})

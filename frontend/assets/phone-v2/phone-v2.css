@@ -246,3 +246,14 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 #pv2 .pv2-link { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 12px;
   border: 1px solid rgba(20, 184, 166, 0.55); border-radius: 10px; color: #14b8a6; font-size: 14px;
   letter-spacing: 1px; text-decoration: none; }
+
+/* Piece 4 (R-IV.1583): Fear and Crowd, and the stale rule (e). */
+#pv2 .pv2-bars-val { width: 40px; flex: none; text-align: right; font-size: 12px; color: #8b98ad; }
+#pv2 .pv2-gauge-row { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+#pv2 .pv2-gauge { position: relative; display: block; height: 10px; border-radius: 5px; background: #131c33; }
+#pv2 .pv2-gauge i { position: absolute; top: -2px; width: 1px; height: 14px; background: #223258; }
+#pv2 .pv2-gauge b { position: absolute; top: -2px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #14b8a6; }
+#pv2 .pv2-gauge b.pv2-thin { background: transparent; border: 2px solid #f5a524; box-sizing: border-box; }
+#pv2 .pv2-stale .pv2-word, #pv2 .pv2-stale .pv2-bars, #pv2 .pv2-stale .pv2-chips, #pv2 .pv2-stale .pv2-rows,
+#pv2 .pv2-stale .pv2-split, #pv2 .pv2-stale .pv2-spark, #pv2 .pv2-dimmed { opacity: 0.5; }
+#pv2 .pv2-staleage { color: #f5a524; }

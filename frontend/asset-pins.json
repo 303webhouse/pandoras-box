@@ -73,12 +73,12 @@
       "sha256": "bc4f4c204883a73c8230cc28457e4332f3aa1e3bf43283f0304b355c8e521769"
     },
     "assets/phone-v2/phone-v2.css": {
-      "pin": 5,
-      "sha256": "d8b0f31a63e6a66ebd54e4c40cbf7960254798ab8e2e84d9b7fb67ef1b1302f9"
+      "pin": 6,
+      "sha256": "49fd5422b1a927dfbfefabda1874182eb5659c21d002a80db9322d83981bf89e"
     },
     "assets/phone-v2/phone-v2.js": {
       "pin": 6,
-      "sha256": "5765edbcdfd119b24e998cdb7d05bf7b96c173dc9b96304f6259d2a57085e915"
+      "sha256": "d48a6267ee759793854de9d9d977309675d8ee8a904e0aec7e34d27afce5da2a"
     },
     "assets/positions-clean.css": {
       "pin": 2,
