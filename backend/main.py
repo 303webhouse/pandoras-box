@@ -1706,6 +1706,12 @@ async def lifespan(app: FastAPI):
 
     crypto_outcome_resolver_task = asyncio.create_task(crypto_outcome_resolver_loop())
 
+    # R-IV.1582(e) build 8: the UW spend ledger's writer. UW calls now only COUNT their spend; this
+    # writes the counts on its own connection, so no caller holding a connection waits for a
+    # second one. Flushed once more at shutdown, below, before the pool closes.
+    from integrations import uw_spend_ledger as _uw_ledger
+    uw_ledger_task = asyncio.create_task(_uw_ledger.run_drainer())
+
     # B2 options-P&L resolver: capture entry/exit marks for signal_options_expressions
     async def b2_options_resolver_loop():
         """Capture entry/exit marks for B2 expression rows (15 min, market hours)."""
@@ -1794,6 +1800,8 @@ async def lifespan(app: FastAPI):
     chronos_task.cancel()
     outcome_resolver_task.cancel()
     crypto_outcome_resolver_task.cancel()
+    uw_ledger_task.cancel()
+    await _uw_ledger.flush_at_shutdown()   # before the pool closes; what it cannot write is counted
     logger.info("🛑 Shutting down Pandora's Box...")
     await redis_client.close()
     await postgres_client.close()
@@ -2226,6 +2234,18 @@ async def health_check():
     except Exception as _dpfe:
         dpf_block = {"state": "ERROR", "reason": str(_dpfe)}
 
+    # R-IV.1582(e): the UW spend ledger's counts, in memory -- no database read. A row is never
+    # dropped silently: recorded == written + pending_requests + dropped. Counts left unwritten
+    # for ten minutes name themselves in degraded_by; a single failed pass that the next one
+    # recovers does not.
+    try:
+        from integrations.uw_spend_ledger import health_block as _uw_ledger_health
+        uw_ledger_block = _uw_ledger_health()
+        if uw_ledger_block.get("unwritten_alarm"):
+            degraded_by.append("uw_spend_ledger:unwritten")
+    except Exception as _ule:
+        uw_ledger_block = {"state": "ERROR", "error": type(_ule).__name__}
+
     return _sanitise_health({
         # Derived, never assigned: see degraded_by above.
         "status": "degraded" if degraded_by else "healthy",
@@ -2237,6 +2257,7 @@ async def health_check():
         "market_calendar": calendar_block,
         "darkpool_forward": dpf_block,
         "uw_quota": uw_quota_block,
+        "uw_spend_ledger": uw_ledger_block,
         "outcome_resolver": resolver_block,
         "server_time_et": now_et.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "redis": redis_state,

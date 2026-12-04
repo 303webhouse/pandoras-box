@@ -190,5 +190,7 @@ def test_the_hot_path_wires_the_ledger_in():
         if isinstance(node, ast.ImportFrom) and node.module:
             for a in node.names:
                 imported.add("%s.%s" % (node.module, a.name))
-    assert "integrations.uw_spend_ledger.record" in imported, sorted(
+    # R-IV.1582(e): the hot path now calls `record_soon` (count, write in the background), so a
+    # caller holding a connection never waits on the ledger for a second one.
+    assert "integrations.uw_spend_ledger.record_soon" in imported, sorted(
         n for n in imported if "ledger" in n)

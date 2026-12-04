@@ -181,8 +181,11 @@ async def increment_daily_counter(caller: str = "untagged") -> int:
         # the opposite properties, so it goes to its own table keyed on the UW DAY (20:00 ET
         # rollover), not on the UTC date these keys use. Failure is swallowed at the callee;
         # the measurement must never be why a request does not go out.
+        # R-IV.1582(e): `record_soon`, not `record` -- inside the app this only counts the call
+        # and returns; the ledger's drainer writes it on its own connection, so a caller that
+        # holds a connection never waits here for a second one.
         try:
-            from integrations.uw_spend_ledger import record as _ledger_record
+            from integrations.uw_spend_ledger import record_soon as _ledger_record
             await _ledger_record(caller)
         except Exception as exc:
             logger.debug("spend ledger not recorded for %s: %s", caller, type(exc).__name__)

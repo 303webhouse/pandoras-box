@@ -18,14 +18,36 @@ belongs to the NEXT UW day while still being the same UTC date. The Redis counte
 that wrong would blur the one number the resize depends on -- a day's peak -- so `uw_day()` is
 computed from ET and tested at both edges.
 
-NOTHING HERE GATES A CALL. It records what already happened. A failure to record is logged and
-dropped: the measurement must never be the reason a UW request does not go out.
+NOTHING HERE GATES A CALL. It records what already happened: the measurement must never be the
+reason a UW request does not go out.
+
+THE HOT PATH DOES NOT WAIT FOR A CONNECTION (R-IV.1582(e), build 8). `record()` used to be awaited
+inside every UW call, and it acquires a pool connection. A caller that already HELD a connection
+when it made its UW call (backtest/job.py, the darkpool collector, the strike converter, the
+stable jobs: build 7's shape search) then waited for a SECOND one, so under load the pool could
+wedge on its own ledger. Now the app's hot path calls `record_soon()`, which only adds to the
+counts below under a thread lock; `run_drainer()`, started with the app, writes them every few
+seconds in ONE transaction on ONE connection that no caller holds.
+
+NO ROW IS DROPPED SILENTLY. The counts are keyed (UW day, caller), the UW day taken when the call
+was made, not when it is written. A write that fails puts its counts back and is counted; the next
+pass retries. `health_block()` serves recorded / written / pending / failed_writes / dropped on
+/health, and `recorded == written + pending + dropped` holds at every moment. The only path that
+can drop is shutdown, when the last flush fails: it is counted and logged as an ERROR.
+Where no drainer runs (a script or CLI that never starts the app's loops), `record_soon()` writes
+inline exactly as `record()` always did, and an inline failure is counted as dropped too.
+
+THE GOVERNOR'S ARITHMETIC IS UNTOUCHED. Its live budget reads the Redis counters, not this table;
+those are still incremented in the same call, before this. The table's totals are the same
+numbers, at most one drain interval later.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import threading
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger("uw.spend_ledger")
@@ -58,6 +80,16 @@ DDL_INDEX = (
 )
 
 
+UPSERT = (
+    "INSERT INTO uw_caller_spend_daily (uw_day, caller, requests, rate_limited)"
+    " VALUES ($1,$2,$3,$4)"
+    " ON CONFLICT (uw_day, caller) DO UPDATE SET"
+    "   requests = uw_caller_spend_daily.requests + $3,"
+    "   rate_limited = uw_caller_spend_daily.rate_limited + $4,"
+    "   last_seen = NOW()"
+)
+
+
 def uw_day(now: Optional[datetime] = None) -> date:
     """The UW day a moment belongs to.
 
@@ -87,20 +119,161 @@ async def record(caller: str, *, rate_limited: bool = False, n: int = 1,
         async with pool.acquire() as conn:
             await conn.execute(DDL)
             await conn.execute(DDL_INDEX)
-            await conn.execute(
-                "INSERT INTO uw_caller_spend_daily (uw_day, caller, requests, rate_limited)"
-                " VALUES ($1,$2,$3,$4)"
-                " ON CONFLICT (uw_day, caller) DO UPDATE SET"
-                "   requests = uw_caller_spend_daily.requests + $3,"
-                "   rate_limited = uw_caller_spend_daily.rate_limited + $4,"
-                "   last_seen = NOW()",
-                day, caller or "untagged", int(n), 1 if rate_limited else 0,
-            )
+            await conn.execute(UPSERT, day, caller or "untagged", int(n), 1 if rate_limited else 0)
         return True
     except Exception as exc:                                        # noqa: BLE001
-        # Dropped, not raised: a measurement must never be why a UW call does not go out.
+        # Not raised -- a measurement must never be why a UW call does not go out -- but COUNTED
+        # (R-IV.1582(e)): a dropped row is shown on /health, never only in a log line.
+        with _lock:
+            _stats["dropped"] += int(n)
+            _stats["last_error"] = type(exc).__name__
         logger.warning("[uw_spend_ledger] not recorded for %s: %s", caller, type(exc).__name__)
         return False
+
+
+# ── The background writer (R-IV.1582(e), build 8) ─────────────────────────────────────────────
+DRAIN_EVERY_S = 2.0
+#: Counts written later than this are a fault worth a word on /health, not just a number.
+UNWRITTEN_ALARM_S = 600
+
+_lock = threading.Lock()
+_pending: Dict[Tuple[date, str], List[int]] = {}      # (uw_day, caller) -> [requests, rate_limited]
+_pending_since: Optional[datetime] = None             # when the pending counts last went from none to some
+_stats: Dict[str, Any] = {"recorded": 0, "written": 0, "failed_writes": 0, "dropped": 0,
+                          "last_error": None, "last_failure": None, "last_write": None}
+_drainer_loop: Optional[asyncio.AbstractEventLoop] = None
+
+
+def _add(key: Tuple[date, str], n: int, r: int, *, count_recorded: bool) -> None:
+    """Caller holds _lock."""
+    global _pending_since
+    if not _pending:
+        _pending_since = datetime.now(timezone.utc)
+    cur = _pending.setdefault(key, [0, 0])
+    cur[0] += n
+    cur[1] += r
+    if count_recorded:
+        _stats["recorded"] += n
+
+
+def note(caller: str, *, rate_limited: bool = False, n: int = 1,
+         now: Optional[datetime] = None) -> None:
+    """Add n requests to the pending counts. Touches no database and NEVER RAISES."""
+    try:
+        key = (uw_day(now), caller or "untagged")
+        with _lock:
+            _add(key, int(n), 1 if rate_limited else 0, count_recorded=True)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[uw_spend_ledger] not noted for %s: %s", caller, type(exc).__name__)
+
+
+def drainer_running() -> bool:
+    loop = _drainer_loop
+    return loop is not None and not loop.is_closed()
+
+
+async def record_soon(caller: str, *, rate_limited: bool = False, n: int = 1,
+                      now: Optional[datetime] = None) -> bool:
+    """The hot path's entry. With the app's drainer running: count it and return at once, with
+    no connection. Without one (a script, a CLI): write inline, as `record()` always did."""
+    if drainer_running():
+        note(caller, rate_limited=rate_limited, n=n, now=now)
+        return True
+    return await record(caller, rate_limited=rate_limited, n=n, now=now)
+
+
+async def flush(pool=None) -> int:
+    """Write everything pending, in ONE transaction on ONE connection. Returns the requests
+    written. On failure every count goes back (added to whatever was noted meanwhile), the
+    failure is counted, and nothing is lost; a cancellation gives the counts back and re-raises."""
+    global _pending_since
+    with _lock:
+        if not _pending:
+            return 0
+        batch = dict(_pending)
+        since = _pending_since
+        _pending.clear()
+        _pending_since = None
+    total = sum(v[0] for v in batch.values())
+    committed = False
+    try:
+        if pool is None:
+            from database.postgres_client import get_postgres_client
+            pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            await conn.execute(DDL)
+            async with conn.transaction():
+                for (day, caller), (n, r) in sorted(batch.items()):
+                    await conn.execute(UPSERT, day, caller, n, r)
+            committed = True        # past here the rows are in: giving them back would count them twice
+    except BaseException as exc:                                    # noqa: BLE001
+        if committed:
+            with _lock:
+                _stats["written"] += total
+                _stats["last_write"] = datetime.now(timezone.utc).isoformat()
+            if not isinstance(exc, Exception):
+                raise
+            return total
+        with _lock:
+            for key, (n, r) in batch.items():
+                _add(key, n, r, count_recorded=False)
+            if since is not None and (_pending_since is None or since < _pending_since):
+                _pending_since = since
+            if isinstance(exc, Exception):
+                _stats["failed_writes"] += 1
+                _stats["last_error"] = type(exc).__name__
+                _stats["last_failure"] = datetime.now(timezone.utc).isoformat()
+        if not isinstance(exc, Exception):
+            raise                                                   # cancelled: counts kept
+        logger.warning("[uw_spend_ledger] write of %d requests failed, kept for the next pass: %s",
+                       total, type(exc).__name__)
+        return 0
+    with _lock:
+        _stats["written"] += total
+        _stats["last_write"] = datetime.now(timezone.utc).isoformat()
+    return total
+
+
+async def run_drainer(every_s: float = DRAIN_EVERY_S) -> None:
+    """Started with the app (main.py lifespan). Writes the pending counts every `every_s`."""
+    global _drainer_loop
+    _drainer_loop = asyncio.get_running_loop()
+    try:
+        while True:
+            await asyncio.sleep(every_s)
+            await flush()
+    finally:
+        _drainer_loop = None
+
+
+async def flush_at_shutdown(timeout_s: float = 5.0) -> None:
+    """The last write, after the drainer is cancelled and before the pool closes. Whatever it
+    cannot write is the ONE place counts are dropped: counted, and logged as an ERROR."""
+    try:
+        await asyncio.wait_for(flush(), timeout_s)
+    except BaseException as exc:                                    # noqa: BLE001
+        logger.error("[uw_spend_ledger] shutdown flush failed: %s", type(exc).__name__)
+    with _lock:
+        lost = sum(v[0] for v in _pending.values())
+        if lost:
+            _stats["dropped"] += lost
+            _pending.clear()
+    if lost:
+        logger.error("[uw_spend_ledger] %d requests not written at shutdown: dropped", lost)
+
+
+def health_block(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """For /health. `recorded == written + pending_requests + dropped` (since this process began)."""
+    now = now or datetime.now(timezone.utc)
+    with _lock:
+        out = dict(_stats)
+        out["pending_requests"] = sum(v[0] for v in _pending.values())
+        out["pending_rows"] = len(_pending)
+        since = _pending_since
+    out["mode"] = "background" if drainer_running() else "inline"
+    out["oldest_pending_s"] = round((now - since).total_seconds()) if since else None
+    out["unwritten_alarm"] = bool(since and (now - since).total_seconds() > UNWRITTEN_ALARM_S)
+    return out
 
 
 async def prune(pool=None) -> int:
