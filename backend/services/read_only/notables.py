@@ -272,6 +272,16 @@ async def payload(*, now_et: Optional[_dt.datetime] = None,
             "the 15-minute bars could not be fetched (%s); VALUE MOVED and FAILED BREAK cannot "
             "be evaluated" % type(exc).__name__)
 
+    # R-IV.1580(c)1: THE PROFILES ARE READ BEFORE THE CONNECTION IS TAKEN, never inside it.
+    # `get_market_profile` takes its own connection from the same pool. Called inside the
+    # block below, every render held one connection while it waited for a second, and on
+    # 2026-12-03 ten overlapping renders held all ten and waited for an eleventh: the whole
+    # app's database work hung from 16:11Z until a restart at 05:56Z the next day. Read here,
+    # each profile's connection is back in the pool before this render holds one.
+    profiles: Dict[str, Optional[Dict[str, Any]]] = {}
+    for ticker in tickers:
+        profiles[ticker] = await _market_profile(ticker)
+
     async with pool.acquire() as conn:
         daily = await _daily_bars(conn, tickers)
         hermes = await _hermes_fired_today(conn, session_date)
@@ -311,7 +321,7 @@ async def payload(*, now_et: Optional[_dt.datetime] = None,
                         "a session's bars could not be split (%s)" % type(exc).__name__)
 
             counter = _counter_evidence(bars=bars, trend=trend, session=session)
-            mp = await _market_profile(ticker)
+            mp = profiles.get(ticker)
 
             for card in _cards_for(ticker=ticker, now_et=now_et, session=session,
                                    prior_hi=prior_hi, prior_lo=prior_lo, mp=mp, trend=trend,

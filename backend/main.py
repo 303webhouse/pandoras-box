@@ -1959,6 +1959,39 @@ async def health_check():
     degraded_by: list = []
     if postgres_state in {"error", "disconnected"}:
         degraded_by.append("postgres:%s" % postgres_state)
+
+    # R-IV.1580(c)2: CAN A CALLER GET A CONNECTION AT ALL? Asked first, before any block below.
+    #
+    # On 2026-12-03 the pool was wedged for nearly fourteen hours and this route hung with it:
+    # every block below waits for a connection, so /health gave no answer at all and nothing
+    # reported anything. Now a probe with a short wait comes first, and when no connection comes
+    # free the route answers AT ONCE -- degraded, naming the pool, with the build identity --
+    # and does not try the database-backed blocks, each of which would wait in the same queue.
+    try:
+        from database.postgres_client import pool_probe
+        pool_block = await pool_probe()
+    except Exception as _ppe:
+        pool_block = {"state": "error", "error": type(_ppe).__name__}
+    if pool_block.get("state") == "exhausted":
+        degraded_by.append("postgres:pool_exhausted")
+        try:
+            from build_identity import build_identity
+            _wedge_build = build_identity()
+        except Exception as _wbe:
+            _wedge_build = {"identity_readable": False, "error": str(_wbe)}
+        return _sanitise_health({
+            "status": "degraded",
+            "degraded_by": degraded_by,
+            "build": _wedge_build,
+            "postgres_pool": pool_block,
+            "note": ("the database pool gave no connection within the probe's wait, so the "
+                     "database-backed blocks were not read; they would wait in the same queue"),
+            "server_time_et": now_et.strftime("%Y-%m-%d %H:%M:%S %Z"),
+            "redis": redis_state,
+            "postgres": postgres_state,
+        })
+    if pool_block.get("state") == "error" and postgres_state == "connected":
+        degraded_by.append("postgres:pool_error")
     
     # ZEUS Phase 3 — feed_tier schema + distribution check
     zeus_block: dict = {}
@@ -2208,6 +2241,7 @@ async def health_check():
         "server_time_et": now_et.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "redis": redis_state,
         "postgres": postgres_state,
+        "postgres_pool": pool_block,
         "websocket_connections": len(manager.active_connections),
         "zeus": zeus_block,
         "signal_persist_failures": persist_failures_block,

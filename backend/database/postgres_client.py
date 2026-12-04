@@ -210,12 +210,79 @@ async def _init_connection(conn) -> None:
     await conn.set_type_codec("numeric", encoder=_numeric_text, decoder=Decimal,
                               schema="pg_catalog", format="text")
 
+#: R-IV.1580(c)2: HOW LONG ANY CALLER MAY WAIT FOR A POOL CONNECTION, IN SECONDS.
+#:
+#: asyncpg's own default is to wait forever, and on 2026-12-03 that is what happened: ten
+#: overlapping notables renders each held one connection and waited for a second, nothing was
+#: ever released, and every database read and write in the app -- both capture jobs included --
+#: queued silently behind them from 16:11Z until a restart at 05:56Z the next day. /health hung
+#: with them, so nothing reported anything.
+#:
+#: Thirty seconds because it is the pool's own `statement_timeout` below: no single statement
+#: can keep a connection longer than that, so in a working pool a connection comes free well
+#: inside it. A wait longer than that means connections are held and not being given back, and
+#: the right answer then is an error the caller can see, not a queue. It also ends a wedge by
+#: itself: a caller that gives up releases the connection it was holding.
+ACQUIRE_TIMEOUT_S = 30.0
+
+#: How long /health's own probe waits for a connection before it calls the pool exhausted.
+#: Short, because /health must answer while the pool is wedged; that is the point of it.
+POOL_PROBE_TIMEOUT_S = 5.0
+
+
+class _TimedPool(asyncpg.pool.Pool):
+    """asyncpg's Pool with a default acquire timeout (R-IV.1580(c)2).
+
+    asyncpg takes the timeout per call only (`acquire(timeout=...)`) and the pool has
+    `__slots__`, so there is no setting and no instance patch: every `pool.acquire()` in the
+    backend and asyncpg's own pool-level `fetch`/`execute`/... (which call `self.acquire()`)
+    get it here, without editing each caller. An explicit timeout is kept.
+    """
+
+    __slots__ = ()
+
+    def acquire(self, *, timeout=None):
+        return super().acquire(timeout=ACQUIRE_TIMEOUT_S if timeout is None else timeout)
+
+
+async def pool_probe(timeout: float = POOL_PROBE_TIMEOUT_S) -> Dict[str, Any]:
+    """Can a caller get a connection right now? Read by /health before any database block.
+
+    `exhausted` is the 12-03 wedge: the pool exists and the database may be fine, but no
+    connection comes free within `timeout`. Never raises.
+    """
+    import asyncio
+    import time
+
+    pool = _db_pool
+    if pool is None:
+        return {"state": "not_created"}
+    out: Dict[str, Any] = {}
+    try:
+        out.update(size=pool.get_size(), idle=pool.get_idle_size(), max=pool.get_max_size())
+    except Exception:
+        pass
+    t0 = time.monotonic()
+    try:
+        async with pool.acquire(timeout=timeout) as conn:
+            await conn.fetchval("SELECT 1", timeout=timeout)
+        out.update(state="ok", wait_ms=round((time.monotonic() - t0) * 1000))
+    except (asyncio.TimeoutError, TimeoutError):
+        out.update(state="exhausted", waited_s=round(time.monotonic() - t0, 1),
+                   reason="no pool connection came free within %gs" % timeout)
+    except Exception as exc:
+        out.update(state="error", error=type(exc).__name__)
+    return out
+
+
 async def get_postgres_client() -> asyncpg.Pool:
     """Get or create PostgreSQL connection pool"""
     global _db_pool
     
     if _db_pool is None:
-        _db_pool = await asyncpg.create_pool(
+        # `asyncpg.create_pool(...)` is `Pool(...)` with these same defaults; the subclass is
+        # built the same way so that every acquire carries ACQUIRE_TIMEOUT_S.
+        _db_pool = await _TimedPool(
             host=DB_HOST,
             port=DB_PORT,
             database=DB_NAME,
@@ -223,6 +290,12 @@ async def get_postgres_client() -> asyncpg.Pool:
             password=DB_PASSWORD,
             min_size=2,
             max_size=10,
+            max_queries=50000,
+            max_inactive_connection_lifetime=300.0,
+            setup=None,
+            loop=None,
+            connection_class=asyncpg.connection.Connection,
+            record_class=asyncpg.Record,
             init=_init_connection,          # R-IV.463(e): NUMERIC gets the number, not its float
             server_settings={
                 'idle_in_transaction_session_timeout': '300000',  # 5 min — kill zombie transactions
