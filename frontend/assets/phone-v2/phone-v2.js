@@ -917,9 +917,63 @@
       }).join('') + '</div>'
       + ageLine(v, v.age + ' · levels from PYTHIA\'s last event per ticker') + '</section>';
   }
-  function priorDayCard() {
-    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">PRIOR DAY HIGH AND LOW</span>'
-      + NOT_WIRED + '<span class="pv2-say">No route serves the prior session\'s high and low yet.</span></div></section>';
+  /* ── Prior day high and low (build 9, R-IV.1587(c)) ─────────────────────────────────────────
+     /api/board/prior-day/{ticker} (signed in): the prior session's high and low from the stable
+     engine's nightly daily bars, behind the market calendar's guard. A bar that is not the prior
+     session comes back `degraded` with its own date: shown, dimmed, with that date. Price is the
+     index strip's own, as on the levels card above. Read at most every 10 minutes. */
+  var PRIOR_TTL_MS = 10 * 60 * 1000;
+  var priorAt = 0;
+  var RANGE_TONE = { ABOVE: '#7CFF6B', BELOW: '#ff5c33', INSIDE: '#e2e8f0' };
+  function readPriorDay() {
+    var out = {};
+    return Promise.all(LEVEL_TICKERS.map(function (tk) {
+      return settleWhy(getJson('/api/board/prior-day/' + encodeURIComponent(tk))).then(function (r) { out[tk] = r; });
+    })).then(function () { return out; });
+  }
+  function priorRow(tk, res, ix) {
+    var d = res && res.data;
+    if (!d) return { tk: tk, ok: false, why: 'the read failed' };
+    var hi = num(d.high), lo = num(d.low);
+    if (!d.available || hi == null || lo == null) return { tk: tk, ok: false, why: 'no daily bar stored' };
+    var row = ix && (ix.indices || []).filter(function (r) { return r.symbol === tk; })[0];
+    var bad = ix && (ix.incoherent || []).indexOf(tk) !== -1;
+    var price = row && !bad ? num(row.extra) : null;
+    return { tk: tk, ok: true, hi: hi, lo: lo, price: price, old: !!d.degraded, session: d.session,
+             where: price == null ? null : price > hi ? 'ABOVE' : price < lo ? 'BELOW' : 'INSIDE' };
+  }
+  function priorView(pd, ix) {
+    if (!pd) return { ok: false, why: 'Loading' };
+    if (LEVEL_TICKERS.some(function (tk) { return pd[tk] && pd[tk].status === 401; })) return { ok: false, signin: true };
+    var rows = LEVEL_TICKERS.map(function (tk) { return priorRow(tk, pd[tk], ix); });
+    if (!rows.some(function (r) { return r.ok; })) return { ok: false, why: 'No prior-day bars could be read.' };
+    var lead = rows[0].ok ? rows[0] : rows.filter(function (r) { return r.ok; })[0];
+    var stale = lead.old ? 'newest stored bar ' + dayName(lead.session) + ', the prior session not stored yet' : null;
+    return { ok: true, rows: rows, lead: lead, stale: stale,
+             age: 'prior session ' + dayName(lead.session) + (ix ? ' · prices ' + (ageOf(ix.as_of) || 'age not known') : '') };
+  }
+  function priorDayCard(v) {
+    if (v.signin) return signInCard('PRIOR DAY HIGH AND LOW');
+    if (!v.ok) return v.why === 'Loading' ? '' : noDataCard('PRIOR DAY HIGH AND LOW', v.why);
+    var L = v.lead;
+    var head = L.where
+      ? '<span class="pv2-baseline"><span class="pv2-word pv2-state" style="color:' + RANGE_TONE[L.where] + '">' + L.where + '</span>'
+        + '<span class="pv2-say pv2-mono">' + esc(L.tk + ' ' + L.price.toFixed(2)) + '</span></span>'
+      : '<span class="pv2-say">' + esc(L.tk + ': no trustworthy price to place against its prior range') + '.</span>';
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">PRIOR DAY HIGH AND LOW</span>' + head
+      + '<span class="pv2-say">Price against the prior session\'s range: above its high, inside it, or below its low.</span></div>'
+      + '<div class="pv2-rows">' + v.rows.map(function (r) {
+        if (!r.ok) {
+          return '<div class="pv2-lv"><span class="pv2-split"><span class="pv2-tk pv2-mono">' + r.tk + '</span>'
+            + '<span class="pv2-small">' + esc(r.why) + '</span></span></div>';
+        }
+        return '<div class="pv2-lv"><span class="pv2-split"><span class="pv2-tk pv2-mono">' + r.tk + '</span>'
+          + '<span class="pv2-mono pv2-small" style="color:' + (r.where ? RANGE_TONE[r.where] : '#70829d') + '">'
+          + esc(r.where ? r.where.toLowerCase() + ' · ' + r.price.toFixed(2) : 'no price') + '</span></span>'
+          + '<span class="pv2-small pv2-mono">' + esc('H ' + r.hi.toFixed(2) + ' · L ' + r.lo.toFixed(2)
+            + (r.old ? ' · from ' + dayName(r.session) : '')) + '</span></div>';
+      }).join('') + '</div>'
+      + ageLine(v, v.age) + '</section>';
   }
 
   /* ── Next (piece 7, R-IV.1566(e)7): the next 10 sessions, and nothing of the Plan ─────────────
@@ -1037,7 +1091,7 @@
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
-               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null };
+               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null, prior: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -1078,7 +1132,7 @@
     var html = levelsCard(levelsView(live.levels, live.ix));
     if (!html) return;                      // levels not read yet: keep "Loading"
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
-    scr.insertAdjacentHTML('beforeend', html + priorDayCard());
+    scr.insertAdjacentHTML('beforeend', html + priorDayCard(priorView(live.prior, live.ix)));
   }
   function paintBackdrop() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="7"]');
@@ -1100,6 +1154,10 @@
     });
     /* levelsAt starts at 0, so the first refresh reads. The 5 s slack: the minute timer fires a few ms
        short of four minutes after the read it is measured from, which would push every read to five. */
+    if (Date.now() - priorAt >= PRIOR_TTL_MS - 5000) {   // same 5 s slack as the levels read
+      priorAt = Date.now();
+      readPriorDay().then(function (r) { live.prior = r; if (live.levels) paintLevels(); });
+    }
     if (Date.now() - levelsAt >= LEVEL_TTL_MS - 5000) {
       levelsAt = Date.now();
       Promise.all([readLevels(), ix]).then(function (r) {

@@ -6,7 +6,13 @@ VAH), BELOW VALUE (under VAL) or IN VALUE, in lime / vermilion / white, SPY's as
 each row draws the value area, POC, the opening range and the price dot in order, and says when
 its levels were set; a ticker without levels, or with degraded ones, keeps its row and says why;
 an incoherent price is not placed; the levels are read at most every four minutes, three at a
-time; the prior day's high and low card says "Not wired yet"; no text under 12px.
+time; no text under 12px.
+
+Build 9 (R-IV.1587(c)): the PRIOR DAY HIGH AND LOW card reads /api/board/prior-day/{ticker}
+(signed in) and places the same price ABOVE the prior high, INSIDE the range or BELOW the prior
+low; a bar older than the prior session is shown dimmed with its own date; a ticker with no bar
+or a failed read keeps its row and says why; signed out it asks to sign in; at most every ten
+minutes.
 
 Run:  python tests/test_r1566_phone_levels.py
 The payloads are made-up figures in the routes' own shapes (2026-12-04); nothing about the book.
@@ -63,12 +69,39 @@ def strip(incoherent=()):
             'flatline': False, 'market_session': 'regular'}
 
 
+PRIOR = {   # high, low, session, degraded
+    'SPY': (740.24, 733.44, '2026-12-03', False),
+    'QQQ': (671.01, 659.50, '2026-12-03', False),
+    'IWM': (276.78, 272.35, '2026-12-03', False),
+    'RSP': (190.5, 188.2, '2026-12-01', True),
+}
+
+
+def prior(tk):
+    if tk not in PRIOR:
+        return {'ticker': tk, 'available': False, 'degraded': True, 'as_of': None}
+    h, l, d, old = PRIOR[tk]
+    return {'ticker': tk, 'available': True, 'high': h, 'low': l, 'close': (h + l) / 2, 'session': d,
+            'prior_session': '2026-12-03', 'degraded': old, 'anchor': 'close', 'as_of': d + 'T21:00:00+00:00'}
+
+
 STATE = {}
 ASKED = []
+PRIOR_ASKED = []
 
 
 def route(r):
     u = r.request.url
+    if '/api/board/prior-day/' in u:
+        tk = u.split('/api/board/prior-day/')[1].split('?')[0]
+        PRIOR_ASKED.append(tk)
+        st = STATE.get('prior_status', 200)
+        if st != 200 or tk == 'SMH':
+            return r.fulfill(status=st if st != 200 else 500, content_type='application/json', body='{}')
+        p = prior(tk)
+        if STATE.get('spy_old') and tk == 'SPY':
+            p.update(session='2026-12-02', degraded=True)
+        return r.fulfill(status=200, content_type='application/json', body=json.dumps(p))
     if '/api/board/levels/' in u:
         tk = u.split('/api/board/levels/')[1].split('?')[0]
         ASKED.append(tk)
@@ -98,7 +131,8 @@ BASE = 'http://127.0.0.1:%d/' % srv.server_address[1]
 
 SCR = '#pv2 .pv2-screen[data-pv2-n="6"]'
 CARDS = "() => Array.from(document.querySelectorAll('" + SCR + " .pv2-card')).map(c => c.innerText)"
-ROWS = "() => Array.from(document.querySelectorAll('" + SCR + " .pv2-lv')).map(r => r.innerText.replace(/\\s+/g, ' ').trim())"
+ROWS = ("() => Array.from(document.querySelectorAll('" + SCR + " .pv2-card')[0].querySelectorAll('.pv2-lv'))"   # the levels card only
+        ".map(r => r.innerText.replace(/\\s+/g, ' ').trim())")
 SMALL = """() => Array.from(document.querySelectorAll('#pv2 *')).filter(e => e.children.length === 0
   && e.textContent.trim() && parseFloat(getComputedStyle(e).fontSize) < 12).map(e => e.textContent.trim().slice(0, 30))"""
 
@@ -107,6 +141,7 @@ def load(b, clock=False, **state):
     STATE.clear()
     STATE.update(state)
     del ASKED[:]
+    del PRIOR_ASKED[:]
     ctx = b.new_context(viewport={'width': 390, 'height': 844}, is_mobile=True, has_touch=True)
     ctx.route('**/api/**', route)
     ctx.route('**/stable_digest.md', lambda r: r.fulfill(status=404, body=''))
@@ -126,9 +161,20 @@ with sync_playwright() as p:
     # 1. Fresh.
     ctx, pg, errs = load(b)
     cards = pg.evaluate(CARDS)
-    check('two cards: PYTHIA levels, and the prior day "Not wired yet"',
+    check('two cards: PYTHIA levels and the prior day, neither "Not wired yet"',
           len(cards) == 2 and 'PYTHIA LEVELS' in cards[0] and 'PRIOR DAY HIGH AND LOW' in cards[1]
-          and 'Not wired yet' in cards[1] and 'Not wired yet' not in cards[0], cards)
+          and not any('Not wired yet' in c for c in cards), cards)
+    check('prior day: SPY under its prior low is BELOW, with its price', 'BELOW' in cards[1] and 'SPY 730.21' in cards[1], cards[1])
+    pbig = pg.evaluate("() => getComputedStyle(document.querySelectorAll('" + SCR + " .pv2-card')[1].querySelector('.pv2-word')).color")
+    check('prior day: BELOW in vermilion', pbig == 'rgb(255, 92, 51)', pbig)
+    prows = pg.evaluate("() => Array.from(document.querySelectorAll('" + SCR + " .pv2-card')[1].querySelectorAll('.pv2-lv')).map(r => r.innerText.replace(/\\s+/g, ' ').trim())")
+    check('prior day rows: below, inside, above, with the prior high and low',
+          prows[:3] == ['SPY below · 730.21 H 740.24 · L 733.44', 'QQQ inside · 661.00 H 671.01 · L 659.50',
+                        'IWM above · 278.40 H 276.78 · L 272.35'], prows[:3])
+    check('prior day: no bar, a failed read and an older bar each keep their row and say so',
+          prows[3:] == ['DIA no daily bar stored', 'SMH the read failed', 'RSP inside · 190.00 H 190.50 · L 188.20 · from Tue 12/1'], prows[3:])
+    check('prior day: the age line names the prior session', 'prior session Thu 12/3' in cards[1], cards[1])
+    check('prior day: all six read once', sorted(PRIOR_ASKED) == sorted(['SPY', 'QQQ', 'IWM', 'DIA', 'SMH', 'RSP']), PRIOR_ASKED)
     check('SPY under its VAL: BELOW VALUE is the big word, with its price', 'BELOW VALUE' in cards[0] and 'SPY 730.21' in cards[0], cards[0])
     big = pg.evaluate("() => getComputedStyle(document.querySelector('" + SCR + " .pv2-card .pv2-word')).color")
     check('BELOW VALUE in vermilion', big == 'rgb(255, 92, 51)', big)
@@ -162,6 +208,18 @@ with sync_playwright() as p:
           and 'VAL 733.11' in rows[0] and 'BELOW VALUE' not in c0 and 'no trustworthy price' in c0, [rows[0], c0])
     ctx.close()
 
+    # 2b. SPY's newest bar is older than the prior session: dimmed, with its date. Signed out: sign in.
+    ctx, pg, errs = load(b, spy_old=True)
+    c1 = pg.evaluate(CARDS)[1]
+    dim = pg.evaluate("() => document.querySelectorAll('" + SCR + " .pv2-card')[1].classList.contains('pv2-stale')")
+    check('an older SPY bar: the prior-day card is dimmed and names the stored day', dim and 'Wed 12/2' in c1, [dim, c1])
+    ctx.close()
+    ctx, pg, errs = load(b, prior_status=401)
+    c1 = pg.evaluate(CARDS)[1]
+    check('signed out: the prior-day card asks to sign in, the levels card still draws',
+          'This needs you signed in' in c1 and 'PYTHIA LEVELS' in pg.evaluate(CARDS)[0], c1)
+    ctx.close()
+
     # 3. Every levels read failing: NO DATA with the reason; the prior-day card still there.
     ctx, pg, errs = load(b, levels_fail=True)
     cards = pg.evaluate(CARDS)
@@ -180,6 +238,11 @@ with sync_playwright() as p:
     pg.wait_for_timeout(1000)
     check('levels read once at load, not again within four minutes, again after',
           first == 6 and mid == 6 and len(ASKED) == 12, [first, mid, len(ASKED)])
+    p_mid = len(PRIOR_ASKED)
+    pg.clock.run_for('06:00')
+    pg.wait_for_timeout(1000)
+    check('prior day read once at load, not within ten minutes, again after',
+          p_mid == 6 and len(PRIOR_ASKED) == 12, [p_mid, len(PRIOR_ASKED)])
     ctx.close()
 
     b.close()
