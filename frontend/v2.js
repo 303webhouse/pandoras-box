@@ -4268,6 +4268,15 @@
   // sometimes wrong.
   let _ycData = null;
 
+  // R-IV.1566(e)3: THE LIVE-HEADLINE RULE OF R-IV.1363(c), IN ONE PLACE. The box below and the
+  // phone's Backdrop screen both ask this function, through `window.__v2.ycLiveHead`, so the two
+  // can never disagree about whether a tenor's headline is the live tick or FRED's close. The
+  // reasons for each condition are written beside `LIVE_HEADLINE_OK` in `paintYieldCurve`.
+  const YC_LIVE_HEADLINE_OK = { "5Y": true, "10Y": true, "30Y": true };
+  function ycLiveHead(tenor, b, closed) {
+    return !!(!closed && YC_LIVE_HEADLINE_OK[tenor] && b && b.verified && b.last_pct != null);
+  }
+
   async function loadYieldCurve() {
     try {
       const r = await apiFetch('/api/yield-curve');
@@ -4411,7 +4420,7 @@
     // has left, and an ^IRX headline would show a number the market was never at on FRED's
     // basis. The right long-term home for this is the symbol map in the hub, beside the
     // vendor-name verification, not a constant in the view.
-    const LIVE_HEADLINE_OK = { "5Y": true, "10Y": true, "30Y": true };
+    const LIVE_HEADLINE_OK = YC_LIVE_HEADLINE_OK;   // the one copy, above `_ycData`
 
     const etTime = (iso) => {
       try {
@@ -4447,8 +4456,7 @@
       // the server's own calendar and UNKNOWN IS NOT CLOSED, so `!closed` alone would promote a
       // stale tick to the headline on an unknown session -- which is why the time is rendered
       // beside the number in every case rather than only when it looks wrong.
-      const liveHead = !closed && LIVE_HEADLINE_OK[t.tenor]
-        && b && b.verified && b.last_pct != null;
+      const liveHead = ycLiveHead(t.tenor, b, closed);
       if (liveHead) {
         const ic = b.change_bp;
         return '<div class="yc-tr" title="' + esc(t.tooltip || '') + '">'
@@ -5054,7 +5062,7 @@
 
   window.__v2 = { openPositionDrawerAt: (i) => openPositionDrawer(_openPositions[i]), apiFetch: (u, o) => apiFetch(u, o),
     // R-IV.1566 piece 2: the phone's Flow screen words the tide with THIS rule, not a copy of it.
-    tideView: (t, q, c) => tideView(t, q, c), popSide, setSide, openChart, placeChartSoon,
+    tideView: (t, q, c) => tideView(t, q, c), ycLiveHead: (n, b, c) => ycLiveHead(n, b, c), popSide, setSide, openChart, placeChartSoon,
     // R-IV.1382: what the Positions panel SHARES with the Book module instead of copying it --
     // the floor rule, the Day P&L rule, the four forms and the drawer's own readings. Every entry
     // is an arrow resolved at CALL time: several of these are declared further down this file as

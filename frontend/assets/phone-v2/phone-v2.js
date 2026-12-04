@@ -132,7 +132,7 @@
       + swipeScreen(4, notWiredCard(4))
       + swipeScreen(5, notWiredCard(5))
       + swipeScreen(6, notWiredCard(6))
-      + swipeScreen(7, notWiredCard(7))
+      + swipeScreen(7, MOCK ? notWiredCard(7) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BACKDROP</span>' + LOADING + '</div>')
       + '</div>'
       + '<div class="pv2-dots" role="img"><span class="pv2-dotrow">' + dots + '</span><span class="pv2-more">swipe for more</span></div>'
       + '</div>'
@@ -190,9 +190,15 @@
     return p && p.market_session === 'regular' && Number(p.data_age_seconds) > 900;
   }
 
+  /* R-IV.1580(g): STATE WORDS ARE SET IN THE PLAIN FACE. The logo lettering ('Orbit') draws an
+     N as a Greek letter, which Nick's screenshots caught in "NO DATA". A word that says the hub
+     has no reading (NO DATA, NO READING, ...) is a state, not a name or heading, so it is never
+     set in the logo face. "Not wired yet" and the failure sentences were already plain. */
+  function isStateWord(w) { return /^NO\b/.test(String(w || '')); }
+
   function noDataCard(label, why) {
     return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">' + label + '</span>'
-      + '<span class="pv2-word pv2-orbit pv2-nodata">NO DATA</span>'
+      + '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span>'
       + '<span class="pv2-say">' + esc(why) + '</span></div></section>';
   }
 
@@ -330,7 +336,7 @@
     if (!v.ok) return noDataCard('MARKET TIDE', v.why);
     var tv = v.tv;
     return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET TIDE</span>'
-      + '<span class="pv2-baseline"><span class="pv2-word pv2-orbit" style="color:' + (TIDE_COLOR[tv.cls] || '#8b98ad') + '">'
+      + '<span class="pv2-baseline"><span class="pv2-word ' + (isStateWord(tv.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + (TIDE_COLOR[tv.cls] || '#8b98ad') + '">'
       + esc(tv.word) + '</span>' + (tv.lean ? '<span class="pv2-say pv2-mono">' + esc(tv.lean) + '</span>' : '') + '</span>'
       + '<span class="pv2-say">' + esc(tv.line2) + '</span></div>'
       + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'whole market, options flow since the open') + '</span></section>';
@@ -379,6 +385,170 @@
       + '<span class="pv2-age pv2-mono">' + esc(v.age + ' · polled names only, not the whole market') + '</span></section>';
   }
 
+  /* ── Backdrop (R-IV.1566(e)3): yields and the curve, USD carry, and the River link ─────────
+     /api/yield-curve (the desktop YIELD CURVE box's read; FRED closes plus the verified intraday
+     tick) and /api/stable/fx (the desktop USD CARRY tile's read). Neither needs sign-in. Whether
+     a tenor's headline is the LIVE tick or FRED's settled close is the desktop's own rule,
+     window.__v2.ycLiveHead (R-IV.1363(c)), never a copy. "Closed" is the server's own session
+     from the FX read; unknown is NOT closed, as on the desktop. */
+  var ET_HM = new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hour12: false });
+  function fredDay(d) { return d ? ET_DAY.format(new Date(String(d).slice(0, 10) + 'T12:00:00Z')) : ''; }
+  function bp(v) { return v == null || !Number.isFinite(Number(v)) ? '' : signed(Number(v), 1) + 'bp'; }
+  /* One tenor's headline: the live tick where the desktop rule allows it, else FRED's close. */
+  function tenorHead(d, t, closed, rule) {
+    if (!t || t.level_pct == null) return null;
+    var b = ((d.intraday && d.intraday.tenors) || {})[t.tenor];
+    if (rule(t.tenor, b, closed)) {
+      var hm = '';
+      try { hm = ET_HM.format(new Date(b.as_of)) + ' ET'; } catch (_) { hm = ''; }
+      return { tenor: t.tenor, live: true, pct: Number(b.last_pct), chg: b.change_bp, stamp: 'live ' + hm,
+               fred: Number(t.level_pct), fredDay: fredDay(t.as_of) };
+    }
+    return { tenor: t.tenor, live: false, pct: Number(t.level_pct), chg: t.change_bp,
+             stamp: 'FRED close of ' + fredDay(t.as_of), fred: Number(t.level_pct), fredDay: fredDay(t.as_of) };
+  }
+  function yieldsView(d, closed) {
+    var rule = window.__v2 && window.__v2.ycLiveHead;
+    if (!rule) return { ok: false, why: 'The desktop yield rule is not loaded on this page.' };
+    if (!d) return { ok: false, why: 'The yield curve read failed.' };
+    if (d.error || !d.tenors || !d.tenors.length) return { ok: false, why: d.error ? String(d.error) : 'The yield curve read returned no tenors.' };
+    var by = {};
+    d.tenors.forEach(function (t) { by[t.tenor] = t; });
+    var ten = by['10Y'];
+    if (!ten || ten.level_pct == null) {
+      return { ok: false, why: '10Y: ' + ((ten && ten.unavailable_reason) || 'FRED returned no usable observation.') };
+    }
+    var head = tenorHead(d, ten, closed, rule);
+    var side = ['3M', '2Y', '30Y'].map(function (k) { return tenorHead(d, by[k], closed, rule); }).filter(Boolean);
+    var intra = (d.intraday && d.intraday.tenors) || {};
+    var pts = d.tenors.filter(function (t) { return t.level_pct != null; }).map(function (t) {
+      var b = intra[t.tenor];
+      return { tenor: t.tenor, fred: Number(t.level_pct), ago: t.month_ago_pct == null ? null : Number(t.month_ago_pct),
+               tick: b && b.verified && b.last_pct != null ? Number(b.last_pct) : null };
+    });
+    return { ok: true, head: head, side: side, pts: pts, closed: closed, label: ten.label || null };
+  }
+  /* The curve: FRED's closes solid, a month ago dashed, the live tick dotted (desktop's three
+     series, the same conditions: the dashed line only with history, the dotted only with two). */
+  function curveSvg(pts) {
+    if (pts.length < 2) return '';
+    var all = [];
+    pts.forEach(function (p) { all.push(p.fred); if (p.ago != null) all.push(p.ago); if (p.tick != null) all.push(p.tick); });
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), rng = (hi - lo) || 0.1;
+    var W = 300, H = 64, padY = 6, step = W / (pts.length - 1);
+    var y = function (v) { return (padY + (H - 2 * padY) * (1 - (v - lo) / rng)).toFixed(1); };
+    var path = function (key) {
+      var d = '', pen = false;
+      pts.forEach(function (p, i) {
+        var v = p[key];
+        if (v == null) { pen = false; return; }
+        d += (pen ? 'L' : 'M') + (i * step).toFixed(1) + ',' + y(v); pen = true;
+      });
+      return d;
+    };
+    var ticks = pts.filter(function (p) { return p.tick != null; }).length;
+    var hasAgo = pts.some(function (p) { return p.ago != null; });
+    return '<svg class="pv2-curve" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="'
+      + esc('Yield curve, FRED closes: ' + pts.map(function (p) { return p.tenor + ' ' + p.fred.toFixed(2) + '%'; }).join(', ')) + '">'
+      + (hasAgo ? '<path d="' + path('ago') + '" fill="none" stroke="rgba(139,152,173,0.65)" stroke-width="1.4" stroke-dasharray="4 3"/>' : '')
+      + '<path d="' + path('fred') + '" fill="none" stroke="#14b8a6" stroke-width="2"/>'
+      + (ticks >= 2 ? '<path d="' + path('tick') + '" fill="none" stroke="rgba(94,234,212,0.85)" stroke-width="1.4" stroke-dasharray="2 2"/>' : '')
+      + pts.map(function (p, i) {
+        return '<circle cx="' + (i * step).toFixed(1) + '" cy="' + y(p.fred) + '" r="2.6" fill="#14b8a6"/>';
+      }).join('') + '</svg>'
+      /* The tenor names as plain text under the curve, not SVG text: the SVG stretches to the card. */
+      + '<span class="pv2-ends pv2-mono">' + pts.map(function (p) { return '<span>' + esc(p.tenor) + '</span>'; }).join('') + '</span>';
+  }
+  function yieldsCard(v) {
+    if (!v.ok) return noDataCard('YIELDS', v.why);
+    var h = v.head;
+    var words = h.live
+      ? 'Live 10-year tick. FRED\'s settled close was ' + h.fred.toFixed(2) + '% on ' + h.fredDay + '.'
+      : (v.closed ? 'Market closed: FRED\'s last settled close.' : 'FRED\'s settled close; no live tick for the 10-year now.');
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">YIELDS · 10-YEAR</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + h.pct.toFixed(2) + '%</span>'
+      + (h.chg != null ? '<span class="pv2-say pv2-mono ' + upDown(h.chg) + '">' + bp(h.chg) + '</span>' : '') + '</span>'
+      + '<span class="pv2-say">' + esc(words) + '</span></div>'
+      + curveSvg(v.pts)
+      + (v.side.length ? '<div class="pv2-chips">' + v.side.map(function (s) {
+        return '<span class="pv2-chip pv2-mono" title="' + esc(s.stamp) + '">' + s.tenor + ' ' + s.pct.toFixed(2) + '%'
+          + (s.chg != null ? ' <span class="' + upDown(s.chg) + '">' + bp(s.chg) + '</span>' : '') + '</span>';
+      }).join('') + '</div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc(h.stamp + (v.closed ? ' · market closed' : '')) + '</span></section>';
+  }
+
+  /* The curve's shape word and its two spreads, FRED's own (the desktop box's header). */
+  function spark(vals, w, h) {
+    vals = (vals || []).map(Number).filter(Number.isFinite);
+    if (vals.length < 2) return '';
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals), rng = (hi - lo) || 1, step = w / (vals.length - 1);
+    var d = vals.map(function (v, i) { return (i ? 'L' : 'M') + (i * step).toFixed(1) + ',' + (h - ((v - lo) / rng) * h).toFixed(1); }).join(' ');
+    var zero = lo < 0 && hi > 0 ? '<line x1="0" x2="' + w + '" y1="' + (h - ((0 - lo) / rng) * h).toFixed(1) + '" y2="' + (h - ((0 - lo) / rng) * h).toFixed(1) + '" stroke="#3a4a63" stroke-width="1"/>' : '';
+    return '<svg class="pv2-spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' + zero
+      + '<path d="' + d + '" fill="none" stroke="#14b8a6" stroke-width="1.6"/></svg>';
+  }
+  function curveView(d) {
+    if (!d || d.error || !d.spreads) return { ok: false, why: d && d.error ? String(d.error) : 'The yield curve read failed.' };
+    var s2 = d.spreads['2s10s'], s3 = d.spreads['3m10s'];
+    if (!s2 || s2.bp == null) return { ok: false, why: '2s10s: FRED returned no usable observation.' };
+    var ui = (s2 && s2.un_inverted) || (s3 && s3.un_inverted);
+    return { ok: true, word: (d.shape && d.shape.word) || null, basis: (d.shape && d.shape.basis) || '',
+             s2: s2, s3: s3, flag: ui ? ui.flag : null, asOf: d.as_of_spreads || d.as_of };
+  }
+  function spreadChip(name, s) {
+    if (!s || s.bp == null) return '';
+    return '<span class="pv2-chip pv2-mono">' + name + ' ' + signed(Number(s.bp), 0) + 'bp'
+      + (s.change_bp != null ? ' <span class="' + upDown(s.change_bp) + '">' + bp(s.change_bp) + '</span>' : '')
+      + (s.label ? ' · ' + esc(s.label) : '') + '</span>';
+  }
+  function curveCard(v) {
+    if (!v.ok) return noDataCard('THE CURVE', v.why);
+    var n = (v.s2.spark || []).length;
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">THE CURVE</span>'
+      + '<span class="pv2-word pv2-orbit" style="color:' + (v.word === 'INVERTED' ? '#ff5c33' : '#e2e8f0') + '">' + esc(v.word || '—') + '</span>'
+      + '<span class="pv2-say">' + esc(v.flag || v.basis) + '</span></div>'
+      + spark(v.s2.spark, 300, 40)
+      + '<span class="pv2-ends"><span>' + (n ? n + ' sessions ago' : '') + '</span><span>2s10s</span></span>'
+      + '<div class="pv2-chips">' + spreadChip('2s10s', v.s2) + spreadChip('3m10s', v.s3) + '</div>'
+      + '<span class="pv2-age pv2-mono">' + esc('FRED, as of ' + fredDay(v.asOf)) + '</span></section>';
+  }
+
+  /* USD CARRY: DXY and AUD/JPY, the desktop tile's two rows (loadFx). */
+  function fxView(f) {
+    if (!f) return { ok: false, why: 'The FX read failed.' };
+    if (f.degraded) return { ok: false, why: 'The FX feed reports itself degraded.' };
+    if (f.flatline) return { ok: false, why: 'The FX feed has stopped moving.' };
+    if (staleInSession(f)) return { ok: false, why: 'The FX feed is ' + ageOf(f.as_of) + ' during the session.' };
+    var rows = (f.fx || []).filter(function (r) { return r.level != null && Number.isFinite(Number(r.level)); });
+    var dxy = rows.filter(function (r) { return r.symbol === 'DXY'; })[0];
+    if (!dxy) return { ok: false, why: 'There is no dollar index reading.' };
+    return { ok: true, dxy: dxy, others: rows.filter(function (r) { return r !== dxy; }), age: ageOf(f.as_of),
+             open: f.market_session === 'regular' };
+  }
+  function pct(v) { return v == null || !Number.isFinite(Number(v)) ? '' : signed(Number(v), 2) + '%'; }
+  function fxCard(v) {
+    if (!v.ok) return noDataCard('USD CARRY', v.why);
+    var d = v.dxy;
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">USD CARRY · DOLLAR INDEX</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + Number(d.level).toFixed(2) + '</span>'
+      + '<span class="pv2-say pv2-mono ' + upDown(d.day_change_pct) + '">' + pct(d.day_change_pct) + '</span></span>'
+      + '<span class="pv2-say">The dollar, and AUD/JPY as the carry-trade gauge.</span></div>'
+      + spark((d.series || []).map(function (p) { return p.value; }), 300, 36)
+      + (v.others.length ? '<div class="pv2-chips">' + v.others.slice(0, 3).map(function (r) {
+        return '<span class="pv2-chip pv2-mono">' + esc(r.symbol) + ' ' + Number(r.level).toFixed(2)
+          + ' <span class="' + upDown(r.day_change_pct) + '">' + pct(r.day_change_pct) + '</span></span>';
+      }).join('') + '</div>' : '')
+      + '<span class="pv2-age pv2-mono">' + esc((v.age || 'age not known') + (v.open ? '' : ' · market closed')) + '</span></section>';
+  }
+
+  /* The River has no page of its own: it is a desktop tile. The link opens the classic page for
+     this one visit (?phone=peek, never remembered) at the River tile. */
+  function riverCard() {
+    return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">RIVER</span>'
+      + '<span class="pv2-say">Signals, regime shifts, flow and headlines in one stream, on the classic page.</span></div>'
+      + '<a class="pv2-link pv2-mono" href="/app?phone=peek#riverTile">Open the River</a></section>';
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
@@ -387,12 +557,12 @@
     return (rv.ok
         ? '<span class="pv2-word pv2-orbit" style="color:' + rv.color + '">' + esc(rv.word) + '</span>'
           + (rv.row ? '<span class="pv2-say">' + esc(ma200Line(rv.row)) + '</span>' : '')
-        : '<span class="pv2-word pv2-orbit pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(rv.why) + '</span>')
+        : '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(rv.why) + '</span>')
       + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
       + '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>';
   }
 
-  var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 } };
+  var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -406,6 +576,13 @@
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', tideCard(tideCardView(live.tide)) + unusualCard(rv) + sectorFlowCard(rv));
   }
+  function paintBackdrop() {
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="7"]');
+    var closed = !!(live.fx && live.fx.market_session != null && live.fx.market_session !== 'regular');
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', yieldsCard(yieldsView(live.yc, closed)) + curveCard(curveView(live.yc))
+      + fxCard(fxView(live.fx)) + riverCard());
+  }
   function refresh() {
     if (MOCK || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
     Promise.all([
@@ -414,10 +591,14 @@
       settle(getJson('/api/stable/sector-divergence?window=1d')),
       settle(getJson('/api/board/tide')),
       settleWhy(getJson('/api/flow/radar')),
+      settle(getJson('/api/yield-curve')),
+      settle(getJson('/api/stable/fx')),
     ]).then(function (r) {
       live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.tide = r[3]; live.radar = r[4];
+      live.yc = r[5]; live.fx = r[6];
       paintMarket();
       paintFlow();
+      paintBackdrop();
     });
   }
 

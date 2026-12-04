@@ -315,7 +315,7 @@
             </div>
 
             <!-- b9 River -->
-            <div class="grid-stack-item" gs-id="river" gs-x="8" gs-y="23" gs-w="4" gs-h="9">
+            <div class="grid-stack-item" id="riverTile" gs-id="river" gs-x="8" gs-y="23" gs-w="4" gs-h="9">
                 <div class="grid-stack-item-content">
                     <div class="tile">
                         <div class="tile-header">
@@ -384,7 +384,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
     <script src="/assets/agora-quotes.js?v=3"></script>
-    <script src="/v2.js?v=119"></script>
+    <script src="/v2.js?v=120"></script>
     <script src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
@@ -406,7 +406,11 @@
          ?phone=classic (or the Classic link on its Home) picks the old stacked view, and
          ?phone=v2 or ?phone=mock picks the new one again; the choice is remembered on this
          device. Storage that fails reads as "new". The script waits for its stylesheet, so the
-         new screens are never shown unstyled. */
+         new screens are never shown unstyled.
+         ?phone=peek (R-IV.1566(e)3, the Backdrop screen's River link) shows the classic page for
+         THIS visit only and remembers nothing, then brings the #hash tile into view: the River
+         is a desktop tile with no page of its own, and a link that silently switched the phone
+         to the classic view for good would be a trap. */
       (function () {
         var KEY = 'pv2-view';
         var q = new URLSearchParams(location.search).get('phone');
@@ -415,7 +419,8 @@
         if (q === 'classic') put('classic');
         else if (q === 'v2' || q === 'mock') put('new');
         var narrow = window.matchMedia('(max-width: 768px)');
-        var classic = q === 'classic' || (q !== 'v2' && q !== 'mock' && got() === 'classic');
+        var peek = q === 'peek';
+        var classic = q === 'classic' || peek || (q !== 'v2' && q !== 'mock' && got() === 'classic');
         var done = false;
         function load() {
           if (done) return; done = true;
@@ -427,11 +432,18 @@
               + 'box-sizing:border-box;text-align:center;font-size:14px;color:#14b8a6;'
               + 'border:1px solid #1b2745;border-radius:10px;text-decoration:none';
             document.body.appendChild(a);
+            if (peek && location.hash.length > 1) {
+              /* The tiles settle after the grid lays out, so the jump waits for it. */
+              setTimeout(function () {
+                var t = document.getElementById(location.hash.slice(1));
+                if (t && t.scrollIntoView) t.scrollIntoView({ block: 'start' });
+              }, 1500);
+            }
             return;
           }
-          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=4';
+          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=5';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=4';
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=5';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

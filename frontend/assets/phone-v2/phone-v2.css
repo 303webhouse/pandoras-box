@@ -236,3 +236,13 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 #pv2 .pv2-signin { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 12px;
   border: 1px solid rgba(20, 184, 166, 0.55); border-radius: 10px; color: #14b8a6; font-size: 14px;
   letter-spacing: 1px; text-decoration: none; }
+
+/* R-IV.1580(g): state words (NO DATA, NO READING) in the plain face, never the logo lettering. */
+#pv2 .pv2-state { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-weight: 600; letter-spacing: 1px; }
+
+/* R-IV.1566(e)3 Backdrop: the curve, the sparklines, and the River link (44px, like Sign in). */
+#pv2 .pv2-curve { display: block; width: 100%; height: 64px; margin: 12px 0 4px; overflow: visible; }
+#pv2 .pv2-spark { display: block; width: 100%; height: 40px; margin-top: 12px; }
+#pv2 .pv2-link { display: flex; align-items: center; justify-content: center; min-height: 44px; margin-top: 12px;
+  border: 1px solid rgba(20, 184, 166, 0.55); border-radius: 10px; color: #14b8a6; font-size: 14px;
+  letter-spacing: 1px; text-decoration: none; }
