@@ -59,6 +59,22 @@ def read_df(sql: str, params: list | tuple | None = None) -> pd.DataFrame:
 # Column names for stable_daily_bars follow the brief: (ticker, date, o, h, l, c, v).
 # The metrics columns mirror the source `metrics` table 1:1 so the ported math is
 # byte-identical.
+# R-IV.1587(c) build 9: stable_daily_bars' DDL is its own constant so a READ path (the prior-day
+# route, services/read_only/prior_day.py) can create the table before it reads -- R-IV.1052(b),
+# a read never waits on a writer -- while this module stays the table's one author.
+DAILY_BARS_DDL = """CREATE TABLE IF NOT EXISTS stable_daily_bars (
+    ticker  TEXT NOT NULL,
+    date    DATE NOT NULL,
+    o       DOUBLE PRECISION,
+    h       DOUBLE PRECISION,
+    l       DOUBLE PRECISION,
+    c       DOUBLE PRECISION,
+    v       BIGINT,
+    PRIMARY KEY (ticker, date)
+);
+CREATE INDEX IF NOT EXISTS idx_stable_bars_date ON stable_daily_bars(date);
+"""
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS stable_universe (
     ticker          TEXT PRIMARY KEY,
@@ -70,18 +86,7 @@ CREATE TABLE IF NOT EXISTS stable_universe (
     liquidity_tier  TEXT
 );
 
-CREATE TABLE IF NOT EXISTS stable_daily_bars (
-    ticker  TEXT NOT NULL,
-    date    DATE NOT NULL,
-    o       DOUBLE PRECISION,
-    h       DOUBLE PRECISION,
-    l       DOUBLE PRECISION,
-    c       DOUBLE PRECISION,
-    v       BIGINT,
-    PRIMARY KEY (ticker, date)
-);
-CREATE INDEX IF NOT EXISTS idx_stable_bars_date ON stable_daily_bars(date);
-
+""" + DAILY_BARS_DDL + """
 CREATE TABLE IF NOT EXISTS stable_metrics (
     ticker          TEXT NOT NULL,
     date            DATE NOT NULL,

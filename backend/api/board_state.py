@@ -21,10 +21,11 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from services.read_only import board as board_read
 from services.read_only.board import _parse_ts, _age_seconds, _envelope
+from utils.pivot_auth import require_api_key
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/board", tags=["board"])
@@ -70,6 +71,18 @@ async def get_levels(ticker: str):
     }
     degraded = res.get("status") != "ok"
     return _envelope(as_of, "close", degraded, ticker=(ticker or "").upper(), available=True, levels=levels)
+
+
+@router.get("/prior-day/{ticker}")
+async def get_prior_day(ticker: str, _: str = Depends(require_api_key)):
+    """The prior session's high and low for a ticker -- read-only, sign-in required. R-IV.1587(c).
+
+    Thin wrapper over services.read_only.prior_day, which owns the calendar guard: a bar is
+    current only when its date is the market calendar's prior session; an older one is served
+    degraded with its own date; today's range and zeros are never served.
+    """
+    from services.read_only.prior_day import get_prior_day as _read
+    return await _read(ticker)
 
 
 @router.get("/ticker-context")
