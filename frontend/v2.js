@@ -4604,12 +4604,12 @@
     const scoped = accts.filter((a) => a.in_scope === true);
     const scopeKnown = accts.some((a) => typeof a.in_scope === 'boolean');
     const counted = scopeKnown ? scoped : accts;
-    // R-IV.1262(b)2. The 0.00 this ruling names is `balance_stored`, which the route RETIRED and
+    // R-IV.1262(b)2. The zero this ruling names is `balance_stored`, which the route RETIRED and
     // does not serve as current (R-IV.560) -- so no zero reaches this tile, and my R-IV.1255 report
-    // was wrong to imply one did. What the route DOES serve for FID 401A is a DERIVED 11,346.92
-    // carrying `balance_partial: true` and a reason saying 2 positions could not be valued, "so
-    // this figure is PARTIAL and understates the account" -- and this tile has been rendering that
-    // as a plain dollar figure. An understated balance read as whole is the same failure the
+    // was wrong to imply one did. What the route DOES serve for an account with unvalued positions
+    // is a DERIVED balance carrying `balance_partial: true` and a reason saying some positions could
+    // not be valued, "so this figure is PARTIAL and understates the account" -- and this tile has
+    // been rendering that as a plain dollar figure. An understated balance read as whole is the same failure the
     // ruling is about, so it is what gets fixed here.
     //
     // A row with NO balance renders "not recorded", never 0: a null is unknown and a zero is a
@@ -5408,8 +5408,9 @@
 
   // R-IV.651(c)3 / R-IV.650(b)2 — THE ACCOUNT LIST IS SERVED, NEVER HARD-CODED. The old form
   // offered ROBINHOOD and FIDELITY; since R-IV.638(b)3 `canonical_account` REFUSES a Fidelity
-  // name (two Fidelity accounts, so a name is not an identity), which means every Fidelity add
-  // from this form failed, and FIDELITY_401A could not be chosen at all.
+  // name (more than one Fidelity account, so a name is not an identity), which means every
+  // Fidelity add from this form failed, and an account missing from the old list could not be
+  // chosen at all.
   //
   // Each entry is {key, label}: the LABEL is the served `account_display`, the KEY is what the
   // write sends. A key is never shown. An account the hub lists but has served no display name
@@ -8513,9 +8514,9 @@ const X = (function () {
     const sel = byId(st.id);
     const none = '<div class="pp-dim">Pick a position in the Book strip.</div>';
     const pane = st.tab === 'Detail' ? (sel ? X.detail(sel) : none) : st.tab === 'Actions' ? (sel ? X.actions(sel) : none) : st.tab === 'New' ? X.ticket() : X.history();
-    // One card per account THE HUB SERVES. The old list was hardcoded to two accounts and would
-    // have hidden the third (FIDELITY_401A, 4 open positions) entirely. Names come from
-    // `account_display`; a key is never printed as a name.
+    // One card per account THE HUB SERVES. The old list was hardcoded and would have hidden any
+    // account not on it entirely. Names come from `account_display`; a key is never printed as a
+    // name.
     const pending = !sel && st.id != null && BK.open.status !== 'ok';
     const gone = !sel && st.id != null && BK.open.status === 'ok';
     const col1 = sel ? summaryCard(sel)

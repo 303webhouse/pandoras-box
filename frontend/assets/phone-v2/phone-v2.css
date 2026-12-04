@@ -257,3 +257,12 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 #pv2 .pv2-stale .pv2-word, #pv2 .pv2-stale .pv2-bars, #pv2 .pv2-stale .pv2-chips, #pv2 .pv2-stale .pv2-rows,
 #pv2 .pv2-stale .pv2-split, #pv2 .pv2-stale .pv2-spark, #pv2 .pv2-dimmed { opacity: 0.5; }
 #pv2 .pv2-staleage { color: #f5a524; }
+
+/* R-IV.1584(b): the new-version bar, above the deck bar, a full-width 44px target. */
+#pv2 .pv2-newver { position: fixed; left: 12px; right: 12px; bottom: 84px; z-index: 5; min-height: 44px;
+  border: 1px solid #14b8a6; border-radius: 10px; background: #0b1122; color: #14b8a6; font-size: 14px; letter-spacing: 1px; }
+/* Tone classes LAST, so a tone always wins over the grey text class it sits with (.pv2-small,
+   .pv2-q, .pv2-note are declared later than .pv2-up/.pv2-down above, at the same specificity). */
+#pv2 .pv2-up { color: #7CFF6B; }
+#pv2 .pv2-down { color: #ff5c33; }
+#pv2 .pv2-teal { color: #14b8a6; }

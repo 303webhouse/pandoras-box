@@ -129,7 +129,7 @@
       + swipeScreen(1, MOCK ? mockMarketCard() : '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET</span>' + LOADING + '</div>')
       + swipeScreen(2, MOCK ? notWiredCard(2) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FLOW</span>' + LOADING + '</div>')
       + swipeScreen(3, MOCK ? notWiredCard(3) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">FEAR AND CROWD</span>' + LOADING + '</div>')
-      + swipeScreen(4, notWiredCard(4))
+      + swipeScreen(4, MOCK ? notWiredCard(4) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BREADTH AND LEADERS</span>' + LOADING + '</div>')
       + swipeScreen(5, notWiredCard(5))
       + swipeScreen(6, notWiredCard(6))
       + swipeScreen(7, MOCK ? notWiredCard(7) : '<div class="pv2-stack"><span class="pv2-label pv2-mono">BACKDROP</span>' + LOADING + '</div>')
@@ -390,8 +390,14 @@
     if (v.signin) return signInCard('UNUSUAL FLOW');
     if (!v.ok) return noDataCard('UNUSUAL FLOW', v.why);
     var rows = (v.r.watchlist_unusual || []).slice(0, 5);
+    /* R-IV.1584(c): what "against the price" means, in one plain line, only when a row says it.
+       The rule is the server's (api/flow_radar.py, DIVERGENCE_RULE): the ticker's options premium
+       leans BULLISH while the stock is down more than 0.5% today, or BEARISH while it is up more. */
+    var against = rows.some(function (w) { return w.divergence; });
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">UNUSUAL FLOW</span>'
-      + '<span class="pv2-say">' + (rows.length ? 'Watchlist names with lopsided options flow.' : 'Nothing unusual on the watchlist.') + '</span></div>'
+      + '<span class="pv2-say">' + (rows.length ? 'Watchlist names with lopsided options flow.' : 'Nothing unusual on the watchlist.') + '</span>'
+      + (against ? '<span class="pv2-small">Against the price: the options money leans the opposite way from the stock\'s move today (more than 0.5%).</span>' : '')
+      + '</div>'
       + (rows.length ? '<div class="pv2-rows">' + rows.map(function (w) {
         return flowRow(w.ticker, w.sentiment, w.premium_display, w.divergence ? 'against the price' : '');
       }).join('') + '</div>' : '')
@@ -706,6 +712,122 @@
       + '<span class="pv2-age pv2-mono">' + esc(fv.age || '') + '</span>';
   }
 
+  /* ── Breadth and Leaders (piece 5, R-IV.1566(e)5) ─────────────────────────────────────────
+     Three reads the desktop already makes, none needing sign-in: breadth from /api/stable/regime
+     (the BREADTH panel's own payload: the themed watchlist, settled close), movers from
+     /api/stable/movers (Yahoo's whole-market day gainers and losers, price $2+ and volume 500k+),
+     themes from /api/stable/themes (the nightly ranking). Colours follow the desktop: a breadth
+     share at 60%+ is lime, at 40% or less vermilion, between teal; DOMINANT lime, EMERGING teal,
+     FADING / DETERIORATING vermilion. */
+  function breadthTone(v) { return v >= 60 ? '#7CFF6B' : v <= 40 ? '#ff5c33' : '#14b8a6'; }
+  function breadthView(rg) {
+    if (!rg) return { ok: false, why: 'The breadth read failed.' };
+    if (rg.degraded) return { ok: false, why: fixText(rg.degraded_reason || 'The breadth feed reports itself degraded.') };
+    var b = rg.breadth || {};
+    var v50 = b.pct_above_50dma == null ? NaN : Number(b.pct_above_50dma);
+    if (!Number.isFinite(v50)) return { ok: false, why: 'The breadth read has no 50-day figure.' };
+    var lag = rg.anchor_lag && rg.anchor_lag.sessions_behind;
+    var day = fredDay(rg.metrics_date) || 'an unknown day';
+    var stale = lag != null && Number(lag) > 0 ? 'as of ' + day + ', ' + lag + ' session' + (Number(lag) === 1 ? '' : 's') + ' old'
+      : rg.flatline ? 'as of ' + day + ' · the feed has stopped moving'
+      : rg.degraded_reason ? 'as of ' + day + ' · ' + fixText(rg.degraded_reason) : null;
+    return { ok: true, b: b, v50: v50, total: b.total, word: rg.regime_label ? fixText(rg.regime_label) : null,
+             day: rg.metrics_date, stale: stale };
+  }
+  /* Fill bars from zero to 100, with the half-way mark (the desktop breadth gauges). */
+  function fillBars(rows) {
+    return '<div class="pv2-bars" role="img" aria-label="' + esc(rows.map(function (r) {
+      return r.name + ' ' + (r.v == null ? 'no reading' : Math.round(r.v) + '%'); }).join(', ')) + '">'
+      + rows.map(function (r) {
+        var w = r.v == null ? 0 : Math.max(0, Math.min(100, r.v));
+        return '<div class="pv2-bars-row"><span class="pv2-bars-sym pv2-mono">' + esc(r.name) + '</span>'
+          + '<span class="pv2-bars-track"><i style="left:0;width:' + w.toFixed(1) + '%;background:' + (r.v == null ? 'transparent' : breadthTone(r.v)) + '"></i></span>'
+          + '<span class="pv2-bars-val pv2-mono">' + (r.v == null ? '—' : Math.round(r.v) + '%') + '</span></div>';
+      }).join('') + '</div>';
+  }
+  function n_(v) { return v == null ? '—' : String(v); }
+  function breadthCard(v) {
+    if (!v.ok) return noDataCard('BREADTH', v.why);
+    var b = v.b;
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">BREADTH</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono" style="color:' + breadthTone(v.v50) + '">' + Math.round(v.v50) + '%</span>'
+      + '<span class="pv2-say">above their 50-day average</span></span>'
+      + '<span class="pv2-say">' + esc('Of the ' + (v.total != null ? v.total + ' ' : '') + 'names on the themed watchlist'
+        + (v.word ? '; the watchlist reads ' + v.word : '') + '.') + '</span></div>'
+      + fillBars([{ name: '20d', v: b.pct_above_20dma == null ? null : Number(b.pct_above_20dma) },
+                  { name: '50d', v: v.v50 },
+                  { name: '200d', v: b.pct_above_200dma == null ? null : Number(b.pct_above_200dma) }])
+      + '<div class="pv2-chips">'
+      + '<span class="pv2-chip pv2-mono">20-day highs <span class="pv2-up">' + n_(b.new_high_20d) + '</span> · lows <span class="pv2-down">' + n_(b.new_low_20d) + '</span></span>'
+      + '<span class="pv2-chip pv2-mono">52-week highs <span class="pv2-up">' + n_(b.new_high_52w) + '</span> · lows <span class="pv2-down">' + n_(b.new_low_52w) + '</span></span>'
+      + '<span class="pv2-chip pv2-mono">Up 3%+ <span class="pv2-up">' + n_(b.up_3) + '</span> · down 3%+ <span class="pv2-down">' + n_(b.down_3) + '</span></span>'
+      + '</div>'
+      + ageLine(v, closeOf(v.day)) + '</section>';
+  }
+
+  /* Movers: the job runs every 10 minutes in the session with a 30-minute bound (job_status
+     "movers"), so a snapshot is late only past 30 minutes -- not the 15 of the minute feeds. */
+  var MOVERS_LATE_S = 30 * 60;
+  function moversView(m) {
+    if (!m) return { ok: false, why: 'The movers read failed.' };
+    if (m.degraded) return { ok: false, why: 'The movers feed reports itself degraded.' };
+    var up = (m.gainers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
+    var dn = (m.losers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
+    if (!up.length && !dn.length) return { ok: false, why: 'No movers have been collected yet.' };
+    var late = m.market_session === 'regular' && Number(m.data_age_seconds) > MOVERS_LATE_S;
+    var stale = m.flatline ? staleOf(m, 'the feed has stopped moving') : late ? staleOf(m, 'late during the session') : null;
+    return { ok: true, up: up.slice(0, 3), dn: dn.slice(0, 3), age: ageOf(m.as_of), open: m.market_session === 'regular', stale: stale };
+  }
+  function moverLine(x) {
+    var v = Number(x.pct);
+    return '<div class="pv2-line"><span class="pv2-tk pv2-mono">' + esc(x.ticker) + '</span>'
+      + '<span class="pv2-chg pv2-mono ' + upDown(v) + '">' + signed(v, 1) + '%</span>'
+      + '<span class="pv2-note">' + esc(x.theme ? fixText(x.theme) : '') + '</span></div>';
+  }
+  function moversCard(v) {
+    if (!v.ok) return noDataCard('MOVERS', v.why);
+    var top = v.up[0] || v.dn[0];
+    var tv = Number(top.pct);
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">MOVERS</span>'
+      + '<span class="pv2-baseline"><span class="pv2-word pv2-mono ' + upDown(tv) + '">' + signed(tv, 1) + '%</span>'
+      + '<span class="pv2-say">' + esc(top.ticker + (v.up[0] ? ', the biggest gainer' : ', the biggest loser') + (v.open ? ' today' : ' on the day')) + '</span></span></div>'
+      + '<div class="pv2-rows">' + v.up.map(moverLine).join('') + v.dn.map(moverLine).join('') + '</div>'
+      + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, price $2+ and volume 500k+' + (v.open ? '' : ' · market closed')) + '</section>';
+  }
+
+  function statusTone(st) {
+    var s = String(st || '').toUpperCase();
+    if (s.indexOf('DOMINANT') !== -1 || s.indexOf('STRONG') !== -1) return 'pv2-up';
+    if (s.indexOf('EMERG') !== -1 || s.indexOf('IMPROV') !== -1) return 'pv2-teal';
+    if (s.indexOf('FAD') !== -1 || s.indexOf('DETERIOR') !== -1 || s.indexOf('WEAK') !== -1) return 'pv2-down';
+    return '';
+  }
+  function themesView(t) {
+    if (!t) return { ok: false, why: 'The themes read failed.' };
+    if (t.degraded) return { ok: false, why: 'The themes feed reports itself degraded.' };
+    var rows = (t.themes || []).filter(function (x) { return x && x.theme; })
+      .sort(function (a, b) { return (a.rank || 999) - (b.rank || 999); });
+    if (!rows.length) return { ok: false, why: 'There is no theme snapshot.' };
+    var day = fredDay(t.date) || 'an unknown day';
+    return { ok: true, rows: rows.slice(0, 5), count: t.count != null ? t.count : rows.length, day: t.date,
+             stale: t.flatline ? 'as of ' + day + ' · the nightly ranking has stopped moving' : null };
+  }
+  function themesCard(v) {
+    if (!v.ok) return noDataCard('THEMES', v.why);
+    var top = v.rows[0];
+    return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">THEMES</span>'
+      + '<span class="pv2-word pv2-state ' + statusTone(top.status) + '">' + esc(fixText(top.theme).toUpperCase()) + '</span>'
+      + '<span class="pv2-say">' + esc('leads ' + v.count + ' themes' + (top.status ? ', ' + fixText(top.status).toLowerCase() : '') + '.') + '</span></div>'
+      + '<div class="pv2-rows">' + v.rows.map(function (x) {
+        var d = x.score_1d_delta == null ? null : Number(x.score_1d_delta);
+        return '<div class="pv2-line"><span class="pv2-note">' + esc((x.rank != null ? x.rank + '. ' : '') + fixText(x.theme)) + '</span>'
+          + '<span class="pv2-mono pv2-small ' + statusTone(x.status) + '">' + esc(fixText(x.status || '')) + '</span>'
+          + '<span class="pv2-mono pv2-tk">' + (x.score != null ? Math.round(Number(x.score)) : '—') + '</span>'
+          + '<span class="pv2-mono pv2-small ' + (d == null ? '' : upDown(d)) + '">' + (d == null || !Number.isFinite(d) ? '·' : signed(d, 1)) + '</span></div>';
+      }).join('') + '</div>'
+      + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + ' · score out of 100, change since the night before') + '</section>';
+  }
+
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
@@ -721,7 +843,7 @@
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
-               fear: null, crowd: null };
+               fear: null, crowd: null, breadth: null, movers: null, themes: null };
   function paintMarket() {
     var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
@@ -742,6 +864,12 @@
     scr.insertAdjacentHTML('beforeend', fearCard(fv) + crowdCard(cv));
     root.querySelector('[data-pv2-home="fear"]').innerHTML = homeFear(fv, cv);
   }
+  function paintBreadth() {
+    var scr = root.querySelector('.pv2-screen[data-pv2-n="4"]');
+    scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
+    scr.insertAdjacentHTML('beforeend', breadthCard(breadthView(live.breadth)) + moversCard(moversView(live.movers))
+      + themesCard(themesView(live.themes)));
+  }
   function paintBackdrop() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="7"]');
     var closed = !!(live.fx && live.fx.market_session != null && live.fx.market_session !== 'regular');
@@ -749,26 +877,88 @@
     scr.insertAdjacentHTML('beforeend', yieldsCard(yieldsView(live.yc, closed)) + curveCard(curveView(live.yc))
       + fxCard(fxView(live.fx)) + riverCard());
   }
+  /* EACH SCREEN PAINTS WHEN ITS OWN READS ARRIVE. Waiting for every read before painting any
+     let one slow vendor read hold all screens at "Loading" (seen live after the piece 4 push). */
   function refresh() {
     if (MOCK || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
-    Promise.all([
-      settle(getJson('/api/stable/regime-strategy')),
-      settle(getJson('/api/stable/index-strip')),
-      settle(getJson('/api/stable/sector-divergence?window=1d')),
-      settle(getJson('/api/board/tide')),
-      settleWhy(getJson('/api/flow/radar')),
-      settle(getJson('/api/yield-curve')),
-      settle(getJson('/api/stable/fx')),
-      settle(getJson('/api/fear-price')),
-      settle(getJson('/api/crowd')),
-    ]).then(function (r) {
-      live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.tide = r[3]; live.radar = r[4];
-      live.yc = r[5]; live.fx = r[6]; live.fear = r[7]; live.crowd = r[8];
+    var R = function (u) { return settle(getJson(u)); };
+    var ix = R('/api/stable/index-strip');
+    Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d')]).then(function (r) {
+      live.strat = r[0]; live.ix = r[1]; live.div = r[2];
       paintMarket();
+    });
+    Promise.all([R('/api/board/tide'), settleWhy(getJson('/api/flow/radar'))]).then(function (r) {
+      live.tide = r[0]; live.radar = r[1];
       paintFlow();
+    });
+    Promise.all([R('/api/fear-price'), R('/api/crowd')]).then(function (r) {
+      live.fear = r[0]; live.crowd = r[1];
       paintFear();
+    });
+    Promise.all([R('/api/stable/regime'), R('/api/stable/movers'), R('/api/stable/themes')]).then(function (r) {
+      live.breadth = r[0]; live.movers = r[1]; live.themes = r[2];
+      paintBreadth();
+    });
+    Promise.all([R('/api/yield-curve'), R('/api/stable/fx')]).then(function (r) {
+      live.yc = r[0]; live.fx = r[1];
       paintBackdrop();
     });
+  }
+
+  /* R-IV.1584(b): THE PHONE PICKS UP A NEW VERSION BY ITSELF. A phone keeps a page open for
+     hours, so a push did not reach Nick until he closed and reopened the app (12-04: Backdrop
+     said "Not wired yet" 35 minutes after it went live). The pins the page LOADED are read from
+     its own script and link tags; the pins the server serves NOW from /app, the static page that
+     authors them (no database). They are compared when the view comes back from the background,
+     and at most once every five minutes while it stays open.
+       - changed while it was in the background: reload at once;
+       - changed while he is looking at it: one bar, "New version, tap to load";
+       - never a loop: at most one AUTOMATIC reload per server pin set (sessionStorage); after
+         that, or where sessionStorage is refused, the bar instead. */
+  var PIN_RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/];
+  var PIN_EVERY_MS = 5 * 60 * 1000;
+  var RELOADED_KEY = 'pv2-reloaded-for';
+  var pinCheckedAt = Date.now();
+  var pinBusy = false;
+  function pinSig(text) {
+    var out = [];
+    for (var i = 0; i < PIN_RES.length; i++) {
+      var m = PIN_RES[i].exec(text || '');
+      if (!m) return null;
+      out.push(m[1]);
+    }
+    return out.join('|');
+  }
+  function loadedSig() {
+    return pinSig(Array.prototype.map.call(document.querySelectorAll('script[src], link[href]'), function (e) {
+      return e.getAttribute('src') || e.getAttribute('href');
+    }).join(' '));
+  }
+  function showNewVersion() {
+    if (root.querySelector('.pv2-newver')) return;
+    root.insertAdjacentHTML('beforeend', '<button type="button" class="pv2-newver pv2-mono">New version, tap to load</button>');
+    root.querySelector('.pv2-newver').addEventListener('click', function () { location.reload(); });
+  }
+  function checkPins(fromBackground) {
+    if (MOCK || pinBusy || !document.documentElement.classList.contains('pv2-on')) return;
+    if (!fromBackground && Date.now() - pinCheckedAt < PIN_EVERY_MS) return;
+    pinCheckedAt = Date.now();
+    pinBusy = true;
+    var mine = loadedSig();
+    fetch('/app', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(pinSig, function () { return null; })
+      .then(function (theirs) {
+        pinBusy = false;
+        if (!mine || !theirs || theirs === mine) return;
+        var done = null, stored = false;
+        try { done = sessionStorage.getItem(RELOADED_KEY); } catch (e) { done = theirs; }
+        if (fromBackground && done !== theirs) {
+          try { sessionStorage.setItem(RELOADED_KEY, theirs); stored = true; } catch (e) { stored = false; }
+          if (stored) { location.reload(); return; }
+        }
+        showNewVersion();
+      });
   }
 
   /* ── Behaviour ───────────────────────────────────────────────────────── */
@@ -848,7 +1038,10 @@
 
     if (!MOCK) {
       setInterval(refresh, 60000);
-      document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+      setInterval(function () { if (!document.hidden) checkPins(false); }, 60000);
+      document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) { refresh(); checkPins(true); }
+      });
     }
 
     mark(0);

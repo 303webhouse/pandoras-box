@@ -127,6 +127,8 @@ with sync_playwright() as p:
     check('BULL FLOW in lime', colour == 'rgb(124, 255, 107)', colour)
     check('unusual flow: both rows, the divergence named', 'XLE' in uc and 'IWM' in uc and 'against the price' in uc
           and '$4.2M' in uc, uc)
+    check('R-IV.1584(c): a plain line says what "against the price" means, under the heading',
+          'Against the price: the options money leans the opposite way from the stock' in uc and 'more than 0.5%' in uc, uc)
     check('sector flow: both rows with premium and count', 'XLK' in sc and '$9.0M' in sc and '7 names' in sc, sc)
     check('sector flow says it is not the whole market', 'not the whole market' in sc, sc)
     check('no text under 12px', not pg.evaluate(SMALL), pg.evaluate(SMALL))

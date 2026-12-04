@@ -68,10 +68,14 @@ def crowd(rows=('PUT/CALL', 'FUTURES', 'SHORT INT')):
 
 
 STATE = {}
+HELD = []
 
 
 def route(r):
     u = r.request.url
+    if '/api/fear-price' in u and STATE.get('hang'):
+        HELD.append(r)                  # not answered until the check is done: a read that hangs
+        return None
     for key in ('fear-price', 'crowd'):
         if '/api/' + key in u:
             body = STATE.get(key)
@@ -188,6 +192,18 @@ with sync_playwright() as p:
     ctx, pg, errs = load(b, **{'fear-price': fear(basis='pâté test'), 'crowd': crowd()})
     check('text that is not double-encoded is left alone', 'pâté test' in pg.evaluate(CARDS)[0], pg.evaluate(CARDS)[0])
     check('no page errors', not errs, errs)
+    ctx.close()
+
+    # 4. A read that never answers holds only its own screen: Market and Backdrop still paint.
+    ctx, pg, errs = load(b, hang=True, crowd=crowd())
+    painted = pg.evaluate("""() => [1, 3, 7].map(n => document.querySelectorAll(
+      '#pv2 .pv2-screen[data-pv2-n="' + n + '"] .pv2-card').length)""")
+    fear_txt = pg.evaluate("() => document.querySelector('#pv2 .pv2-screen[data-pv2-n=\"3\"]').innerText")
+    check('a hanging fear read leaves Fear and Crowd at "Loading" but Market (3 cards) and Backdrop (4) painted',
+          painted == [3, 1, 4] and 'Loading' in fear_txt and 'NO DATA' not in fear_txt, [painted, fear_txt])
+    for r in HELD:
+        r.fulfill(status=500, content_type='application/json', body='{}')
+    pg.wait_for_timeout(300)
     ctx.close()
 
     b.close()
