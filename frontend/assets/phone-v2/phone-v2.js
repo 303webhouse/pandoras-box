@@ -401,7 +401,7 @@
     if (rule(t.tenor, b, closed)) {
       var hm = '';
       try { hm = ET_HM.format(new Date(b.as_of)) + ' ET'; } catch (_) { hm = ''; }
-      return { tenor: t.tenor, live: true, pct: Number(b.last_pct), chg: b.change_bp, stamp: 'live ' + hm,
+      return { tenor: t.tenor, live: true, pct: Number(b.last_pct), chg: b.change_bp, stamp: 'live ' + hm + ', change since today\'s open',
                fred: Number(t.level_pct), fredDay: fredDay(t.as_of) };
     }
     return { tenor: t.tenor, live: false, pct: Number(t.level_pct), chg: t.change_bp,
@@ -463,7 +463,7 @@
     if (!v.ok) return noDataCard('YIELDS', v.why);
     var h = v.head;
     var words = h.live
-      ? 'Live 10-year tick. FRED\'s settled close was ' + h.fred.toFixed(2) + '% on ' + h.fredDay + '.'
+      ? 'Live 10-year tick; the change is since today\'s open. FRED\'s settled close was ' + h.fred.toFixed(2) + '% on ' + h.fredDay + '.'
       : (v.closed ? 'Market closed: FRED\'s last settled close.' : 'FRED\'s settled close; no live tick for the 10-year now.');
     return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">YIELDS · 10-YEAR</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + h.pct.toFixed(2) + '%</span>'

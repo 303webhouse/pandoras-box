@@ -151,6 +151,8 @@ with sync_playwright() as p:
     check('in session the 10-year headline is the live tick, with FRED\'s close and date beside it',
           '5.01%' in yc_ and 'Live 10-year tick' in yc_ and '5.08%' in yc_ and 'live ' in yc_ and ' ET' in yc_, yc_)
     check('the 10-year change is the tick\'s, in bp', '−7.0bp' in yc_, yc_)
+    check('the live change names its base: since the open of the day, as the desktop intra figure',
+          "since today's open" in yc_, yc_)
     check('the 2Y chip is FRED\'s close (no live headline for 2Y); 3M is FRED too (desktop rule)',
           '2Y 4.86%' in yc_ and '3M 4.33%' in yc_ and '30Y 5.36%' in yc_, yc_)
     check('the curve card: shape word, both spreads, FRED date', 'FLAT' in cv and '2s10s +22bp' in cv
