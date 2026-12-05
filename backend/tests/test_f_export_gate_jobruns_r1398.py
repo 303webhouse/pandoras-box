@@ -116,8 +116,15 @@ def test_the_gates_DECISION_ORDER_is_unchanged_by_this_build():
         "EXIT_RUN_IN_PROGRESS",   # a run has no ended_at
         "EXIT_GATE_ERROR",        # no completed run exists at all
         "EXIT_OK",                # ALREADY_DONE
+        # R-IV.1559(b)1-2 added three exits, all AFTER every refusal above and all before
+        # anything is recorded: the F: write lock still held after the wait, the lock not
+        # takeable at all, and an export that did not finish (an exit other than 0 or 2),
+        # which is NOT recorded so the next tick retries.
+        "EXIT_F_LOCKED",          # the bars task still held the F: write lock
+        "EXIT_GATE_ERROR",        # the lock could not be taken (folder unwritable)
+        "EXIT_EXPORT_CRASHED",    # the export raised or was killed: not recorded
         "EXIT_OK",                # EXPORTED and matched
-        "returncode",             # EXPORTED, match disagreed
+        "returncode",             # EXPORTED, match disagreed (exit 2, passed through)
     ], names
 
 

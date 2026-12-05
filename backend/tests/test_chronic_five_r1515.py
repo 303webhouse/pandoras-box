@@ -299,15 +299,22 @@ def _export(fx, monkeypatch, sessions):
     return written
 
 
-def test_the_export_flags_1120_and_only_1120(fx, monkeypatch):
+def test_the_export_flags_1120_and_only_1120(fx, monkeypatch, capsys):
+    """R-IV.1515 found the one real hole, 11-20's 12:30 slot. R-IV.1558 acknowledged it and
+    R-IV.1559(b)3 put it on ACKNOWLEDGED_HOLES: it is now named every night and does not fail.
+    The check that found it must still fail the same hole on any other day (11-18 here)."""
     sessions = {date(2026, 10, 23): [s for s in ALL if s != "15:59"],
+                date(2026, 11, 18): [s for s in ALL if s != "12:30"],
                 date(2026, 11, 19): list(ALL),
                 date(2026, 11, 20): [s for s in ALL if s != "12:30"]}
     w = _export(fx, monkeypatch, sessions)
     assert "MISMATCH" not in w["2026-10-23.parquet"][0]
     assert "MISMATCH" not in w["2026-11-19.parquet"][0]
-    assert w["2026-11-20.parquet"][0]["MISMATCH"] == \
+    assert "MISMATCH" not in w["2026-11-20.parquet"][0]
+    assert w["2026-11-18.parquet"][0]["MISMATCH"] == \
         "INCOMPLETE SESSION: 12/13 slots, 8 tickers; missing 12:30"
+    out = capsys.readouterr().out
+    assert "2026-11-20" in out and "ACKNOWLEDGED HOLE, R-IV.1558" in out
 
 
 def test_the_export_writes_the_same_rows_either_way(fx, monkeypatch):

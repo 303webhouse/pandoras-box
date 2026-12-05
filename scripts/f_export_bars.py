@@ -61,6 +61,9 @@ REPO = os.path.dirname(HERE)
 F_ROOT = r"F:\pandora-data"
 
 EXIT_OK, EXIT_F_NOT_MOUNTED, EXIT_FAILED = 0, 3, 4
+#: R-IV.1559(b)2: the export gate's run still held the F: write lock after the wait. The bars are
+#: written by that run too (f_export.py calls the same export_bars1m), so nothing is lost.
+EXIT_F_LOCKED = 6
 
 #: The job_runs name, imported from the one module that owns the vocabulary so the two cannot
 #: drift, with a literal fallback because a scheduled task on this machine must not stop
@@ -156,104 +159,122 @@ def main() -> int:
         _record(STATUS_ERROR, error="import failed: %s" % type(exc).__name__)
         return EXIT_FAILED
 
+    # R-IV.1559(b)2: ONE LOCK AROUND THE WRITES TO F:. The export gate's run writes the same
+    # bars1m and bars1d files, and two jobs replacing one file at once is the most likely cause
+    # of the PermissionErrors on 11-25 and 11-28. If this has to wait, the log names the holder.
     try:
-        summary = export_bars1m()
-        print()
-        export_bars1d()
+        import f_lock
+        lock = f_lock.acquire("f_export_bars", say=_say)
     except Exception as exc:                                        # noqa: BLE001
-        _say("FAILED: %s: %s" % (type(exc).__name__, str(exc)[:200]))
-        traceback.print_exc()
-        _record(STATUS_ERROR, error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+        if type(exc).__name__ == "LockBusy":
+            _say("F_LOCKED: %s. Not writing; the export gate's run writes these bars too." % exc)
+            _record(STATUS_SKIPPED, skip_reason="F_LOCKED: %s" % exc)
+            return EXIT_F_LOCKED
+        _say("FAILED: could not take the F: write lock (%s: %s)" % (type(exc).__name__, exc))
+        _record(STATUS_ERROR, error="F: write lock unavailable: %s" % type(exc).__name__)
         return EXIT_FAILED
 
-    # R-IV.1456(g)2: the Polygon reference copy. Its own folder, never read by TRITON
-    # (R-IV.1456(g)3), so a failure here is reported but does not fail the yfinance export.
-    print()
     try:
-        poly = export_polygon_bars1m()
-    except Exception as exc:                                        # noqa: BLE001
-        traceback.print_exc()
-        poly = {"status": "error", "files_written": 0, "calls": 0,
-                "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
-    poly_line = "POLYGON %s: %d files, %d calls%s" % (
-        str(poly.get("status")).upper(), poly.get("files_written", 0), poly.get("calls", 0),
-        (" (%s)" % poly["reason"]) if poly.get("reason") else "")
+        try:
+            summary = export_bars1m()
+            print()
+            export_bars1d()
+        except Exception as exc:                                        # noqa: BLE001
+            _say("FAILED: %s: %s" % (type(exc).__name__, str(exc)[:200]))
+            traceback.print_exc()
+            _record(STATUS_ERROR, error="%s: %s" % (type(exc).__name__, str(exc)[:200]))
+            return EXIT_FAILED
 
-    written = summary.get("files_written", 0)
-    held = summary.get("sessions_held", 0)
-    sessions = summary.get("sessions_written") or []
-    empty = summary.get("tickers_empty") or []
-    # R-IV.1456(g)1: write-once. Kept files and the sessions whose vendor copy differed.
-    kept = summary.get("files_kept", 0)
-    revised = summary.get("revised_sessions") or []
+        # R-IV.1456(g)2: the Polygon reference copy. Its own folder, never read by TRITON
+        # (R-IV.1456(g)3), so a failure here is reported but does not fail the yfinance export.
+        print()
+        try:
+            poly = export_polygon_bars1m()
+        except Exception as exc:                                        # noqa: BLE001
+            traceback.print_exc()
+            poly = {"status": "error", "files_written": 0, "calls": 0,
+                    "reason": "%s: %s" % (type(exc).__name__, str(exc)[:160])}
+        poly_line = "POLYGON %s: %d files, %d calls%s" % (
+            str(poly.get("status")).upper(), poly.get("files_written", 0), poly.get("calls", 0),
+            (" (%s)" % poly["reason"]) if poly.get("reason") else "")
 
-    # R-IV.1415(b)1: ONE LINE, carrying the held sessions it skipped -- COUNT AND RANGE -- and
-    # the sessions it wrote. One line because this log is read by scrolling to the end of a
-    # file, and a verdict spread over three lines is a verdict that gets half-read.
-    #
-    # The RANGE is what makes it checkable: a bare count cannot be compared against
-    # R-IV.1378(c)'s 09-25..10-15, so a hold that silently widened or slipped would look
-    # identical to one working correctly.
-    held_dates = summary.get("held_dates") or []
+        written = summary.get("files_written", 0)
+        held = summary.get("sessions_held", 0)
+        sessions = summary.get("sessions_written") or []
+        empty = summary.get("tickers_empty") or []
+        # R-IV.1456(g)1: write-once. Kept files and the sessions whose vendor copy differed.
+        kept = summary.get("files_kept", 0)
+        revised = summary.get("revised_sessions") or []
 
-    # R-IV.1417(d): NAME THE SESSIONS, never a RANGE. A range is what let a fabricated line
-    # pass my own reading: "WROTE 56 files across 3 sessions (2026-10-16..2026-10-23)" is
-    # self-contradictory -- that range spans six sessions -- and I quoted it as a run's output
-    # when it came from a format-rendering snippet with hand-written numbers. A range invites
-    # the reader to infer a count; a list cannot disagree with itself.
-    #
-    # The counts come from what was actually written: `files_written` is incremented per
-    # write_parquet call and `sessions_written` is the set of sessions those writes landed in.
-    # `held` counts FILES (session x ticker) and `held_files` lists them: the SAME FACT from two
-    # places, so if they disagree the line says so. (Until R-IV.1469 this compared the file count
-    # with the DATE count -- 88 files vs 11 dates every night -- and cried wolf.)
-    held_files = summary.get("held_files") or []
-    if held != len(held_files):
-        _say("INTERNAL INCONSISTENCY: held count %d but %d held files recorded -- reporting "
-             "both, trust neither" % (held, len(held_files)))
-    held_span = ("%s..%s" % (held_dates[0], held_dates[-1])) if held_dates else "none"
-    # R-IV.1469(e)1: short sessions kept as .partial (retried next night), and .partials a
-    # complete copy replaced tonight. Named, never counted alone.
-    part = summary.get("partial") or []
-    done = summary.get("partials_completed") or []
-    part_note = ((" | PARTIAL %d (retried next night): %s" % (len(part), "; ".join(part)))
-                 if part else "") + ((" | partials completed: " + "; ".join(done)) if done else "")
-    _say("HELD %d files across %d sessions (%s) | WROTE %d files across %d sessions: %s | KEPT %d"
-         " | REVISED %d logged (%s) | window %s..%s%s%s | %s"
-         % (held, len(held_dates), held_span, written, len(sessions),
-            ",".join(sessions) if sessions else "NONE", kept,
-            summary.get("revisions_logged", 0), ",".join(revised) if revised else "none",
-            summary.get("window_start"), summary.get("window_end"),
-            (" | %d tickers empty: %s" % (len(empty), ",".join(empty))) if empty else "",
-            part_note, poly_line))
+        # R-IV.1415(b)1: ONE LINE, carrying the held sessions it skipped -- COUNT AND RANGE -- and
+        # the sessions it wrote. One line because this log is read by scrolling to the end of a
+        # file, and a verdict spread over three lines is a verdict that gets half-read.
+        #
+        # The RANGE is what makes it checkable: a bare count cannot be compared against
+        # R-IV.1378(c)'s 09-25..10-15, so a hold that silently widened or slipped would look
+        # identical to one working correctly.
+        held_dates = summary.get("held_dates") or []
 
-    # ZERO FILES IS A FAULT, NOT A SUCCESS, and saying so is the whole reason this record
-    # exists. `completed_defective` is the existing vocabulary for it (R-IV.426(b)): the pass
-    # ran to the end and its OWN output check failed. No new label (R-IV.925(b)).
-    #
-    # R-IV.1456(g)1: under write-once a night with no NEW session (a weekend, or a rerun) writes
-    # nothing and keeps everything, which is correct. Zero is still a fault when nothing was
-    # KEPT either -- the vendor served no session at all -- or a name came back empty.
-    if written == 0:
-        if not kept or empty:
-            reason = ("wrote 0 session files and kept %d (%d held by R-IV.1378(c), %d tickers "
-                      "empty)" % (kept, held, len(empty)))
-            _say("COMPLETED BUT DEFECTIVE: %s" % reason)
-            _record(STATUS_COMPLETED_DEFECTIVE, rows_touched=0, error=reason)
-            return EXIT_OK
+        # R-IV.1417(d): NAME THE SESSIONS, never a RANGE. A range is what let a fabricated line
+        # pass my own reading: "WROTE 56 files across 3 sessions (2026-10-16..2026-10-23)" is
+        # self-contradictory -- that range spans six sessions -- and I quoted it as a run's output
+        # when it came from a format-rendering snippet with hand-written numbers. A range invites
+        # the reader to infer a count; a list cannot disagree with itself.
+        #
+        # The counts come from what was actually written: `files_written` is incremented per
+        # write_parquet call and `sessions_written` is the set of sessions those writes landed in.
+        # `held` counts FILES (session x ticker) and `held_files` lists them: the SAME FACT from two
+        # places, so if they disagree the line says so. (Until R-IV.1469 this compared the file count
+        # with the DATE count -- 88 files vs 11 dates every night -- and cried wolf.)
+        held_files = summary.get("held_files") or []
+        if held != len(held_files):
+            _say("INTERNAL INCONSISTENCY: held count %d but %d held files recorded -- reporting "
+                 "both, trust neither" % (held, len(held_files)))
+        held_span = ("%s..%s" % (held_dates[0], held_dates[-1])) if held_dates else "none"
+        # R-IV.1469(e)1: short sessions kept as .partial (retried next night), and .partials a
+        # complete copy replaced tonight. Named, never counted alone.
+        part = summary.get("partial") or []
+        done = summary.get("partials_completed") or []
+        part_note = ((" | PARTIAL %d (retried next night): %s" % (len(part), "; ".join(part)))
+                     if part else "") + ((" | partials completed: " + "; ".join(done)) if done else "")
+        _say("HELD %d files across %d sessions (%s) | WROTE %d files across %d sessions: %s | KEPT %d"
+             " | REVISED %d logged (%s) | window %s..%s%s%s | %s"
+             % (held, len(held_dates), held_span, written, len(sessions),
+                ",".join(sessions) if sessions else "NONE", kept,
+                summary.get("revisions_logged", 0), ",".join(revised) if revised else "none",
+                summary.get("window_start"), summary.get("window_end"),
+                (" | %d tickers empty: %s" % (len(empty), ",".join(empty))) if empty else "",
+                part_note, poly_line))
 
-    notes = []
-    if held:
-        notes.append("%d files (%d sessions) held by R-IV.1378(c)" % (held, len(held_dates)))
-    part = summary.get("partial") or []
-    if part:
-        notes.append("%d partial (retried next night)" % len(part))
-    notes.append("kept %d, %d revisions logged" % (kept, summary.get("revisions_logged", 0)))
-    notes.append(poly_line)
-    _record(STATUS_OK, rows_touched=written, skip_reason="; ".join(notes)[:1000])
-    _say("done in %.1fs" % (datetime.now(timezone.utc) - started).total_seconds())
-    return EXIT_OK
+        # ZERO FILES IS A FAULT, NOT A SUCCESS, and saying so is the whole reason this record
+        # exists. `completed_defective` is the existing vocabulary for it (R-IV.426(b)): the pass
+        # ran to the end and its OWN output check failed. No new label (R-IV.925(b)).
+        #
+        # R-IV.1456(g)1: under write-once a night with no NEW session (a weekend, or a rerun) writes
+        # nothing and keeps everything, which is correct. Zero is still a fault when nothing was
+        # KEPT either -- the vendor served no session at all -- or a name came back empty.
+        if written == 0:
+            if not kept or empty:
+                reason = ("wrote 0 session files and kept %d (%d held by R-IV.1378(c), %d tickers "
+                          "empty)" % (kept, held, len(empty)))
+                _say("COMPLETED BUT DEFECTIVE: %s" % reason)
+                _record(STATUS_COMPLETED_DEFECTIVE, rows_touched=0, error=reason)
+                return EXIT_OK
 
+        notes = []
+        if held:
+            notes.append("%d files (%d sessions) held by R-IV.1378(c)" % (held, len(held_dates)))
+        part = summary.get("partial") or []
+        if part:
+            notes.append("%d partial (retried next night)" % len(part))
+        notes.append("kept %d, %d revisions logged" % (kept, summary.get("revisions_logged", 0)))
+        notes.append(poly_line)
+        _record(STATUS_OK, rows_touched=written, skip_reason="; ".join(notes)[:1000])
+        _say("done in %.1fs" % (datetime.now(timezone.utc) - started).total_seconds())
+        return EXIT_OK
+
+    finally:
+        f_lock.release(lock, say=_say)
 
 if __name__ == "__main__":
     sys.exit(main())

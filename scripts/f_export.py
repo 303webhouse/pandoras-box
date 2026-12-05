@@ -1059,23 +1059,99 @@ def _capture_slot_list() -> list:
     return [t.strftime("%H:%M") for t in mod.SLOT_TIMES_ET]
 
 
-def expected_capture_slots(d: date, slots: list) -> list:
-    """The slots session `d` should hold: none before its era's first, none after an early close."""
+def _market_calendar():
+    """backend/stable_engine/market_calendar.py, loaded from its file (R-IV.1559(b)3: the holiday
+    and early-close dates come from the one calendar, not a second list). It imports only the
+    standard library, so it loads outside the backend's import path, as the slot list does."""
+    path = os.path.join(os.path.dirname(HERE_DIR), "backend", "stable_engine", "market_calendar.py")
+    spec = importlib.util.spec_from_file_location("_f_export_market_calendar", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+#: R-IV.1559(b)3: holes a ruling has acknowledged. Printed every night, and they do not fail.
+#: (date, dataset, what is missing, ruling). A hole NOT on this list still fails.
+ACKNOWLEDGED_HOLES = (
+    (date(2026, 11, 20), "option_quotes", ("12:30",), "R-IV.1558"),
+)
+
+
+def acknowledged_missing(d: date, dataset: str) -> set:
+    out = set()
+    for hd, ds, what, _ruling in ACKNOWLEDGED_HOLES:
+        if hd == d and ds == dataset:
+            out.update(what)
+    return out
+
+
+def print_acknowledged_holes() -> None:
+    print("  ACKNOWLEDGED HOLES (printed every night; reported, not failed):")
+    for hd, ds, what, ruling in ACKNOWLEDGED_HOLES:
+        print("    %s  %s  missing %s  (%s)" % (hd.isoformat(), ds, ",".join(what), ruling))
+
+
+def _close_hhmm(d: date, cal) -> str:
+    close = cal.early_close_time(d) if cal is not None else None
+    return close.strftime("%H:%M") if close else None
+
+
+def expected_capture_slots(d: date, slots: list, cal=None) -> list:
+    """The slots session `d` should hold: none before its era's first, none after an early close.
+
+    The early close comes from the market calendar (R-IV.1559(b)3), loaded when not passed in.
+    """
     want = [s for s in slots if s != OQ_CLOSE_SLOT or d >= OQ_CLOSE_SLOT_FIRST_SESSION]
-    if d in EARLY_CLOSES:
-        want = [s for s in want if s < "13:00"]
+    close = _close_hhmm(d, cal if cal is not None else _market_calendar())
+    if close:
+        want = [s for s in want if s < close]
     return want
 
 
-def capture_slot_check(d: date, stored, slots: list) -> tuple:
+def capture_slot_check(d: date, stored, slots: list, cal=None) -> tuple:
     """(want, missing, unexpected), SLOT BY SLOT.
 
     The old check was `count == 12`. It called every 13-slot session incomplete, and it passed
     11-20, which holds twelve slots because its 12:30 was lost. A count cannot see which slot.
     """
     have = set(stored)
-    want = expected_capture_slots(d, slots)
+    want = expected_capture_slots(d, slots, cal)
     return want, [s for s in want if s not in have], sorted(have - set(want))
+
+
+def readback_slot_verdict(d: date, stored, rows: int, db_slots: int, tickers: int,
+                          slots: list, cal) -> tuple:
+    """(whole, note) for one stored option-quote session -- R-IV.1559(b)3.
+
+    * a MARKET HOLIDAY: "NOT A SESSION: N rows kept, not checked"; never fails.
+    * an EARLY CLOSE: slots at or after the close are "after close: N slots, not checked" and do
+      not fail; a slot missing BEFORE the close still fails.
+    * an ACKNOWLEDGED HOLE is named with its ruling and does not fail; any other missing slot
+      fails, as every slot not wanted (and not after an early close) does.
+    """
+    if cal.is_market_holiday(d):
+        return True, "NOT A SESSION: %d rows kept, not checked" % rows
+    want, missing, unexpected = capture_slot_check(d, stored, slots, cal)
+    close = _close_hhmm(d, cal)
+    after = [x for x in unexpected if close and x >= close]
+    unexpected = [x for x in unexpected if x not in after]
+    acked = acknowledged_missing(d, "option_quotes")
+    held_back = [x for x in missing if x in acked]
+    missing = [x for x in missing if x not in acked]
+    whole = not missing and not unexpected and db_slots == len(stored)
+    note = "%d/%d slots, %d tickers" % (len(want) - len(missing) - len(held_back), len(want),
+                                        tickers)
+    if held_back:
+        note += "; missing %s (ACKNOWLEDGED HOLE, %s)" % (
+            ",".join(held_back), ", ".join(sorted({r for hd, ds, _w, r in ACKNOWLEDGED_HOLES
+                                                  if hd == d and ds == "option_quotes"})))
+    if missing:
+        note += "; missing " + ",".join(missing)
+    if unexpected:
+        note += "; unexpected " + ",".join(unexpected)
+    if after:
+        note += "; after close: %d slots, not checked" % len(after)
+    return whole, note
 
 
 async def export_option_quotes() -> None:
@@ -1088,6 +1164,7 @@ async def export_option_quotes() -> None:
     import asyncpg
 
     print("=== option_quote_capture: whole sessions only ===")
+    print_acknowledged_holes()
     conn = await asyncpg.connect(_pg_dsn())
     try:
         sessions = [dict(r) for r in await conn.fetch(OPTION_QUOTE_SESSIONS_SQL)]
@@ -1101,6 +1178,12 @@ async def export_option_quotes() -> None:
         except Exception as exc:                                    # noqa: BLE001
             slot_list = None
             print("  capture slot list UNREADABLE: %s" % type(exc).__name__)
+        # FAILS CLOSED the same way: without the calendar no holiday or early close is known.
+        try:
+            cal = _market_calendar()
+        except Exception as exc:                                    # noqa: BLE001
+            cal = None
+            print("  market calendar UNREADABLE: %s" % type(exc).__name__)
         for s in sessions:
             d = s["session_date"]
             rows = await conn.fetch(OPTION_QUOTE_ROWS_SQL, d)
@@ -1114,15 +1197,13 @@ async def export_option_quotes() -> None:
                 full = False
                 note = "%d slots, %d tickers; the capture's slot list could not be read" % (
                     len(stored), s["tickers"])
+            elif cal is None:
+                full = False
+                note = "%d slots, %d tickers; the market calendar could not be read" % (
+                    len(stored), s["tickers"])
             else:
-                want, missing, unexpected = capture_slot_check(d, stored, slot_list)
-                full = not missing and not unexpected and s["slots"] == len(stored)
-                note = "%d/%d slots, %d tickers" % (len(want) - len(missing), len(want),
-                                                    s["tickers"])
-                if missing:
-                    note += "; missing " + ",".join(missing)
-                if unexpected:
-                    note += "; unexpected " + ",".join(unexpected)
+                full, note = readback_slot_verdict(d, stored, len(df), s["slots"],
+                                                   s["tickers"], slot_list, cal)
             if not full:
                 # On the manifest row, so the archive carries its own incompleteness rather
                 # than leaving the next reader to count slots and discover it.
@@ -1148,7 +1229,17 @@ ST_PARTIAL = "PARTIAL"            # a DATE whose own ticker-session is NOT compl
 ST_UNKNOWN = "COMPLETENESS_UNKNOWN"
 
 
-def _assert_daily_continuity(df, label: str) -> str:
+def run_day(now_local: datetime = None) -> date:
+    """The day this run belongs to, in local time: before 06:00 it is still the previous day.
+
+    The same boundary as the gate's session_date_for: a night's runs straddle midnight.
+    """
+    now_local = now_local or datetime.now().astimezone()
+    d = now_local.date()
+    return d - timedelta(days=1) if now_local.hour < 6 else d
+
+
+def _assert_daily_continuity(df, label: str, today: date = None) -> str:
     """Crypto trades every calendar day, so bars1d must have NO interior gap — R-IV.1016.
 
     WHY THIS EXISTS: the LAB ferry copies taken 2026-10-14T03:4xZ were missing 2026-10-13 while
@@ -1158,6 +1249,13 @@ def _assert_daily_continuity(df, label: str) -> str:
     exactly the fake-healthy reading this register keeps finding.
 
     Returns a note for the manifest: "" when continuous, otherwise the missing dates.
+
+    R-IV.1559(b)3: A GAP ON THE RUN'S OWN UNFINISHED DAY is reported and does not fail. Every
+    night from 12-01 the series came back missing the run's own date while already holding the
+    next UTC day (yfinance's crypto daily mid-roll), and the whole file was marked defective for
+    it. A missing date on or after `run_day()` is printed and kept off the manifest note. The
+    file is rewritten every night, so a date still missing the next night is then BEFORE that
+    run's day, and fails as it always did.
     """
     import datetime as _dt
     dates = sorted(set(pd.to_datetime(df.index).date))
@@ -1165,6 +1263,12 @@ def _assert_daily_continuity(df, label: str) -> str:
         return ""
     want = {dates[0] + _dt.timedelta(days=i) for i in range((dates[-1] - dates[0]).days + 1)}
     missing = sorted(want - set(dates))
+    today = today or run_day()
+    unfinished = [d for d in missing if d >= today]
+    missing = [d for d in missing if d < today]
+    if unfinished:
+        print("  %s: GAP on the run's own unfinished day (%s): %s -- reported, not checked"
+              % (label, today, ", ".join(str(d) for d in unfinished)))
     if not missing:
         return ""
     shown = ", ".join(str(d) for d in missing[:8])

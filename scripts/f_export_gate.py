@@ -6,14 +6,32 @@ backfill starts 18:30 MT and runs for a length that varies with how much is left
 guess about a duration nobody controls, and the cost of guessing wrong is a PARTIAL night on a
 permanent archive, which a reader cannot tell from a whole one.
 
-THREE EXITS, EACH DISTINGUISHABLE. A single non-zero code would make "the drive is unplugged"
+EACH EXIT DISTINGUISHABLE. A single non-zero code would make "the drive is unplugged"
 look like "the run is still going", and those want opposite responses: one is waiting, the
 other is a person plugging something in.
 
     0  EXPORTED or ALREADY_DONE   the archive is current for this night's run
-    2  RUN_IN_PROGRESS            a backfill run has no ended_at; retry (scheduler repeats)
+    2  EXPORTED, NOT AGREEING     the export ran to its end and its own report disagreed --
+                                  f_export.py's own code 2, passed through
     3  F_NOT_MOUNTED              MANDARAX is a backup drive and may simply be unplugged
     4  GATE_ERROR                 the gate itself could not decide -- NOT treated as clear
+    5  RUN_IN_PROGRESS            a backfill run has no ended_at; retry (scheduler repeats)
+    6  F_LOCKED                   the bars task still held the F: write lock after the wait
+    7  EXPORT_CRASHED             the export ended with any other code: NOTHING is recorded as
+                                  exported, so the next tick runs it again
+
+R-IV.1559(b)1: RUN_IN_PROGRESS WAS 2, the same number f_export.py returns for "the archive and
+the database disagree", so a reader of the code or of the state file could not tell a run still
+walking from an export that finished and disagreed. It is 5 now; 2 means only the second.
+
+R-IV.1559(b)1: A CRASH IS NOT AN EXPORT. The run was recorded as exported BEFORE its exit code
+was looked at, so run 46, whose export died part-way on 11-28 (exit 1), read as done on every
+later tick and was never retried. A run is recorded only when the export ended with 0 or 2 --
+it ran to its end, clean or disagreeing. Retrying is safe: every write to F: is write-once or a
+temp-then-replace.
+
+R-IV.1559(b)2: the export runs inside the F: write lock (scripts/f_lock.py), which the bars task
+takes too, because both write bars1m and bars1d.
 
 4 IS NOT 0 ON PURPOSE. A gate that cannot reach the database does not know whether a run is
 active, and "I could not check" must never be allowed to read as "nothing is running".
@@ -40,7 +58,6 @@ import asyncio
 import json
 import os
 import re
-import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 
@@ -51,7 +68,15 @@ F_ROOT = r"F:\pandora-data"
 #: every 30 minutes and re-exporting 1.2 million prints on each tick would be absurd.
 STATE = r"C:\lane-state\f_export_last_run.json"
 
-EXIT_OK, EXIT_RUN_IN_PROGRESS, EXIT_F_NOT_MOUNTED, EXIT_GATE_ERROR = 0, 2, 3, 4
+EXIT_OK, EXIT_F_NOT_MOUNTED, EXIT_GATE_ERROR = 0, 3, 4
+EXIT_RUN_IN_PROGRESS, EXIT_F_LOCKED, EXIT_EXPORT_CRASHED = 5, 6, 7
+#: f_export.py's own codes: 0 agreed, 2 ran to its end and its report disagreed. Only these two
+#: mean the pass finished; anything else (1 = an uncaught exception) is a crash.
+EXPORT_FINISHED_CODES = (0, 2)
+
+#: State-file `status` values (R-IV.1559(b)1).
+STATE_EXPORTED = "exported"
+STATE_EXPORTED_MISMATCH = "exported_mismatch"
 
 #: The `job_runs.job_name` this gate records under. Imported from the one module that owns the
 #: job-name vocabulary so the two cannot drift, with a literal fallback because this script
@@ -168,7 +193,7 @@ def _last_exported():
         return None, None
 
 
-def _record(run_id, eligible: int, mismatches: int) -> None:
+def _record(run_id, eligible: int, exit_code: int, counts: dict) -> None:
     """Write the run's bookkeeping, temp-then-replace (Convention #45, R-IV.1213(c)).
 
     FOUND BY #45's OWN SELF-CHECK, not by a failure. This file is a small JSON regenerated on
@@ -180,14 +205,97 @@ def _record(run_id, eligible: int, mismatches: int) -> None:
 
     Serialise first, then write a temp, then replace. A payload that cannot be built cannot
     destroy the previous one.
+
+    R-IV.1559(b)1: `mismatches` held the export's EXIT CODE under a name that says count. It now
+    holds the match report's real count of disagreeing dates (None when the report could not be
+    computed, e.g. QUERY's complete.csv absent), the exit code has its own field, and `status`
+    says which of the two finished states this was.
     """
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    payload = json.dumps({"run_id": run_id, "eligible": eligible, "mismatches": mismatches,
-                          "exported_at": datetime.now(timezone.utc).isoformat()}, indent=2)
+    payload = json.dumps({
+        "run_id": run_id, "eligible": eligible,
+        "status": STATE_EXPORTED if exit_code == 0 else STATE_EXPORTED_MISMATCH,
+        "mismatches": counts.get("match_mismatches"),
+        "mismatches_basis": counts.get("match_basis"),
+        "readback_mismatches": counts.get("readback_mismatches"),
+        "exit_code": exit_code,
+        "exported_at": datetime.now(timezone.utc).isoformat()}, indent=2)
     tmp = STATE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         fh.write(payload)
     os.replace(tmp, STATE)
+
+
+#: The match report's two disagreement lines (f_export.match_report), and its "not computed" ones.
+_RE_MISSING = re.compile(r"MISMATCH: complete per complete\.csv but NOT all-\d+ on F:: (.*)$")
+_RE_EXTRA = re.compile(r">>> on F: all-\d+ but NOT marked complete in complete\.csv: (.*)$")
+_RE_READBACK = re.compile(r"read-back mismatches: (NONE|\d+)\s*$")
+
+
+def parse_counts(lines) -> dict:
+    """The real counts, read from the export's own report lines (f_export.py is not changed for
+    this: R-IV.1529 holds it apart from the lines R-IV.1559(b)3 names).
+
+    match_mismatches   dates the match report lists as disagreeing (missing + extra), its exit 2
+    readback_mismatches the manifest's "read-back mismatches: N" (NONE = 0)
+    Either is None when its line never appeared, and match_basis says why.
+    """
+    missing = extra = 0
+    matched = absent = failed = False
+    readback = None
+    for line in lines:
+        line = line.rstrip()
+        m = _RE_MISSING.search(line)
+        if m:
+            missing += len([d for d in m.group(1).split(",") if d.strip()])
+            continue
+        m = _RE_EXTRA.search(line)
+        if m:
+            extra += len([d for d in m.group(1).split(",") if d.strip()])
+            continue
+        if ">>> MATCH: every in-window date agrees" in line:
+            matched = True
+        elif "complete.csv is ABSENT" in line:
+            absent = True
+        elif "match report FAILED" in line:
+            failed = True
+        m = _RE_READBACK.search(line)
+        if m:
+            readback = 0 if m.group(1) == "NONE" else int(m.group(1))
+    if absent:
+        count, basis = None, "not computed: QUERY's complete.csv absent"
+    elif failed:
+        count, basis = None, "not computed: the match report failed"
+    elif missing or extra or matched:
+        count, basis = missing + extra, "match report: %d missing, %d extra" % (missing, extra)
+    else:
+        count, basis = None, "not computed: no match report lines in the output"
+    return {"match_mismatches": count, "match_basis": basis, "readback_mismatches": readback}
+
+
+def run_export(cmd=None) -> tuple:
+    """Run f_export.py, passing its output through to this log UNCHANGED, and keep a copy.
+
+    Returns (exit_code, lines). The bytes go to this process's stdout as they arrive, so the log
+    reads exactly as it did when the export wrote to it directly; the copy is decoded only to
+    find the report lines. A launch that fails raises, and the caller treats it as a crash.
+    """
+    import subprocess as _sp
+    cmd = cmd or [sys.executable, "-B", os.path.join(HERE, "f_export.py")]
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    out = getattr(sys.stdout, "buffer", None)
+    lines = []
+    proc = _sp.Popen(cmd, cwd=REPO, stdout=_sp.PIPE, stderr=_sp.STDOUT, env=env)
+    for raw in iter(proc.stdout.readline, b""):
+        if out is not None:
+            out.write(raw)
+            out.flush()
+        else:
+            sys.stdout.write(raw.decode("utf-8", "replace"))
+        lines.append(raw.decode("utf-8", "replace"))
+    proc.stdout.close()
+    return proc.wait(), lines
 
 
 def main() -> int:
@@ -255,21 +363,54 @@ def main() -> int:
     else:
         _say("run %s has ended and is not yet exported (%d eligible) -- exporting."
              % (latest_ended, eligible))
-    proc = subprocess.run([sys.executable, "-B", os.path.join(HERE, "f_export.py")],
-                          cwd=REPO)
+    # R-IV.1559(b)2: the export writes bars1m and bars1d, which the bars task writes too.
+    sys.path.insert(0, HERE)
+    try:
+        import f_lock
+        lock = f_lock.acquire("f_export_gate", say=_say)
+    except Exception as exc:                                        # noqa: BLE001
+        if type(exc).__name__ == "LockBusy":
+            _say("F_LOCKED: %s. Not exporting now; the scheduler will retry." % exc)
+            _record_job_run(STATUS_SKIPPED, skip_reason="F_LOCKED: %s" % exc)
+            return EXIT_F_LOCKED
+        _say("GATE_ERROR: could not take the F: write lock (%s: %s)." % (type(exc).__name__, exc))
+        _record_job_run(STATUS_ERROR,
+                        error="GATE_ERROR: F: write lock unavailable (%s)" % type(exc).__name__)
+        return EXIT_GATE_ERROR
+    try:
+        try:
+            returncode, lines = run_export()
+        except Exception as exc:                                    # noqa: BLE001
+            _say("the export could not be started: %s: %s" % (type(exc).__name__, exc))
+            returncode, lines = None, []
+    finally:
+        f_lock.release(lock, say=_say)
+
+    if returncode not in EXPORT_FINISHED_CODES:
+        # NOT RECORDED: the state file still names the previous run, so the next tick sees this
+        # run as not yet exported and runs it again.
+        _say("CRASHED run %s (exit %s) -- NOT recorded; the next tick retries."
+             % (latest_ended, returncode))
+        _record_job_run(STATUS_ERROR,
+                        error="f_export crashed (exit %s); not recorded as exported, retried "
+                              "next tick" % returncode)
+        return EXIT_EXPORT_CRASHED
+
+    counts = parse_counts(lines)
+    _record(latest_ended, eligible, returncode, counts)
     # f_export returns 0 only when DB-complete and F: AGREE on every in-window date.
-    _record(latest_ended, eligible, proc.returncode)
-    if proc.returncode == 0:
+    if returncode == 0:
         _say("EXPORTED: run %s, and the match report agrees." % latest_ended)
         _record_job_run(STATUS_OK, rows_touched=eligible)
         return EXIT_OK
-    _say("EXPORTED run %s but the match report did NOT agree (exit %d) -- see the log."
-         % (latest_ended, proc.returncode))
+    _say("EXPORTED run %s but the match report did NOT agree (exit %d; %s) -- see the log."
+         % (latest_ended, returncode, counts["match_basis"]))
     # `completed_defective` is the existing vocabulary for exactly this (R-IV.426(b)): the
     # pass ran to the end and its OWN output check failed. No new label (R-IV.925(b)).
     _record_job_run(STATUS_COMPLETED_DEFECTIVE, rows_touched=eligible,
-                    error="match report disagreed (f_export exit %d)" % proc.returncode)
-    return proc.returncode
+                    error="match report disagreed (f_export exit %d; %s)"
+                          % (returncode, counts["match_basis"]))
+    return returncode
 
 
 if __name__ == "__main__":
