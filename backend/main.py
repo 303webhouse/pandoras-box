@@ -1712,6 +1712,12 @@ async def lifespan(app: FastAPI):
     from integrations import uw_spend_ledger as _uw_ledger
     uw_ledger_task = asyncio.create_task(_uw_ledger.run_drainer())
 
+    # R-IV.1554(e) build 3: the read guard's writer (log mode). Reads without a credential are
+    # only COUNTED on the request path; this writes the counts every 30 s, and once more at
+    # shutdown, below, before the pool closes.
+    from utils import read_guard as _read_guard
+    read_guard_task = asyncio.create_task(_read_guard.run_drainer())
+
     # B2 options-P&L resolver: capture entry/exit marks for signal_options_expressions
     async def b2_options_resolver_loop():
         """Capture entry/exit marks for B2 expression rows (15 min, market hours)."""
@@ -1802,6 +1808,8 @@ async def lifespan(app: FastAPI):
     crypto_outcome_resolver_task.cancel()
     uw_ledger_task.cancel()
     await _uw_ledger.flush_at_shutdown()   # before the pool closes; what it cannot write is counted
+    read_guard_task.cancel()
+    await _read_guard.flush_at_shutdown()  # the same rule for the read guard's counts
     logger.info("🛑 Shutting down Pandora's Box...")
     await redis_client.close()
     await postgres_client.close()
@@ -1868,6 +1876,12 @@ async def _revalidate_html(request, call_next):
 # before any handler. Log-only unless WRITE_GUARD_MODE=enforce.
 from utils.write_guard import WriteGuardMiddleware  # noqa: E402
 
+# R-IV.1554(e) build 3: the read guard, LOG MODE ONLY -- it refuses nothing, and counts each read
+# (GET, HEAD, /ws) that came without the session or the key, outside utils/read_guard.py's
+# exceptions. Added just before the write guard, so the write guard stays the outermost layer.
+from utils.read_guard import ReadGuardMiddleware  # noqa: E402
+
+app.add_middleware(ReadGuardMiddleware)
 app.add_middleware(WriteGuardMiddleware)
 
 
@@ -2246,6 +2260,18 @@ async def health_check():
     except Exception as _ule:
         uw_ledger_block = {"state": "ERROR", "error": type(_ule).__name__}
 
+    # R-IV.1554(e) build 3: the read guard (log mode; refuses nothing). Its counts, in memory.
+    # recorded == written + pending_reads + dropped + overflow. Counts left unwritten for ten
+    # minutes name themselves in degraded_by: an audit that silently stopped recording would
+    # read as "nobody reads without signing in".
+    try:
+        from utils.read_guard import health_block as _read_guard_health
+        read_guard_block = _read_guard_health()
+        if read_guard_block.get("unwritten_alarm"):
+            degraded_by.append("read_guard:unwritten")
+    except Exception as _rge:
+        read_guard_block = {"state": "ERROR", "error": type(_rge).__name__}
+
     return _sanitise_health({
         # Derived, never assigned: see degraded_by above.
         "status": "degraded" if degraded_by else "healthy",
@@ -2258,6 +2284,7 @@ async def health_check():
         "darkpool_forward": dpf_block,
         "uw_quota": uw_quota_block,
         "uw_spend_ledger": uw_ledger_block,
+        "read_guard": read_guard_block,
         "outcome_resolver": resolver_block,
         "server_time_et": now_et.strftime("%Y-%m-%d %H:%M:%S %Z"),
         "redis": redis_state,
