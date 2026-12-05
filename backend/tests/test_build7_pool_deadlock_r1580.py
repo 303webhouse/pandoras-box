@@ -305,7 +305,12 @@ async def test_health_answers_at_once_on_a_wedged_pool_and_names_it(monkeypatch)
     monkeypatch.setattr(main, "get_postgres_client", get_pool, raising=False)
     monkeypatch.setattr(pc, "pool_probe", exhausted)
 
-    out = await asyncio.wait_for(main.health_check(), timeout=10)
+    resp = await asyncio.wait_for(main.health_check(), timeout=10)
+    # R-IV.1590(c), build 10: the route returns a response carrying its status code, and a
+    # wedged pool is one of the three entries that answer 503 -- with the same body as before.
+    assert resp.status_code == 503
+    import json
+    out = json.loads(resp.body)
     assert out["status"] == "degraded"
     assert "postgres:pool_exhausted" in out["degraded_by"]
     assert out["postgres_pool"]["state"] == "exhausted"
