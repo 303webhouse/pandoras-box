@@ -1,5 +1,12 @@
 """
 Daily portfolio snapshot and correlated risk monitor.
+
+R-IV.1554(f), build 4 (R-IV.1548(j) Option A): the open positions are read from
+`unified_positions`, the single source of truth for the book. They used to be read from the old
+`trades` table, which nothing has written an open row to since the positions moved, and which
+nothing closes: its stale "open" rows were counted on every snapshot from 2026-07-20 to the day
+this changed, so every figure in those rows described stale positions, not the book. Those old
+snapshot rows stay as they are; nothing here rewrites them.
 """
 
 from __future__ import annotations
@@ -50,28 +57,47 @@ def _load_account_sizes() -> Dict[str, float]:
     return sizes
 
 
-async def _load_open_positions(conn) -> List[Dict[str, Any]]:
-    trades = await conn.fetch(
-        """
-        SELECT id, ticker, direction, quantity, entry_price, stop_loss,
-               status, account, NULL::TEXT AS broker
-        FROM trades
-        WHERE LOWER(COALESCE(status, 'open')) = 'open'
-        """
-    )
-    if trades:
-        return [dict(row) for row in trades]
+#: unified_positions writes LONG/SHORT on open rows today, and BULLISH/BEARISH on some older
+#: ones. The risk math below knows only LONG and SHORT, and would read BEARISH as long.
+_DIRECTION_MAP = {"BULLISH": "LONG", "BEARISH": "SHORT", "LONG": "LONG", "SHORT": "SHORT"}
 
-    # Fallback to existing positions table when trades is not populated yet.
-    positions = await conn.fetch(
+
+async def _load_open_positions(conn) -> List[Dict[str, Any]]:
+    """The open positions, from unified_positions (build 4).
+
+    The column mapping onto what `_build_account_snapshot` reads:
+      ticker, entry_price, stop_loss, account   the same names, read as they are
+      direction        LONG / SHORT; BULLISH and BEARISH mapped to them (_DIRECTION_MAP)
+      quantity         the size STILL HELD -- `open_quantity`, the sum of the position's lots
+                       (convention #29). The row's own `quantity` is the size OPENED, adds
+                       included, which overstates a partly closed position. Where a row has no
+                       lots its open remainder is unknown, and the opened size is used, with
+                       `quantity_basis` saying so.
+      broker           none on unified_positions; NULL, as the old trades read returned
+    """
+    rows = await conn.fetch(
         """
-        SELECT id, ticker, direction, quantity, entry_price, stop_loss,
-               status, NULL::TEXT AS account, broker
-        FROM positions
+        SELECT position_id, ticker, direction, quantity, entry_price, stop_loss,
+               status, account, NULL::TEXT AS broker
+        FROM unified_positions
         WHERE status = 'OPEN'
         """
     )
-    return [dict(row) for row in positions]
+    positions = [dict(row) for row in rows]
+    if not positions:
+        return positions
+    from services.open_quantity import stamp_open_quantity
+    await stamp_open_quantity(conn, positions)
+    for p in positions:
+        direction = str(p.get("direction") or "").upper()
+        p["direction"] = _DIRECTION_MAP.get(direction, direction or "LONG")
+        held = p.get("open_quantity")
+        if held is not None:
+            p["quantity"] = held
+            p["quantity_basis"] = "open_quantity (lots)"
+        else:
+            p["quantity_basis"] = "quantity opened: " + str(p.get("open_quantity_basis") or "no lots")
+    return positions
 
 
 async def _load_sector_map(conn) -> Dict[str, str]:
