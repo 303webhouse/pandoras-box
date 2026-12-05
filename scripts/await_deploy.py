@@ -95,6 +95,16 @@ def read_served(url: str = HEALTH, timeout: float = 20.0):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
             payload = json.load(r)
+    except urllib.error.HTTPError as exc:
+        # R-IV.1590(c), build 10: /health answers 503 WITH THE SAME BODY when the database
+        # cannot be reached. urllib raises on any status >= 400, so without this a deploy whose
+        # database is down would read as "no answer" instead of as the build it is serving.
+        try:
+            payload = json.loads(exc.read())
+        except (ValueError, OSError) as inner:
+            return None, None, f"HTTP {exc.code}, unreadable body: {type(inner).__name__}"
+        if not isinstance(payload, dict):
+            return None, None, f"HTTP {exc.code}, not a health answer"
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
         return None, None, f"{type(exc).__name__}: {exc}"
     build = payload.get("build") or {}

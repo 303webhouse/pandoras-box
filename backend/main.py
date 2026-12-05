@@ -1946,6 +1946,36 @@ def _sanitise_health(payload: dict) -> dict:
     return out
 
 
+#: R-IV.1590(c), build 10: THE ONLY ENTRIES THAT MAKE /health ANSWER 503.
+#:
+#: Until build 10 /health answered HTTP 200 whatever it found, so anything that reads only the
+#: status code -- a platform health check, an uptime monitor, `curl -f` -- saw a healthy hub
+#: while the database could not be reached at all. These three mean exactly that: no
+#: connection could be had (the pool's probe timed out, or the client could not be built or
+#: raised). Every other entry -- a stale feed, a slow job, `postgres:pool_error` while the
+#: client itself is connected -- is a degradation the hub can still serve through, and stays
+#: 200 with the same body. The body is identical either way; only the status code moves.
+HEALTH_DB_UNREACHABLE = frozenset({
+    "postgres:pool_exhausted",
+    "postgres:error",
+    "postgres:disconnected",
+})
+
+
+def health_status_code(degraded_by) -> int:
+    """503 when any entry says the database cannot be reached at all; otherwise 200."""
+    return 503 if any(d in HEALTH_DB_UNREACHABLE for d in (degraded_by or ())) else 200
+
+
+def _health_answer(payload: dict):
+    """The sanitised body, with the status code `health_status_code` picks for it."""
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    body = _sanitise_health(payload)
+    return JSONResponse(content=jsonable_encoder(body),
+                        status_code=health_status_code(payload.get("degraded_by")))
+
+
 @app.get("/health")
 async def health_check():
     """Resilient health check (never throws on transient dependency failures)."""
@@ -2001,7 +2031,7 @@ async def health_check():
             _wedge_build = build_identity()
         except Exception as _wbe:
             _wedge_build = {"identity_readable": False, "error": str(_wbe)}
-        return _sanitise_health({
+        return _health_answer({
             "status": "degraded",
             "degraded_by": degraded_by,
             "build": _wedge_build,
@@ -2272,7 +2302,7 @@ async def health_check():
     except Exception as _rge:
         read_guard_block = {"state": "ERROR", "error": type(_rge).__name__}
 
-    return _sanitise_health({
+    return _health_answer({
         # Derived, never assigned: see degraded_by above.
         "status": "degraded" if degraded_by else "healthy",
         "degraded_by": degraded_by,
