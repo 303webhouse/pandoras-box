@@ -2957,18 +2957,27 @@ if frontend_path:
     # THE FLIP (2026-07-13, c4 of dashboard-rebuild-v2 brief): /app now serves
     # v2 ("Judgment Layer"); the old layout moves to /app/legacy for a 7-day
     # parallel-run window before a removal commit retires it (~2026-07-20).
+    # R-IV.1601(d), build 15: THE PAGE THAT CARRIES THE PHONE'S PINS IS NEVER STORED.
+    # `no-cache` (the _revalidate_html default) lets a browser keep the page and revalidate it,
+    # and a phone that resumes a page from memory never asks at all: on 12-05 Nick's phone showed
+    # a copy days out of date. `no-store` keeps the page out of every cache, the back/forward
+    # cache of most browsers included, so a resumed or reopened /app is fetched fresh. The page
+    # is about 27 KB; the assets it pins keep their own caching, since their URLs change with them.
+    _APP_PAGE_HEADERS = {"Cache-Control": "no-store"}
+
     @app.get("/app", response_class=FileResponse)
     async def serve_frontend():
         """Serve the v2 dashboard (flipped 2026-07-13; was legacy index.html)"""
-        return FileResponse(os.path.join(frontend_path, "v2.html"))
+        return FileResponse(os.path.join(frontend_path, "v2.html"), headers=_APP_PAGE_HEADERS)
 
     # /app/v2 kept as a redundant alias post-flip (harmless; avoids breaking
     # any bookmarked/shared links). MUST stay declared before the /app/{mode}
     # catch-all so it isn't swallowed and served the legacy index.html.
+    # The same page, so the same header (build 15).
     @app.get("/app/v2", response_class=FileResponse)
     async def serve_frontend_v2():
         """Serve the v2 dashboard shell (alias of /app post-flip)."""
-        return FileResponse(os.path.join(frontend_path, "v2.html"))
+        return FileResponse(os.path.join(frontend_path, "v2.html"), headers=_APP_PAGE_HEADERS)
 
     @app.get("/v2.js", response_class=FileResponse)
     async def serve_v2_js():
@@ -3045,7 +3054,9 @@ if frontend_path:
     
     @app.get("/manifest.json", response_class=FileResponse)
     async def serve_manifest():
-        return FileResponse(os.path.join(frontend_path, "manifest.json"))
+        # R-IV.1601(d), build 15: it had no Cache-Control at all (heuristic freshness); a home-screen
+        # icon reads it, so it is revalidated before use. It is JSON, so _revalidate_html never saw it.
+        return FileResponse(os.path.join(frontend_path, "manifest.json"), headers={"Cache-Control": "no-cache"})
 
     @app.get("/favicon.ico", response_class=FileResponse)
     async def serve_favicon():

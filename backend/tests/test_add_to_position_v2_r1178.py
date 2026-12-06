@@ -50,7 +50,8 @@ def test_the_page_app_serves_is_the_page_with_the_add_control():
     main = io.open(os.path.join(BACKEND, "main.py"), encoding="utf-8").read()
     i = main.index('@app.get("/app", response_class=FileResponse)')
     block = main[i:i + 400]
-    m = re.search(r'FileResponse\(os\.path\.join\(frontend_path,\s*"([^"]+)"\)\)', block)
+    # Build 15 (R-IV.1601(d)) passes headers= after the path, so the path call is not the last argument.
+    m = re.search(r'FileResponse\(os\.path\.join\(frontend_path,\s*"([^"]+)"\)[,)]', block)
     assert m, "could not read which file /app serves"
     served_html = m.group(1)
     assert served_html == "v2.html", (
