@@ -360,9 +360,9 @@ async def test_the_dated_read_uses_THE_CARD_S_OWN_CALL_caller_tag_and_cache_key(
     # the read still costs no call the card does not already make.
     assert calls == [{"candle_size": "1d", "lookback_days": ci.LOOKBACK_DAYS,
                       "caller": "chart_indicators", "name_failures": True}], calls
-    import inspect
-    src = inspect.getsource(uw.get_ohlc)
-    assert 'cache_key = f"{symbol}|{candle_size}|{lookback_days}"' in src
+    import pathlib
+    src = pathlib.Path(uw.__file__).read_text(encoding="utf-8")   # get_ohlc is stubbed above
+    assert src.count('cache_key = f"{symbol}|{candle_size}|{lookback_days}"') == 1
 
 
 @pytest.mark.asyncio
