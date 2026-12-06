@@ -161,12 +161,18 @@ async def test_the_old_names_stay_and_say_what_replaces_them(monkeypatch):
 
     _wire_quote(monkeypatch)
     _wire(monkeypatch, _bars())
+    # A fixed calendar answer, so the served market_state can only be the calendar's.
+    monkeypatch.setattr(q, "calendar_market_state",
+                        lambda now=None: {"market_state": "closed",
+                                          "next_open": "2026-12-07T09:30:00-05:00"})
     out = await q.get_quote("IBIT", with_sessions=True)
     assert out["spot"] == 24.90 and out["prior_close"] == 27.55 and out["pct_change"] is not None
     assert set(out["deprecated"]) == {"spot", "prior_close", "pct_change"}
     assert "last_price" in out["deprecated"]["spot"]
-    assert out["uw_market_state"] == "post_market"
-    assert out["market_state"] in ("closed", "pre_market", "open", "post_market")
+    assert out["uw_market_state"] == "post_market"          # UW's own reading, kept
+    assert out["market_state"] == "closed"                  # the calendar's, served
+    assert out["next_open"] == "2026-12-07T09:30:00-05:00"
+    assert out["last_price"] == 24.90 and out["regular_close_date"] == "2026-12-04"
 
 
 @pytest.mark.asyncio
