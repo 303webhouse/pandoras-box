@@ -158,7 +158,8 @@ with sync_playwright() as p:
     ctx.close()
     ctx, pg, errs = load(b, tide=tide(none=True, session='after_hours'), radar=radar())
     t0 = pg.evaluate(CARDS)[0]
-    check('no tide after hours: the desktop\'s NO READING, market closed', 'NO READING' in t0 and 'market closed' in t0, t0)
+    check('no tide after hours: NO READING, options closed (R-IV.1602(c))',
+          'NO READING' in t0 and 'Options closed · reopen 9:30 ET' in t0 and 'market closed' not in t0, t0)
     ctx.close()
     ctx, pg, errs = load(b, tide=tide(none=True), radar=radar())
     t0 = pg.evaluate(CARDS)[0]

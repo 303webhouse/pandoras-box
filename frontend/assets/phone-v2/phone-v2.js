@@ -222,9 +222,14 @@
     do { t = new Date(t.getTime() + 864e5); } while (t.getUTCDay() === 0 || t.getUTCDay() === 6);
     return t.toISOString().slice(0, 10);
   }
-  /* Closed is the server's own session from the index strip; unknown is NOT closed (the
-     desktop's rule), so a failed strip read keeps every card's in-session wording. */
-  function marketClosed() {
+  /* The REGULAR session (09:30 to 16:00 ET) is closed: the server's own session from the index
+     strip; unknown is NOT closed (the desktop's rule), so a failed strip read keeps every card's
+     in-session wording. R-IV.1602(c): from 12-06 21:00 ET stocks trade 23 hours a day, so the phone
+     never says "market closed": stock and index cards say "Regular session closed", the options
+     cards "Options closed · reopen 9:30 ET". */
+  var REG_CLOSED = 'Regular session closed';
+  var OPT_CLOSED = 'Options closed · reopen 9:30 ET';
+  function regularClosed() {
     var s = live && live.ix && live.ix.market_session;
     return !!s && s !== 'regular';
   }
@@ -392,14 +397,14 @@
       + (others.length ? '<div class="pv2-chips">' + others.map(function (r) {
         return '<span class="pv2-chip pv2-mono ' + upDown(r.v) + '">' + r.sym + ' ' + signed(r.v, 2) + '%</span>';
       }).join('') + '</div>' : '')
-      + ageLine(v, (v.age || '') + (v.open ? '' : ' · market closed')) + '</section>';
+      + ageLine(v, (v.age || '') + (v.open ? '' : ' · ' + REG_CLOSED)) + '</section>';
   }
 
   /* Sectors vs SPY: each sector's last 1-day % minus SPY's (v2.js renderSectorBars). */
   function sectorView(d, ix) {
-    /* R-IV.1601(c)5: with the market closed the 1-day sector read has no series by design: say
-       "Closed, no reading" (the tide's own wording style), not "unavailable". */
-    var closed = d && d.market_session != null ? d.market_session !== 'regular' : marketClosed();
+    /* R-IV.1601(c)5 with R-IV.1602(c): outside the regular session the 1-day sector read has no
+       series by design: say so, not "unavailable". */
+    var closed = d && d.market_session != null ? d.market_session !== 'regular' : regularClosed();
     if ((!d || !d.sectors || d.degraded) && closed) return { ok: false, closed: true };
     if (!d || !d.sectors || d.degraded) return { ok: false, why: 'The sector feed is unavailable.' };
     var stale = staleInSession(d) ? staleOf(d, 'late during the session') : null;
@@ -424,8 +429,8 @@
   function sectorCard(v) {
     if (v.closed) {
       return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
-        + '<span class="pv2-word pv2-state" style="color:#8b98ad">CLOSED</span>'
-        + '<span class="pv2-say">No reading while the market is closed. The sectors read again at the open.</span></div></section>';
+        + '<span class="pv2-word pv2-state" style="color:#8b98ad">NO READING</span>'
+        + '<span class="pv2-say">' + esc(REG_CLOSED + ' · the sectors read again at 9:30 ET.') + '</span></div></section>';
     }
     if (!v.ok) return noDataCard('SECTORS VS SPY', v.why);
     var top = v.rows[0], bot = v.rows[v.rows.length - 1];
@@ -464,7 +469,9 @@
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">MARKET TIDE</span>'
       + '<span class="pv2-baseline"><span class="pv2-word ' + (isStateWord(tv.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + (TIDE_COLOR[tv.cls] || '#8b98ad') + '">'
       + esc(tv.word) + '</span>' + (tv.lean ? '<span class="pv2-say pv2-mono">' + esc(tv.lean) + '</span>' : '') + '</span>'
-      + '<span class="pv2-say">' + esc(tv.line2) + '</span></div>'
+      /* R-IV.1602(c): outside the regular session the phone says options are closed, never the
+         desktop rule's "market closed" (v2.js keeps its own line until the review is ruled). */
+      + '<span class="pv2-say">' + esc(v.closed ? OPT_CLOSED : tv.line2) + '</span></div>'
       + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, options flow since the open') + '</section>';
   }
   /* The radar's own emptiness and age; the session is the tide's (the server's answer). */
@@ -595,7 +602,7 @@
     var h = v.head;
     var words = h.live
       ? 'Live 10-year tick; the change is since today\'s open. FRED\'s settled close was ' + h.fred.toFixed(2) + '% on ' + h.fredDay + '.'
-      : (v.closed ? 'Market closed: FRED\'s last settled close.' : 'FRED\'s settled close; no live tick for the 10-year now.');
+      : (v.closed ? REG_CLOSED + ': FRED\'s last settled close.' : 'FRED\'s settled close; no live tick for the 10-year now.');
     return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">YIELDS · 10-YEAR</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + h.pct.toFixed(2) + '%</span>'
       + (h.chg != null ? '<span class="pv2-say pv2-mono ' + upDown(h.chg) + '">' + bp(h.chg) + '</span>' : '') + '</span>'
@@ -605,7 +612,7 @@
         return '<span class="pv2-chip pv2-mono" title="' + esc(s.stamp) + '">' + s.tenor + ' ' + s.pct.toFixed(2) + '%'
           + (s.chg != null ? ' <span class="' + upDown(s.chg) + '">' + bp(s.chg) + '</span>' : '') + '</span>';
       }).join('') + '</div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(h.stamp + (v.closed ? ' · market closed' : '')) + '</span></section>';
+      + '<span class="pv2-age pv2-mono">' + esc(h.stamp + (v.closed ? ' · ' + REG_CLOSED : '')) + '</span></section>';
   }
 
   /* The curve's shape word and its two spreads, FRED's own (the desktop box's header). */
@@ -673,7 +680,7 @@
         return '<span class="pv2-chip pv2-mono">' + esc(r.symbol) + ' ' + Number(r.level).toFixed(2)
           + ' <span class="' + upDown(r.day_change_pct) + '">' + pct(r.day_change_pct) + '</span></span>';
       }).join('') + '</div>' : '')
-      + ageLine(v, (v.age || 'age not known') + (v.open ? '' : ' · market closed')) + '</section>';
+      + ageLine(v, (v.age || 'age not known') + (v.open ? '' : ' · ' + REG_CLOSED)) + '</section>';
   }
 
   /* The River has no page of its own: it is a desktop tile. The link opens the classic page for
@@ -725,10 +732,11 @@
              move: em.available !== false && em.value ? (em.approx ? '≈ ' : '') + fixText(em.value) : null,
              moveDays: em.days ? fixText(em.days) : '', age: ageOf(m.as_of), settled: m.settled_close || null };
   }
-  /* R-IV.1601(c)3: the read's age is the fetch, not the data. With the market closed the card
-     says the day of the close its figures come from ("as of Fri 12/4's close"). */
+  /* R-IV.1601(c)3: the read's age is the fetch, not the data. Outside the regular session the
+     card says the day of the close its figures come from ("as of Fri 12/4's close"), and, being a
+     premium card, that options are closed (R-IV.1602(c)). */
   function fearAge(v) {
-    return marketClosed() && v.settled ? 'as of ' + dayWords(v.settled) + '\'s close' : v.age;
+    return regularClosed() && v.settled ? 'as of ' + dayWords(v.settled) + '\'s close · ' + OPT_CLOSED : v.age;
   }
   /* Implied minus realized, per index: centred bars, CHEAP left and RICH right (the desktop's
      ±10-point scale). An index with no reading keeps its row and says so. */
@@ -806,7 +814,7 @@
       + (si && si.value != null ? '<div class="pv2-chips"><span class="pv2-chip pv2-mono">'
         + esc((si.symbol ? si.symbol + ' ' : '') + 'short interest ' + si.value + ' days to cover')
         + (si.crowded_short === true ? ' · CROWDED SHORT' : '') + '</span></div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc((marketClosed() ? 'market closed · ' : v.age ? v.age + ' · ' : '') + 'context, not a signal'
+      + '<span class="pv2-age pv2-mono">' + esc((regularClosed() ? REG_CLOSED + ' · ' : v.age ? v.age + ' · ' : '') + 'context, not a signal'
         + (si && si.attribution ? ' · short interest: ' + fixText(si.attribution) : '')) + '</span></section>';
   }
   /* Home's "What options charge": the fear word, its basis, and the crowd beside it. */
@@ -837,9 +845,9 @@
     if (!Number.isFinite(v50)) return { ok: false, why: 'The breadth read has no 50-day figure.' };
     var lag = rg.anchor_lag && rg.anchor_lag.sessions_behind;
     var day = fredDay(rg.metrics_date) || 'an unknown day';
-    /* R-IV.1601(c)4: with the market closed a feed that does not move is not a fault. A reading
-       sessions behind stays amber; a current one says "market closed" in the plain age line. */
-    var closed = marketClosed();
+    /* R-IV.1601(c)4: outside the regular session a feed that does not move is not a fault. A
+       reading sessions behind stays amber; a current one says so in the plain age line. */
+    var closed = regularClosed();
     var stale = lag != null && Number(lag) > 0 ? 'as of ' + day + ', ' + lag + ' session' + (Number(lag) === 1 ? '' : 's') + ' old'
       : rg.flatline && !closed ? 'as of ' + day + ' · the feed has stopped moving'
       : rg.degraded_reason ? 'as of ' + day + ' · ' + fixText(rg.degraded_reason) : null;
@@ -874,7 +882,7 @@
       + '<span class="pv2-chip pv2-mono">52-week highs <span class="pv2-up">' + n_(b.new_high_52w) + '</span> · lows <span class="pv2-down">' + n_(b.new_low_52w) + '</span></span>'
       + '<span class="pv2-chip pv2-mono">Up 3%+ <span class="pv2-up">' + n_(b.up_3) + '</span> · down 3%+ <span class="pv2-down">' + n_(b.down_3) + '</span></span>'
       + '</div>'
-      + ageLine(v, closeOf(v.day) + (v.closed ? ' · market closed' : '')) + '</section>';
+      + ageLine(v, closeOf(v.day) + (v.closed ? ' · ' + REG_CLOSED : '')) + '</section>';
   }
 
   /* Movers: the job runs every 10 minutes in the session with a 30-minute bound (job_status
@@ -883,16 +891,16 @@
   function moversView(m) {
     if (!m) return { ok: false, why: 'The movers read failed.' };
     /* R-IV.1601(c)5: the server marks movers degraded on age alone (older than 30 minutes, any
-       session: services/read_only/stable.py get_movers), so with the market closed the last list
+       session: services/read_only/stable.py get_movers), so outside the regular session the last list
        is shown, dimmed, with its date and age. In the session, degraded is still NO DATA. */
-    var closed = m.market_session != null ? m.market_session !== 'regular' : marketClosed();
+    var closed = m.market_session != null ? m.market_session !== 'regular' : regularClosed();
     if (m.degraded && !closed) return { ok: false, why: 'The movers feed reports itself degraded.' };
     var up = (m.gainers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     var dn = (m.losers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     if (!up.length && !dn.length) return { ok: false, why: 'No movers have been collected yet.' };
     var late = m.market_session === 'regular' && Number(m.data_age_seconds) > MOVERS_LATE_S;
     var hrs = Number(m.data_age_seconds) / 3600;
-    var stale = m.degraded ? staleOf(m, (Number.isFinite(hrs) ? Math.round(hrs) + ' h old · ' : '') + 'market closed, the last list')
+    var stale = m.degraded ? staleOf(m, (Number.isFinite(hrs) ? Math.round(hrs) + ' h old · ' : '') + REG_CLOSED + ', the last list')
       : m.flatline ? staleOf(m, 'the feed has stopped moving') : late ? staleOf(m, 'late during the session') : null;
     return { ok: true, up: up.slice(0, 3), dn: dn.slice(0, 3), age: ageOf(m.as_of), open: m.market_session === 'regular', stale: stale };
   }
@@ -910,7 +918,7 @@
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono ' + upDown(tv) + '">' + signed(tv, 1) + '%</span>'
       + '<span class="pv2-say">' + esc(top.ticker + (v.up[0] ? ', the biggest gainer' : ', the biggest loser') + (v.open ? ' today' : ' on the day')) + '</span></span></div>'
       + '<div class="pv2-rows">' + v.up.map(moverLine).join('') + v.dn.map(moverLine).join('') + '</div>'
-      + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, price $2+ and volume 500k+' + (v.open ? '' : ' · market closed')) + '</section>';
+      + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, price $2+ and volume 500k+' + (v.open ? '' : ' · ' + REG_CLOSED)) + '</section>';
   }
 
   function statusTone(st) {
@@ -927,7 +935,7 @@
       .sort(function (a, b) { return (a.rank || 999) - (b.rank || 999); });
     if (!rows.length) return { ok: false, why: 'There is no theme snapshot.' };
     var day = fredDay(t.date) || 'an unknown day';
-    var closed = marketClosed();   // R-IV.1601(c)4, as Breadth
+    var closed = regularClosed();   // R-IV.1601(c)4, as Breadth
     return { ok: true, rows: rows.slice(0, 5), count: t.count != null ? t.count : rows.length, day: t.date, closed: closed,
              stale: t.flatline && !closed ? 'as of ' + day + ' · the nightly ranking has stopped moving' : null };
   }
@@ -944,7 +952,7 @@
           + '<span class="pv2-mono pv2-tk">' + (x.score != null ? Math.round(Number(x.score)) : '—') + '</span>'
           + '<span class="pv2-mono pv2-small ' + (d == null ? '' : upDown(d)) + '">' + (d == null || !Number.isFinite(d) ? '·' : signed(d, 1)) + '</span></div>';
       }).join('') + '</div>'
-      + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + (v.closed ? ' · market closed' : '') + ' · score out of 100, change since the night before') + '</section>';
+      + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + (v.closed ? ' · ' + REG_CLOSED : '') + ' · score out of 100, change since the night before') + '</section>';
   }
 
   /* ── Levels (piece 6, R-IV.1566(e)6) ──────────────────────────────────────────────────────

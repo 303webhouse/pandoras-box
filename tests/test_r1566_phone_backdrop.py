@@ -156,7 +156,7 @@ with sync_playwright() as p:
     check('the 2Y chip is FRED\'s close (no live headline for 2Y); 3M is FRED too (desktop rule)',
           '2Y 4.86%' in yc_ and '3M 4.33%' in yc_ and '30Y 5.36%' in yc_, yc_)
     check('the curve card: shape word, both spreads, FRED date', 'FLAT' in cv and '2s10s +22bp' in cv
-          and '3m10s +74bp' in cv and 'FRED, as of' in cv, cv)
+          and '3m10s +74bp' in cv and "FRED's 2s10s series, as of" in cv, cv)  # R-IV.1601(c)6
     check('USD carry: DXY level and change, AUD/JPY', '104.86' in fxc and '−0.19%' in fxc and 'AUDJPY 105.72' in fxc, fxc)
     link = pg.evaluate("""() => { const a = document.querySelector('#pv2 .pv2-screen[data-pv2-n="7"] .pv2-link');
       return a && [a.getAttribute('href'), a.getBoundingClientRect().height]; }""")
@@ -171,7 +171,7 @@ with sync_playwright() as p:
     ctx, pg, errs = load(b, yc=yc(), fx=fx(session='after_hours', age=4000))
     y0 = pg.evaluate(CARDS)[0]
     check('closed: the 10-year headline is FRED\'s close with its date, not the tick',
-          '5.08%' in y0 and 'FRED close of' in y0 and 'market closed' in y0 and 'Live 10-year' not in y0, y0)
+          '5.08%' in y0 and 'FRED close of' in y0 and 'Regular session closed' in y0 and 'market closed' not in y0 and 'Live 10-year' not in y0, y0)  # R-IV.1602(c)
     ctx.close()
 
     # 3. No verified ticks in session: FRED's close, said as such.

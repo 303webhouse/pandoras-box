@@ -15,6 +15,9 @@ Rules (each has a check):
      movers read is still NO DATA. Sectors vs SPY says CLOSED, not "unavailable".
   6. The Curve's date line is the spread's own date; USD Carry names only what it shows.
   7. Reload is drawn centred, like Classic view.
+  R-IV.1602(c): stocks trade 23 hours a day from 12-06 21:00 ET, so the phone never says "market
+  closed": stock and index cards say "Regular session closed", the options cards "Options closed ·
+  reopen 9:30 ET".
 
 Run:  python tests/test_r1601_phone_weekend.py
 The payloads are made-up shapes of the routes; the prices are public index prices, nothing about the book.
@@ -131,7 +134,7 @@ def fx():
 ROUTES = (('regime-strategy', '/api/stable/regime-strategy'), ('index-strip', '/api/stable/index-strip'),
           ('sector-divergence', '/api/stable/sector-divergence'), ('fear', '/api/fear-price'), ('crowd', '/api/crowd'),
           ('movers', '/api/stable/movers'), ('themes', '/api/stable/themes'), ('breadth', '/api/stable/regime'),
-          ('yc', '/api/yield-curve'), ('fx', '/api/stable/fx'))
+          ('yc', '/api/yield-curve'), ('fx', '/api/stable/fx'), ('tide', '/api/board/tide'))
 STATE = {}
 
 
@@ -191,7 +194,8 @@ def card(cards, label):
 
 
 WEEKEND = dict(**{'regime-strategy': strategy(), 'index-strip': strip(), 'sector-divergence': divergence()},
-               fear=fear(), crowd=crowd(), movers=movers(), themes=themes(), breadth=breadth(), yc=yc(), fx=fx())
+               fear=fear(), crowd=crowd(), movers=movers(), themes=themes(), breadth=breadth(), yc=yc(), fx=fx(),
+               tide={'tide': None, 'as_of': None, 'data_age_seconds': None, 'degraded': True, 'market_session': 'closed'})
 
 SETTLED = 'Settled through Thu 12/3. Fri 12/4 settles Mon night.'
 PAST = 'At the Thu 12/3 close, SPY was above its 200-day line for 3 sessions.'
@@ -214,24 +218,32 @@ with sync_playwright() as p:
     check('A market: the same three lines', PAST in reg and SETTLED in reg and SINCE_FRI in reg, reg)
     check('A market: the 200-day figure names its day', 'SPY vs its 200-day, Thu 12/3' in reg, reg)
     sec = card(mkt, 'SECTORS VS SPY')['text']
-    check('A sectors: CLOSED, not unavailable', 'CLOSED' in sec and 'No reading while the market is closed' in sec
+    check('A sectors: regular session closed, not unavailable',
+          'NO READING' in sec and 'Regular session closed · the sectors read again at 9:30 ET.' in sec
           and 'unavailable' not in sec, sec)
     hf = pg.evaluate(HOME_FEAR)
-    check('A home fear: the close its figures come from', "as of Fri 12/4's close" in hf and 'min old' not in hf, hf)
+    check('A home fear: the close its figures come from, options closed',
+          "as of Fri 12/4's close · Options closed · reopen 9:30 ET" in hf and 'min old' not in hf, hf)
     fr = pg.evaluate(SCREEN, 3)
     fc = card(fr, 'FEAR PRICE')['text']
-    check('A fear card: the close, not the fetch age', "as of Fri 12/4's close" in fc and 'min old' not in fc, fc)
+    check('A fear card: the close, not the fetch age, options closed',
+          "as of Fri 12/4's close · Options closed · reopen 9:30 ET" in fc and 'min old' not in fc, fc)
     cc = card(fr, 'CROWD')['text']
-    check('A crowd card: market closed, not the fetch age', 'market closed' in cc and 'min old' not in cc, cc)
+    check('A crowd card: regular session closed, not the fetch age', 'Regular session closed' in cc and 'min old' not in cc, cc)
     br = pg.evaluate(SCREEN, 4)
     bc, mc, tc = card(br, 'BREADTH'), card(br, 'MOVERS'), card(br, 'THEMES')
-    check('A breadth: market closed, not "stopped moving", not amber',
-          'market closed' in bc['text'] and 'stopped moving' not in bc['text'] and not bc['stale'] and not bc['amber'], bc)
-    check('A themes: market closed, not "stopped moving", not amber',
-          'market closed' in tc['text'] and 'stopped moving' not in tc['text'] and not tc['stale'] and not tc['amber'], tc)
+    check('A breadth: regular session closed, not "stopped moving", not amber',
+          'Regular session closed' in bc['text'] and 'stopped moving' not in bc['text'] and not bc['stale'] and not bc['amber'], bc)
+    check('A themes: regular session closed, not "stopped moving", not amber',
+          'Regular session closed' in tc['text'] and 'stopped moving' not in tc['text'] and not tc['stale'] and not tc['amber'], tc)
     check('A movers: the last list shown, dimmed, with its age',
           'ATRC' in mc['text'] and 'NO DATA' not in mc['text'] and mc['stale'] and ' h old' in mc['text']
-          and 'market closed, the last list' in mc['text'], mc)
+          and 'Regular session closed, the last list' in mc['text'], mc)
+    fl = pg.evaluate(SCREEN, 2)
+    check('A tide: options closed, reopen 9:30 ET', 'Options closed · reopen 9:30 ET' in card(fl, 'MARKET TIDE')['text'], fl)
+    allt = pg.evaluate("() => document.getElementById('pv2').innerText")
+    check('A R-IV.1602(c): the phone never says "market closed"', 'market closed' not in allt.lower(),
+          [l for l in allt.splitlines() if 'market closed' in l.lower()])
     bd = pg.evaluate(SCREEN, 7)
     cv = card(bd, 'THE CURVE')['text']
     check('A curve: the spread\'s own date', "FRED's 2s10s series, as of Fri, 12/4" in cv, cv)

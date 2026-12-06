@@ -185,7 +185,7 @@ with sync_playwright() as p:
     ctx, pg, errs = load(b, **{'regime-strategy': strategy(), 'index-strip': strip(age=2000, session='after_hours'),
                                'sector-divergence': divergence()})
     idx = pg.evaluate(CARDS)[1]
-    check('index 33 min old after hours: shown, marked market closed', 'NO DATA' not in idx and 'market closed' in idx, idx)
+    check('index 33 min old after hours: shown, marked regular session closed (R-IV.1602(c))', 'NO DATA' not in idx and 'Regular session closed' in idx, idx)
     ctx.close()
 
     # 5. SPY flagged incoherent: the index and sector cards both refuse to draw it.
