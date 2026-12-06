@@ -38,7 +38,26 @@
       + '<span style="font-size:15px;color:' + color + '">' + text + '</span></span>';
   }
 
-  var CLASSIC_LINK = '<a class="pv2-classic" href="/app?phone=classic">Classic view</a>';
+  /* R-IV.1597(b)1-2: WHICH COPY IS THIS? One line at the foot of Home: the phone pin this page is
+     running and when it loaded, in plain words, so Nick can tell SPINE in one glance which copy
+     he has. Beside it, Reload: a navigation to /app with a changing query value (the page's own
+     pv2FreshReload), never the browser's cached copy. */
+  var PHONE_PIN = (function () {
+    var t = document.querySelector('script[src*="phone-v2.js?v="]');
+    var m = t && /phone-v2\.js\?v=(\d+)/.exec(t.getAttribute('src'));
+    return m ? m[1] : '?';
+  })();
+  function loadedWords(ms) {
+    var d = new Date(ms || Date.now());
+    var h = d.getHours(), mm = d.getMinutes();
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()] + ' '
+      + ((h % 12) || 12) + ':' + (mm < 10 ? '0' : '') + mm + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+  var CLASSIC_LINK = '<span class="pv2-foot">'
+    + '<a class="pv2-classic" href="/app?phone=classic">Classic view</a>'
+    + '<span class="pv2-ver pv2-mono">Phone view ' + PHONE_PIN + ' · loaded ' + loadedWords(window.pv2LoadedAt) + '</span>'
+    + '<button type="button" class="pv2-reload pv2-mono">Reload</button>'
+    + '</span>';
 
   function homeScreen() {
     if (!MOCK) {
@@ -1188,61 +1207,8 @@
     });
   }
 
-  /* R-IV.1584(b): THE PHONE PICKS UP A NEW VERSION BY ITSELF. A phone keeps a page open for
-     hours, so a push did not reach Nick until he closed and reopened the app (12-04: Backdrop
-     said "Not wired yet" 35 minutes after it went live). The pins the page LOADED are read from
-     its own script and link tags; the pins the server serves NOW from /app, the static page that
-     authors them (no database). They are compared when the view comes back from the background,
-     and at most once every five minutes while it stays open.
-       - changed while it was in the background: reload at once;
-       - changed while he is looking at it: one bar, "New version, tap to load";
-       - never a loop: at most one AUTOMATIC reload per server pin set (sessionStorage); after
-         that, or where sessionStorage is refused, the bar instead. */
-  var PIN_RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/];
-  var PIN_EVERY_MS = 5 * 60 * 1000;
-  var RELOADED_KEY = 'pv2-reloaded-for';
-  var pinCheckedAt = Date.now();
-  var pinBusy = false;
-  function pinSig(text) {
-    var out = [];
-    for (var i = 0; i < PIN_RES.length; i++) {
-      var m = PIN_RES[i].exec(text || '');
-      if (!m) return null;
-      out.push(m[1]);
-    }
-    return out.join('|');
-  }
-  function loadedSig() {
-    return pinSig(Array.prototype.map.call(document.querySelectorAll('script[src], link[href]'), function (e) {
-      return e.getAttribute('src') || e.getAttribute('href');
-    }).join(' '));
-  }
-  function showNewVersion() {
-    if (root.querySelector('.pv2-newver')) return;
-    root.insertAdjacentHTML('beforeend', '<button type="button" class="pv2-newver pv2-mono">New version, tap to load</button>');
-    root.querySelector('.pv2-newver').addEventListener('click', function () { location.reload(); });
-  }
-  function checkPins(fromBackground) {
-    if (MOCK || pinBusy || !document.documentElement.classList.contains('pv2-on')) return;
-    if (!fromBackground && Date.now() - pinCheckedAt < PIN_EVERY_MS) return;
-    pinCheckedAt = Date.now();
-    pinBusy = true;
-    var mine = loadedSig();
-    fetch('/app', { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.text() : ''; })
-      .then(pinSig, function () { return null; })
-      .then(function (theirs) {
-        pinBusy = false;
-        if (!mine || !theirs || theirs === mine) return;
-        var done = null, stored = false;
-        try { done = sessionStorage.getItem(RELOADED_KEY); } catch (e) { done = theirs; }
-        if (fromBackground && done !== theirs) {
-          try { sessionStorage.setItem(RELOADED_KEY, theirs); stored = true; } catch (e) { stored = false; }
-          if (stored) { location.reload(); return; }
-        }
-        showNewVersion();
-      });
-  }
+  /* R-IV.1584(b)'s pin check moved into v2.html's own inline block (R-IV.1597(b)3), so it runs
+     before this script and on every load, including a page restored from memory. */
 
   /* ── Behaviour ───────────────────────────────────────────────────────── */
   var root = null;
@@ -1303,6 +1269,11 @@
     }, { passive: true });
 
     root.addEventListener('click', function (e) {
+      if (e.target.closest('.pv2-reload')) {
+        if (typeof window.pv2FreshReload === 'function') window.pv2FreshReload();
+        else location.replace('/app?fresh=' + Date.now().toString(36));
+        return;
+      }
       var el = e.target.closest('[data-pv2-go], [data-pv2-book]');
       if (!el) return;
       if (el.hasAttribute('data-pv2-go')) go(Number(el.getAttribute('data-pv2-go')), true);
@@ -1321,9 +1292,8 @@
 
     if (!MOCK) {
       setInterval(refresh, 60000);
-      setInterval(function () { if (!document.hidden) checkPins(false); }, 60000);
       document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) { refresh(); checkPins(true); }
+        if (!document.hidden) refresh();
       });
     }
 

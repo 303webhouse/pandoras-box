@@ -441,15 +441,96 @@
             }
             return;
           }
-          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=9';
+          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=10';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=10';
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=11';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);
         }
         if (narrow.matches) load();
         else if (narrow.addEventListener) narrow.addEventListener('change', function (e) { if (e.matches) load(); });
+      })();
+    </script>
+    <script>
+      /* R-IV.1597(b)3: THE PIN CHECK LIVES IN THE PAGE, NOT IN THE PHONE SCRIPT.
+         Until pin 7 the check sat inside phone-v2.js, so a page older than that had no way to learn
+         it was old; on 12-05 Nick's phone showed "Not wired yet" from a copy days out of date.
+         An installed home-screen app on Android RESUMES the page it kept in memory, and the
+         back-forward cache restores one without a fetch, so neither ever asks the server.
+         This block sits AFTER the loader above, so the page's own text (the loader's pins
+         included) has been read when it runs, and still runs before any phone script: the
+         loader only fetches that script once its stylesheet has arrived. On phone widths it
+         compares the pins this page LOADED with the pins /app serves NOW:
+           - on every load, on a page restored from memory (pageshow, persisted), and when the
+             view comes back from the background (visibilitychange): changed -> reload at once;
+           - while he is looking at it, at most once every five minutes: changed -> one bar,
+             "New version, tap to load";
+           - never a loop: at most one AUTOMATIC reload per server pin set (sessionStorage);
+             after that, or where sessionStorage is refused, the bar instead.
+         A reload is a NAVIGATION to /app with a changing query value, never location.reload(),
+         so no cache along the way can hand back the copy it already holds. */
+      (function () {
+        var q = new URLSearchParams(location.search).get('phone');
+        window.pv2LoadedAt = Date.now();
+        window.pv2FreshReload = function () {
+          var u = new URLSearchParams(location.search);
+          u.set('fresh', Date.now().toString(36));
+          location.replace('/app?' + u.toString() + location.hash);
+        };
+        if (q === 'mock') return;
+        var narrow = window.matchMedia('(max-width: 768px)');
+        var RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/];
+        var EVERY_MS = 5 * 60 * 1000;
+        var KEY = 'pv2-reloaded-for';
+        function sig(text) {
+          var out = [];
+          for (var i = 0; i < RES.length; i++) {
+            var m = RES[i].exec(text || '');
+            if (!m) return null;
+            out.push(m[1]);
+          }
+          return out.join('|');
+        }
+        /* Read once, now: this page as it arrived, before any script adds a tag. */
+        var mine = sig(document.documentElement.innerHTML);
+        window.pv2PinsLoaded = mine;
+        var checkedAt = 0, busy = false;
+        function bar() {
+          if (document.querySelector('.pv2-newver')) return;
+          var b = document.createElement('button');
+          b.type = 'button'; b.className = 'pv2-newver'; b.textContent = 'New version, tap to load';
+          b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));'
+            + 'z-index:2147483000;min-height:48px;padding:12px 16px;border-radius:12px;border:1px solid #14b8a6;'
+            + 'background:#0b1424;color:#5eead4;font:600 15px/1.2 ui-monospace,Menlo,Consolas,monospace;';
+          b.addEventListener('click', window.pv2FreshReload);
+          document.body.appendChild(b);
+        }
+        function check(auto) {
+          if (busy || !mine || !narrow.matches) return;
+          checkedAt = Date.now();
+          busy = true;
+          fetch('/app?pin-check=' + Date.now().toString(36), { credentials: 'same-origin', cache: 'no-store' })
+            .then(function (r) { return r.ok ? r.text() : ''; })
+            .then(sig, function () { return null; })
+            .then(function (theirs) {
+              busy = false;
+              if (!theirs || theirs === mine) return;
+              var done = null, stored = false;
+              try { done = sessionStorage.getItem(KEY); } catch (e) { done = theirs; }
+              if (auto && done !== theirs) {
+                try { sessionStorage.setItem(KEY, theirs); stored = true; } catch (e) { stored = false; }
+                if (stored) { window.pv2FreshReload(); return; }
+              }
+              bar();
+            });
+        }
+        check(true);
+        window.addEventListener('pageshow', function (e) { if (e.persisted) check(true); });
+        document.addEventListener('visibilitychange', function () { if (!document.hidden) check(true); });
+        setInterval(function () {
+          if (!document.hidden && Date.now() - checkedAt >= EVERY_MS) check(false);
+        }, 60000);
       })();
     </script>
 </body>
