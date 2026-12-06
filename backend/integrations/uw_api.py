@@ -1551,18 +1551,57 @@ async def get_iv_rank(ticker: str, caller: str = "iv_rank") -> Optional[List[Dic
 
     The CACHE key is deliberately unchanged, so a live caller and a shadow caller share one
     cached answer. Two caches would double the real spend to keep the accounting tidy.
+
+    SORTED ASCENDING BY `date` AT THE SOURCE (build 13, R-IV.1599(c)), so `[-1]` is the newest
+    row for every reader -- the get_ohlc rule. The readers had split: four took `[-1]`, the hub's
+    chain tool and sectors took `[0]`. The vendor's order was measured ascending on 2026-09-30,
+    so today the sort is identity and the `[0]` readers were reading the OLDEST row; sorting here
+    means a vendor flip cannot split them again. A row with no date sorts first, away from the
+    `[-1]` slot. The order UW actually sent is recorded per ticker (`IV_RANK_VENDOR_ORDER`) on
+    every fresh fetch, so the question answers itself in the open.
     """
     cached = await cache_get("iv_rank", ticker.upper())
     if cached:
-        return cached
+        # Sorted on the way out too: entries written before this ordering are still in Redis
+        # for the rest of their TTL.
+        return sorted(cached, key=_iv_row_date) if isinstance(cached, list) else cached
 
     data = await _uw_request(f"/api/stock/{ticker.upper()}/iv-rank", caller=caller)
     if not data or "data" not in data:
         return None
 
     result = data["data"]
+    if isinstance(result, list):
+        _record_iv_rank_vendor_order(ticker.upper(), result)
+        result = sorted(result, key=_iv_row_date)
     await cache_set("iv_rank", ticker.upper(), result)
     return result
+
+
+#: ticker -> {"order", "first_date", "last_date", "rows", "seen_at"}: the order UW SENT the
+#: iv-rank rows in, at the last fresh fetch, before the sort. In-process, newest fetch wins.
+IV_RANK_VENDOR_ORDER: Dict[str, Dict[str, Any]] = {}
+
+
+def _iv_row_date(row: Any) -> str:
+    return str(row.get("date") or "") if isinstance(row, dict) else ""
+
+
+def _record_iv_rank_vendor_order(ticker: str, rows: List[Any]) -> None:
+    dates = [_iv_row_date(r) for r in rows]
+    if len(dates) < 2:
+        order = "single" if dates else "empty"
+    elif dates == sorted(dates):
+        order = "oldest-first"
+    elif dates == sorted(dates, reverse=True):
+        order = "newest-first"
+    else:
+        order = "unordered"
+    IV_RANK_VENDOR_ORDER[ticker] = {
+        "order": order, "first_date": dates[0] if dates else None,
+        "last_date": dates[-1] if dates else None, "rows": len(dates),
+        "seen_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
 
 
 async def get_earnings_premarket() -> Optional[List[Dict[str, Any]]]:

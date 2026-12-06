@@ -594,7 +594,9 @@ async def _get_iv_rank_for_ticker(ticker: str) -> Optional[Dict[str, Any]]:
         data = await get_iv_rank(ticker)
         if not data:
             return None
-        latest = data[0] if isinstance(data, list) else data
+        # Build 13 (R-IV.1599(c)): get_iv_rank sorts ascending at the source, so the newest
+        # row is the LAST one. `[0]` was the oldest row in UW's window.
+        latest = data[-1] if isinstance(data, list) else data
         rank = latest.get("iv_rank") or latest.get("rank")
         if rank is None:
             return None

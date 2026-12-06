@@ -34,16 +34,18 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from integrations.risk_free_rate import RISK_FREE_RATE_3M
 from integrations.uw_api import (
+    IV_RANK_VENDOR_ORDER,
     get_iv_rank,
     get_max_pain,
     get_options_snapshot,
     get_snapshot,
 )
 from integrations.uw_api_cache import cache_get, cache_set
+from scoring.sb3_iv_units import iv_rank_1y_to_100
 from utils.options_math import bs_greeks_from_iv, compute_bid_ask_spread_pct, compute_mid
 
 logger = logging.getLogger(__name__)
@@ -141,7 +143,7 @@ async def _fetch_and_compose(
     # Aggregates — best effort; partial-failure semantics.
     aggregates_errors: List[Dict[str, str]] = []
 
-    iv_rank = await _fetch_iv_rank(tkr, aggregates_errors)
+    iv_rank, iv_rank_meta = await _fetch_iv_rank(tkr, aggregates_errors)
     max_pain = await _fetch_max_pain(tkr, exp, aggregates_errors)
 
     # Per-contract translation
@@ -325,6 +327,7 @@ async def _fetch_and_compose(
         "uw_timestamp": uw_ts,
         "uw_timestamp_source": ts_source,
         "iv_rank": iv_rank,
+        **iv_rank_meta,
         "max_pain": max_pain,
         "greeks_source": "bs_computed",
         "total_open_interest": total_oi,
@@ -339,40 +342,72 @@ async def _fetch_and_compose(
 async def _fetch_iv_rank(
     ticker: str,
     aggregates_errors: List[Dict[str, str]],
-) -> Optional[float]:
-    """Extract chain-level IV rank as a single float. Best-effort.
+) -> Tuple[Optional[float], Dict[str, Any]]:
+    """Chain-level IV rank, and what it is a rank OF. Best-effort.
 
-    ATLAS amendment + Task 1 finding: response may be list-of-dicts or
-    a single dict. Normalize both shapes.
+    Returns `(iv_rank, meta)`. BUILD 13 (R-IV.1599(c)):
+      * the NEWEST row: `get_iv_rank` sorts by date at the source, so `[-1]`. This took `[0]`,
+        which was the OLDEST row in UW's window (the vendor sends oldest-first, measured
+        2026-09-30) -- the 12-05 "IBIT iv rank 35 beside a four-year-high IV" note;
+      * the shared percent helper (`iv_rank_1y_to_100`), not a times-100 of its own:
+        `iv_rank_1y` arrives as a PERCENT (R-IV.599(b)2), so a genuine 0.8 rank showed as 80;
+      * meta says what the number ranks: `iv_rank_as_of` (the row's date), `iv_rank_lookback`
+        ("1y", by the field's name), and `iv_rank_series_iv` -- UW's daily `volatility` for that
+        row, the IV THIS RANK RANKS, which is not the chain's per-contract implied volatility;
+      * `iv_rank_rows`: how many rows came, the span, and the order UW sent them in.
     """
+    meta: Dict[str, Any] = {
+        "iv_rank_as_of": None,
+        "iv_rank_lookback": "1y",
+        "iv_rank_series_iv": None,
+        "iv_rank_series_iv_label": ("the IV this rank ranks: UW's daily volatility series, "
+                                    "NOT the per-contract implied volatility in this chain"),
+        "iv_rank_rows": None,
+    }
     try:
         resp = await get_iv_rank(ticker)
     except Exception as exc:
         logger.debug("options_chain: iv_rank fetch raised for %s: %s", ticker, exc)
         aggregates_errors.append({"field": "iv_rank", "reason": "upstream error"})
-        return None
+        return None, meta
 
     if resp is None:
         aggregates_errors.append({"field": "iv_rank", "reason": "upstream unavailable"})
-        return None
+        return None, meta
 
-    latest = resp[0] if isinstance(resp, list) and resp else resp
+    if isinstance(resp, list):
+        vendor = IV_RANK_VENDOR_ORDER.get(ticker.upper()) or {}
+        dated = [r.get("date") for r in resp if isinstance(r, dict) and r.get("date")]
+        meta["iv_rank_rows"] = {
+            "count": len(resp),
+            "oldest_date": dated[0] if dated else None,
+            "newest_date": dated[-1] if dated else None,
+            # As UW sent them, at this process's last fresh fetch (None until one happens).
+            "vendor_order": vendor.get("order"),
+            "vendor_first_date": vendor.get("first_date"),
+            "vendor_last_date": vendor.get("last_date"),
+        }
+
+    latest = resp[-1] if isinstance(resp, list) and resp else resp
     if not isinstance(latest, dict):
         aggregates_errors.append({"field": "iv_rank", "reason": "unexpected shape"})
-        return None
+        return None, meta
 
-    raw = latest.get("iv_rank") or latest.get("rank") or latest.get("iv_rank_1y")
+    meta["iv_rank_as_of"] = latest.get("date")
+    meta["iv_rank_series_iv"] = _safe_float(latest.get("volatility"))
+
+    raw = latest.get("iv_rank_1y")
+    if raw is None:
+        raw = latest.get("iv_rank") if latest.get("iv_rank") is not None else latest.get("rank")
     if raw is None:
         aggregates_errors.append({"field": "iv_rank", "reason": "field missing in response"})
-        return None
+        return None, meta
 
-    val = _safe_float(raw)
+    val = iv_rank_1y_to_100(_safe_float(raw))
     if val is None:
-        return None
-    # UW sometimes returns 0-1 fractional, sometimes 0-100 — normalize to 0-100.
-    if 0 < val <= 1.0:
-        val = val * 100
-    return round(val, 2)
+        aggregates_errors.append({"field": "iv_rank", "reason": "value outside 0-100, refused"})
+        return None, meta
+    return round(val, 2), meta
 
 
 async def _fetch_max_pain(

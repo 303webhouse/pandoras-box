@@ -22,6 +22,10 @@ DESCRIPTION = (
     "Plus chain-level aggregates: spot, IV rank (0-100), max pain (filtered "
     "to the requested expiry), total call/put open interest, greeks_source, "
     "and the UW server timestamp + source flag.\n\n"
+    "IV RANK is UW's 1-year rank of UW's own DAILY volatility series, not of the "
+    "per-contract implied volatility in this chain: the two can differ widely. "
+    "`iv_rank_as_of` is the date of the row ranked, `iv_rank_series_iv` the "
+    "series value it ranks, `iv_rank_rows` the window UW sent.\n\n"
     "Greeks are Black-Scholes modeled (greeks_source='bs_computed'), computed "
     "hub-side from UW-provided implied_volatility. They are NOT market-observed "
     "Greeks from a broker feed. BS assumes European exercise and zero dividends "
@@ -60,6 +64,9 @@ def _summary(data: Dict[str, Any]) -> str:
 
     spot_str = f"${spot:.2f}" if isinstance(spot, (int, float)) else "—"
     iv_str = f"{iv_rank:.0f}" if isinstance(iv_rank, (int, float)) else "—"
+    # Build 13: the rank says which day it is, so a stale row cannot read as today's.
+    if isinstance(iv_rank, (int, float)) and data.get("iv_rank_as_of"):
+        iv_str += f" (as of {data['iv_rank_as_of']}, of UW's daily IV series)"
     mp_str = f"${max_pain:.2f}" if isinstance(max_pain, (int, float)) else "—"
 
     return (
