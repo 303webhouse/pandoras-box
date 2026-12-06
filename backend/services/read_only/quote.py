@@ -120,11 +120,156 @@ async def _compute_52w(ticker: str) -> Dict[str, Optional[float]]:
         return {"high": None, "low": None}
 
 
-async def get_quote(ticker: str) -> Optional[Dict[str, Any]]:
+# ── Build 11 (R-IV.1595(b)): labels that cannot be misread after the close ─────────────────
+#
+# UW's /stock-state fields change meaning with the session. After 16:00 ET (and all weekend)
+# `close` is the post-market last trade and `prev_close` is TODAY's regular close, so `spot`,
+# `prior_close` and `pct_change` read as "the price, yesterday's close, the day's change" while
+# holding "the post-market last, today's close, the post-market move". On Sat 12-05 that showed
+# IBIT -9.6% with market_state "post_market". The new fields say which is which, with dates.
+
+#: The deprecated names, served one more release with what replaces each.
+DEPRECATED_FIELDS = {
+    "spot": "use last_price (with last_price_session and last_trade_at)",
+    "prior_close": ("use regular_close / previous_regular_close: after 16:00 ET and on weekends "
+                    "UW rolls prior_close forward to that day's regular close"),
+    "pct_change": ("use day_change_pct (regular close vs the previous regular close) or "
+                   "extended_change_pct (last price vs the regular close)"),
+}
+
+_PRE_OPEN_ET = (4, 0)
+_POST_CLOSE_ET = (20, 0)
+
+
+def _et(dt: datetime) -> datetime:
+    from stable_engine.market_calendar import MARKET_TZ
+    return dt.astimezone(MARKET_TZ)
+
+
+def calendar_market_state(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """`market_state` from the hub's OWN calendar, with `next_open` when not open.
+
+    pre_market 04:00-09:30 ET, open 09:30 to the close (13:00 on a half day), post_market the
+    close to 20:00, closed otherwise -- and closed all day on weekends and holidays, which UW's
+    own market_time does not say (it read "postmarket" on a Saturday)."""
+    from datetime import time as _time, timedelta as _td
+    from stable_engine import market_calendar as cal
+
+    n = _et(now or datetime.now(timezone.utc))
+    d, t = n.date(), n.time().replace(tzinfo=None)
+    close = cal.session_close(d)
+    if close is None:
+        state = "closed"
+    elif t < _time(*_PRE_OPEN_ET):
+        state = "closed"
+    elif t < _time(9, 30):
+        state = "pre_market"
+    elif t < close:
+        state = "open"
+    elif t < _time(*_POST_CLOSE_ET):
+        state = "post_market"
+    else:
+        state = "closed"
+
+    next_open = None
+    if state != "open":
+        day = d if (close is not None and t < _time(9, 30)) else cal.next_trading_day(d)
+        next_open = datetime.combine(day, _time(9, 30), tzinfo=cal.MARKET_TZ).isoformat()
+    return {"market_state": state, "next_open": next_open}
+
+
+def _session_of(ts: Optional[datetime]) -> Optional[str]:
+    """pre / regular / post for a trade at `ts`, by the ET clock on its own date."""
+    if ts is None:
+        return None
+    from datetime import time as _time
+    from stable_engine import market_calendar as cal
+
+    e = _et(ts)
+    close = cal.session_close(e.date())
+    t = e.time().replace(tzinfo=None)
+    if close is None:
+        return "closed"
+    if t < _time(9, 30):
+        return "pre"
+    if t < close:
+        return "regular"
+    return "post"
+
+
+async def _regular_closes(tkr: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The two most recent COMPLETED regular sessions, from UW's /ohlc/1d bars tagged 'r'.
+
+    COMPLETED by the hub calendar (`last_settled_session`): during a session, today's 'r' bar
+    is in progress and is not a close. Same fetch, caller and cache key as
+    `_get_regular_session_change`, so this costs no call that path does not already make."""
+    from integrations.uw_api import get_ohlc
+    from stable_engine.market_calendar import last_settled_session
+
+    out = {"regular_close": None, "regular_close_date": None,
+           "previous_regular_close": None, "previous_regular_close_date": None}
+    try:
+        bars = await get_ohlc(tkr, "1d", lookback_days=10, caller="ohlc_quote")
+        edge = last_settled_session(now).isoformat()
+    except Exception as exc:  # noqa: BLE001 -- labels are best-effort; the quote still answers
+        logger.warning("quote(%s): regular-session closes unavailable: %s", tkr, type(exc).__name__)
+        return out
+    if not bars or not isinstance(bars, list):
+        return out
+    regular = []
+    for b in bars:
+        if not isinstance(b, dict) or (b.get("market_time") or "").lower() != "r":
+            continue
+        d = str(b.get("date") or b.get("start_time") or "")[:10]
+        c = _to_float(b.get("close"))
+        if d and c is not None and d <= edge:
+            regular.append((d, c))
+    regular.sort()
+    if regular:
+        out["regular_close_date"], out["regular_close"] = regular[-1]
+    if len(regular) >= 2:
+        out["previous_regular_close_date"], out["previous_regular_close"] = regular[-2]
+    return out
+
+
+def _pct(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    if a is None or b in (None, 0):
+        return None
+    return round((a - b) / b * 100, 4)
+
+
+async def session_labels(tkr: str, last_price: Optional[float], tape_time: Optional[str],
+                         now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The build 11 fields, computed beside the old ones."""
+    cal_state = calendar_market_state(now)
+    closes = await _regular_closes(tkr, now)
+    ts = _parse_iso(tape_time)
+    labels = {
+        "last_price": last_price,
+        "last_price_session": _session_of(ts),
+        "last_trade_at": tape_time,
+        **closes,
+        "day_change_pct": _pct(closes["regular_close"], closes["previous_regular_close"]),
+        # Null during the regular session: then the last price IS the session, not an extension.
+        "extended_change_pct": (None if cal_state["market_state"] == "open"
+                                else _pct(last_price, closes["regular_close"])),
+        **cal_state,
+    }
+    return labels
+
+
+async def get_quote(ticker: str, with_sessions: bool = False) -> Optional[Dict[str, Any]]:
     """Return real-time quote envelope, or a status='unavailable' shell on error.
 
     Always returns a dict with the canonical schema (never None) so the
     MCP tool layer can wrap it consistently. Errors surface as status fields.
+
+    with_sessions (build 11): add the session labels -- last_price with its session and time,
+    regular_close and previous_regular_close with their dates, day_change_pct and
+    extended_change_pct, market_state and next_open from the hub calendar (UW's own value is
+    kept as uw_market_state), and `deprecated` naming what replaces spot / prior_close /
+    pct_change. OFF by default: portfolio.py and spot_price.py read only `spot`, and the labels
+    cost a bar fetch they do not need. hub_get_quote asks for it.
     """
     if not ticker or not isinstance(ticker, str):
         return None
@@ -191,7 +336,7 @@ async def get_quote(ticker: str) -> Optional[Dict[str, Any]]:
 
     wk52 = await _compute_52w(tkr)
 
-    return {
+    out = {
         "ticker": tkr,
         "spot": spot,
         "prior_close": prior_close,
@@ -208,3 +353,12 @@ async def get_quote(ticker: str) -> Optional[Dict[str, Any]]:
         "uw_timestamp": uw_ts_raw,
         "status": status,
     }
+    if with_sessions:
+        labels = await session_labels(tkr, spot, uw_ts_raw)
+        out["uw_market_state"] = market_state
+        out.update(labels)
+        out["deprecated"] = dict(DEPRECATED_FIELDS)
+        # The open/stale rule reads the CALENDAR's state now: UW's says "postmarket" all weekend.
+        if labels["market_state"] != "open" and out["status"] == "stale":
+            out["status"] = "live"
+    return out

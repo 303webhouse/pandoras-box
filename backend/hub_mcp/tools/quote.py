@@ -34,6 +34,18 @@ DESCRIPTION = (
     'the pass. Also call when the user asks about "current price," '
     '"today\'s range," "where is X trading right now," or any equivalent '
     "for an equity or ETF.\n\n"
+    "AFTER THE CLOSE, READ THE LABELLED FIELDS (build 11). `last_price` is the "
+    "last trade in ANY session, with `last_price_session` (pre / regular / "
+    "post) and `last_trade_at`. `regular_close` + `regular_close_date` is the "
+    "most recent COMPLETED regular session, `previous_regular_close` + its "
+    "date the one before. `day_change_pct` compares those two closes; "
+    "`extended_change_pct` compares the last price with the regular close "
+    "(null during the regular session). `market_state` comes from the hub's "
+    "own calendar (closed on weekends and holidays, with `next_open`); UW's "
+    "own reading is `uw_market_state`. `spot`, `prior_close` and "
+    "`pct_change` are DEPRECATED (see `deprecated`): after 16:00 ET UW rolls "
+    "prior_close to that day's close, so pct_change is the post-market move, "
+    "not the day's change.\n\n"
     "CRYPTO WARNING: six symbols (BTC, ETH, SOL, HYPE, ZEC, FARTCOIN) "
     "collide with real equity/ETF tickers. Calling this tool with one of "
     "those symbols BARE (e.g. \"BTC\", no asset_class specified) now "
@@ -53,9 +65,76 @@ DESCRIPTION = (
 )
 
 
+_DOW = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_SESSION_WORDS = {"pre": "pre-market", "regular": "regular session", "post": "post-market",
+                  "closed": "outside any session"}
+
+
+def _day(d: Optional[str]) -> str:
+    """'2026-12-04' -> 'Fri 12-04'."""
+    from datetime import date as _date
+    try:
+        x = _date.fromisoformat(str(d)[:10])
+    except (TypeError, ValueError):
+        return str(d)
+    return f"{_DOW[x.weekday()]} {x:%m-%d}"
+
+
+def _session_summary(data: Dict[str, Any]) -> str:
+    """Build 11: a line that cannot be misread after the close, e.g.
+
+    IBIT 24.90 post-market (Fri 12-04 19:59 ET); regular close Fri 12-04 27.55 (-3.20% on the
+    day); previous close Thu 12-03 28.46. Market closed, opens Mon 12-07 09:30 ET.
+    """
+    from datetime import datetime as _dt
+    from stable_engine.market_calendar import MARKET_TZ
+
+    tkr = data.get("ticker", "?")
+    last = data.get("last_price")
+    parts = []
+    head = f"{tkr} {last:.2f}" if isinstance(last, (int, float)) else f"{tkr} —"
+    sess = _SESSION_WORDS.get(data.get("last_price_session") or "", None)
+    when = None
+    try:
+        ts = _dt.fromisoformat(str(data.get("last_trade_at")).replace("Z", "+00:00"))
+        e = ts.astimezone(MARKET_TZ)
+        when = f"{_DOW[e.weekday()]} {e:%m-%d %H:%M} ET"
+    except (TypeError, ValueError):
+        pass
+    if sess:
+        head += f" {sess}" + (f" ({when})" if when else "")
+    parts.append(head)
+    rc, rd = data.get("regular_close"), data.get("regular_close_date")
+    if isinstance(rc, (int, float)) and rd:
+        dc = data.get("day_change_pct")
+        parts.append(f"regular close {_day(rd)} {rc:.2f}"
+                     + (f" ({dc:+.2f}% on the day)" if isinstance(dc, (int, float)) else ""))
+    pc, pd = data.get("previous_regular_close"), data.get("previous_regular_close_date")
+    if isinstance(pc, (int, float)) and pd:
+        parts.append(f"previous close {_day(pd)} {pc:.2f}")
+    line = "; ".join(parts) + "."
+    ms = data.get("market_state")
+    if ms == "open":
+        line += " Market open."
+    elif ms:
+        words = {"closed": "closed", "pre_market": "in pre-market", "post_market": "in post-market"}
+        line += f" Market {words.get(ms, ms)}"
+        nxt = data.get("next_open")
+        if nxt:
+            try:
+                e = _dt.fromisoformat(nxt).astimezone(MARKET_TZ)
+                line += f", opens {_DOW[e.weekday()]} {e:%m-%d %H:%M} ET"
+            except (TypeError, ValueError):
+                pass
+        line += "."
+    return line
+
+
 def _summary(data: Dict[str, Any]) -> str:
     if data.get("status") == "unavailable":
         return f"{data.get('ticker','?')}: quote unavailable (UW error or rate limit)."
+    if "last_price" in data:
+        return _session_summary(data)
     tkr = data.get("ticker", "?")
     spot = data.get("spot")
     pct = data.get("pct_change")
@@ -146,7 +225,7 @@ async def hub_get_quote(ticker: str, asset_class: Optional[str] = None) -> dict:
                 summary=f"{ticker}: ambiguous ticker — specify asset_class (CRYPTO or EQUITY).",
             )
 
-    data = await get_quote(ticker)
+    data = await get_quote(ticker, with_sessions=True)   # build 11: the session labels
     if data is None:
         return make_response(
             status="unavailable",
