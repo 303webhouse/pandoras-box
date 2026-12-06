@@ -525,8 +525,18 @@ async def get_ohlc(
     lookback_days: int = 30,
     *,
     caller: str,
+    name_failures: bool = False,
 ) -> Optional[List[Dict[str, Any]]]:
     """Fetch OHLC bars from UW `/api/stock/{ticker}/ohlc/{candle_size}`.
+
+    name_failures (R-IV.1595(c), build 12): when True, a FAILED call returns the governor's
+    falsy UWUnavailable sentinel with a reason -- UPSTREAM_ERROR (an HTTP error or a timeout;
+    `_uw_request` returns None for both and logs which) or NO_DATA_KEY (UW answered without a
+    data list) -- instead of None, so a caller can tell a failure from a real empty list (which
+    comes back as the empty list it is). OFF by default: the sector refresh reads any
+    sentinel as "quota blocked" and keeps its last-good cells, and `get_daily_bars_uw` passes a
+    sentinel upward, so turning it on for them would change what they do. Only the chart
+    indicators ask for it.
 
     Returns the UW bars list SORTED ASCENDING BY SESSION DATE, so bars[-1] is
     the most recent bar. UW itself serves them newest-first; do not rely on the
@@ -581,10 +591,18 @@ async def get_ohlc(
     if isinstance(resp, UWUnavailable):
         return resp
     if not resp or "data" not in resp:
+        if name_failures:
+            return UWUnavailable(
+                "UPSTREAM_ERROR" if resp is None else "NO_DATA_KEY", caller=caller,
+                detail=("the call failed: an HTTP error or a timeout" if resp is None
+                        else "UW answered without a data list"))
         return None
 
     bars = resp["data"]
     if not isinstance(bars, list):
+        if name_failures:
+            return UWUnavailable("NO_DATA_KEY", caller=caller,
+                                 detail="UW's data field is not a list")
         return None
 
     # Sort at source, ascending by session date. UW serves bars NEWEST-FIRST, and
@@ -597,7 +615,10 @@ async def get_ohlc(
     # it wrong). See also the crypto twin of this landmine in fetch_crypto_ohlc.
     bars = sorted(bars, key=_bar_date)
 
-    await cache_set("ohlc", cache_key, bars)
+    # R-IV.1595(c): AN EMPTY LIST IS NOT CACHED. A one-off empty answer from UW used to be
+    # served from the cache for the whole TTL, so two pulls minutes apart both said "no bars".
+    if bars:
+        await cache_set("ohlc", cache_key, bars)
     return bars
 
 

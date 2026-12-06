@@ -20,7 +20,7 @@ indicators_source="uw_computed". `as_of` = the freshest bar's UW timestamp;
 from __future__ import annotations
 
 import logging
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from indicators.adx import latest_adx
@@ -34,17 +34,65 @@ logger = logging.getLogger(__name__)
 LOOKBACK_DAYS = 420  # ~290 sessions — clears SMA-200 + EMA-200 warmup + holidays
 
 
+NOT_READY_PREFIX = "not ready: "
+#: Seconds to wait before pulling again after a failed call. The governor's daily-limit
+#: breaker is the exception: it holds until UW's 20:00 ET reset, so its wait runs to that.
+RETRY_AFTER_S = 30
+
+
+class _NotReady(str):
+    """A reason string that also carries the governor reason it came from (or None)."""
+    gov_reason = None
+
+
+def not_ready(what: str, reason: Optional[str] = None) -> str:
+    """"not ready: <what>; pull again" -- the wording for a call that FAILED (R-IV.1595(c))."""
+    out = _NotReady(NOT_READY_PREFIX + what + "; pull again")
+    out.gov_reason = reason
+    return out
+
+
+def _retry_after_s(gov_reason: Optional[str], now: Optional[datetime] = None) -> int:
+    from integrations.uw_governor import BREAKER_TRIPPED
+    if gov_reason != BREAKER_TRIPPED:
+        return RETRY_AFTER_S
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    n = (now or datetime.now(timezone.utc)).astimezone(et)
+    reset = n.replace(hour=20, minute=0, second=0, microsecond=0)
+    if reset <= n:
+        reset = reset + timedelta(days=1)
+    return max(RETRY_AFTER_S, int((reset - n).total_seconds()))
+
+
+def _process_uptime_s() -> Optional[int]:
+    try:
+        from build_identity import PROCESS_STARTED_AT
+        return int((datetime.now(timezone.utc) - PROCESS_STARTED_AT).total_seconds())
+    except Exception:  # noqa: BLE001 -- an identity read must never break the answer
+        return None
+
+
 def _unavailable(tkr: str, timeframe: str, reason: str) -> Dict[str, Any]:
-    """Honest unavailable shell — never fake-fresh."""
-    return {
+    """Honest unavailable shell — never fake-fresh.
+
+    A "not ready" reason (a call that failed) also carries `not_ready: true`, when to pull again
+    (`retry_after_s`) and how long this process has been up (`process_uptime_s`): a failure in
+    the first minute after a deploy reads differently from one an hour in."""
+    shell = {
         "status": "unavailable",
         "staleness_seconds": None,
         "data": {
             "ticker": tkr, "timeframe": timeframe, "spot": None, "bar_count": 0,
             "indicators_source": "uw_computed", "as_of": None,
-            "vwap": None, "warnings": [reason],
+            "vwap": None, "warnings": [str(reason)],
         },
     }
+    if str(reason).startswith(NOT_READY_PREFIX):
+        shell["data"]["not_ready"] = True
+        shell["data"]["retry_after_s"] = _retry_after_s(getattr(reason, "gov_reason", None))
+        shell["data"]["process_uptime_s"] = _process_uptime_s()
+    return shell
 
 
 def _parse_ts(s: Optional[str]) -> Optional[datetime]:
@@ -207,15 +255,22 @@ async def uw_regular_daily(ticker: str):
     tkr = (ticker or "").upper()
     try:
         bars = await get_ohlc(tkr, candle_size="1d", lookback_days=LOOKBACK_DAYS,
-                              caller="chart_indicators")
+                              caller="chart_indicators", name_failures=True)
     except Exception as exc:
         logger.warning("chart_indicators(%s) bar fetch raised: %s", tkr, type(exc).__name__)
-        return None, "bar fetch error"
+        return None, not_ready("the bar fetch raised %s" % type(exc).__name__)
 
-    if is_unavailable(bars):  # governor/circuit/rate-limit sentinel — NOT no-data
-        return None, "UW unavailable (quota/circuit/rate-limit)"
-    if not bars or not isinstance(bars, list):
-        return None, "no bars returned"
+    # R-IV.1595(c), build 12: A FAILED CALL IS "NOT READY", NEVER "NO BARS". The sentinel's own
+    # reason travels with it (it used to be replaced by a generic "quota/circuit/rate-limit").
+    if is_unavailable(bars):
+        why = getattr(bars, "reason", None) or "UNKNOWN"
+        detail = getattr(bars, "detail", None)
+        return None, not_ready("the bar source did not answer (%s%s)"
+                               % (why, ": " + detail if detail else ""), reason=why)
+    if bars is None or not isinstance(bars, list):
+        return None, not_ready("the bar source gave no answer")
+    if not bars:
+        return None, "the source returned no daily bars for %s" % tkr
 
     # UW's /ohlc/1d returns SESSION-SPLIT rows per date (market_time pr/r/po).
     # Keep the REGULAR-session ('r') bar only, one per date — otherwise the

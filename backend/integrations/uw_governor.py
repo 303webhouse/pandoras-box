@@ -120,9 +120,12 @@ def reset_degraded_for_tests() -> None:
 # 20:00 ET reset.
 #
 # KEYED ON THE UW DAY, NOT A TIMER. The breaker records the UW day it tripped on, and clears
-# because the day changes — so a restart does not forget it within the day and nothing has to
-# remember to cancel it. (A sleeping timer would be lost on the next deploy, which happens
-# several times a day here.)
+# because the day changes, so nothing has to remember to cancel it.
+# A RESTART DOES FORGET IT (R-IV.1595(c); this comment said the opposite until build 12).
+# `_BREAKER` is a plain in-process dict, so a deploy or restart starts with the breaker clear,
+# and the first call after it goes to UW. If the account is still at its cap, that call is
+# refused with the same 429 body and the breaker trips again; the cost is one refused request
+# per restart, not a run of them.
 LIMIT_BODY_MARKER = "daily_request_limit_hit"
 BREAKER_TRIPPED = "ACCOUNT_DAILY_LIMIT"
 

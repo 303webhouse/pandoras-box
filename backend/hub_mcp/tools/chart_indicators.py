@@ -36,7 +36,9 @@ DESCRIPTION = (
     "present but >=1 indicator null — e.g. a short-history ticker with <200 bars "
     "has null SMA-200/EMA-200; see data.warnings[]); `stale` (freshest daily bar "
     "is not today's session during market hours); `unavailable` (no bars, UW "
-    "quota/circuit block, or error — never fabricated). When degraded, use the "
+    "quota/circuit block, or error — never fabricated). A FAILED call is not "
+    "\"no bars\": it carries data.not_ready = true, the reason, and "
+    "data.retry_after_s -- pull again after that. When degraded, use the "
     "non-null indicators and note the gap.\n\n"
     "Do NOT use for options structure (DAEDALUS / hub_get_options_chain), Market "
     "Profile levels (hub_get_market_profile), or flow (hub_get_flow_radar)."
@@ -47,6 +49,16 @@ def _summary(data: Dict[str, Any]) -> str:
     tkr = data.get("ticker", "?")
     if not data.get("bar_count"):
         w = data.get("warnings") or ["unavailable"]
+        if data.get("not_ready"):
+            # R-IV.1595(c): a FAILED call says so, with when to pull again -- never "no bars".
+            why = str(w[0])
+            if why.startswith("not ready: "):
+                why = why[len("not ready: "):]
+            if why.endswith("; pull again"):
+                why = why[:-len("; pull again")]
+            wait = data.get("retry_after_s")
+            return (f"{tkr} daily: not ready, pull again"
+                    + (f" in {wait} s" if isinstance(wait, int) else "") + f" ({why}).")
         return f"{tkr} daily: unavailable ({w[0]})."
 
     sma = data.get("sma") or {}
