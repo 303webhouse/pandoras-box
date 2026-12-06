@@ -1298,12 +1298,17 @@
       live.tide = r[0]; live.radar = r[1];
       paintFlow();
     });
-    Promise.all([R('/api/fear-price'), R('/api/crowd')]).then(function (r) {
-      live.fear = r[0]; live.crowd = r[1];
+    /* R-IV.1601(c)3-5: Fear, Crowd, Breadth and Themes say "Regular session closed" from the index
+       strip's session (regularClosed), so they paint only once the strip read has settled, as the
+       Levels screen already does. Painted first, they kept the in-session words (seen live 12-06
+       22:30Z: Breadth and Themes said "has stopped moving" while Fear, painted later, was right).
+       The strip is a stored read with no vendor call, so the wait is short. */
+    Promise.all([R('/api/fear-price'), R('/api/crowd'), ix]).then(function (r) {
+      live.fear = r[0]; live.crowd = r[1]; live.ix = r[2] || live.ix;
       paintFear();
     });
-    Promise.all([R('/api/stable/regime'), R('/api/stable/movers'), R('/api/stable/themes')]).then(function (r) {
-      live.breadth = r[0]; live.movers = r[1]; live.themes = r[2];
+    Promise.all([R('/api/stable/regime'), R('/api/stable/movers'), R('/api/stable/themes'), ix]).then(function (r) {
+      live.breadth = r[0]; live.movers = r[1]; live.themes = r[2]; live.ix = r[3] || live.ix;
       paintBreadth();
     });
     if (Date.now() - nextAt >= NEXT_TTL_MS - 5000) {   // same 5 s slack as the levels read

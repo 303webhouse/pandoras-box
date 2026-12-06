@@ -25,6 +25,7 @@ The payloads are made-up shapes of the routes; the prices are public index price
 import json
 import os
 import threading
+import time
 import http.server
 import socketserver
 from datetime import datetime, timezone, timedelta
@@ -140,6 +141,8 @@ STATE = {}
 
 def route(r):
     u = r.request.url.split('?')[0]
+    if STATE.get('slow_strip') and u.endswith('/api/stable/index-strip'):
+        return r.continue_()          # to the local server, which answers it 1.5 s late (H.do_GET)
     for key, path in ROUTES:
         if u.endswith(path):
             body = STATE.get(key)
@@ -160,8 +163,22 @@ class H(http.server.SimpleHTTPRequestHandler):
         path = p.split('?')[0].lstrip('/')
         return os.path.join(ROOT, 'v2.html' if path in ('', 'app') else path)
 
+    def do_GET(self):
+        # The strip answered late, so the other screens' reads arrive first (scenario H).
+        if self.path.split('?')[0] == '/api/stable/index-strip':
+            time.sleep(1.5)
+            body = json.dumps(STATE.get('index-strip')).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        return super().do_GET()
 
-srv = socketserver.TCPServer(('127.0.0.1', 0), H)
+
+srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
+srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = 'http://127.0.0.1:%d/' % srv.server_address[1]
 
@@ -310,6 +327,21 @@ with sync_playwright() as p:
     ctx, pg, errs = load(b, **dict(WEEKEND, **{'regime-strategy': strategy(ma=None)}))
     home = pg.evaluate(HOME)
     check('F no ma: settled line, no since line', SETTLED in home and 'Since then' not in home, home)
+    ctx.close()
+
+    # H. The strip answers LAST (seen live 12-06 22:30Z): the closed-session words still reach every
+    #    card that uses them, because those screens wait for the strip read.
+    ctx, pg, errs = load(b, slow_strip=True, **WEEKEND)
+    br = pg.evaluate(SCREEN, 4)
+    bc, tc = card(br, 'BREADTH'), card(br, 'THEMES')
+    check('H slow strip: breadth says regular session closed, not stopped moving',
+          'Regular session closed' in bc['text'] and 'stopped moving' not in bc['text'] and not bc['amber'], bc)
+    check('H slow strip: themes says regular session closed, not stopped moving',
+          'Regular session closed' in tc['text'] and 'stopped moving' not in tc['text'] and not tc['amber'], tc)
+    hf = pg.evaluate(HOME_FEAR)
+    check('H slow strip: home fear dated by its close', "as of Fri 12/4's close" in hf, hf)
+    check('H slow strip: home still carries the since line', SINCE_FRI in pg.evaluate(HOME), pg.evaluate(HOME))
+    check('H no page errors', not errs, errs)
     ctx.close()
 
     # G. A breadth reading sessions behind stays amber even with the market closed.

@@ -37,8 +37,8 @@ def check(n, c, x=''):
 # ── static checks ────────────────────────────────────────────────────────────────────────
 html = open(os.path.join(ROOT, 'v2.html'), encoding='utf-8').read()
 js = open(os.path.join(ROOT, 'assets', 'phone-v2', 'phone-v2.js'), encoding='utf-8').read()
-check('v2.html pins phone-v2.css at ?v=11 and phone-v2.js at ?v=12',
-      '/assets/phone-v2/phone-v2.css?v=11' in html and '/assets/phone-v2/phone-v2.js?v=12' in html)
+check('v2.html pins phone-v2.css at ?v=11 and phone-v2.js at ?v=13',
+      '/assets/phone-v2/phone-v2.css?v=11' in html and '/assets/phone-v2/phone-v2.js?v=13' in html)
 check('the phone script draws no plan card and no book panel',
       'planCard' not in js and 'bookPanel' not in js and 'riskRow' not in js)
 
