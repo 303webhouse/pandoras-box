@@ -355,8 +355,14 @@ async def test_the_dated_read_uses_THE_CARD_S_OWN_CALL_caller_tag_and_cache_key(
     monkeypatch.setattr(uw, "get_ohlc", _ohlc)
     monkeypatch.setattr(gov, "is_unavailable", lambda x: False)
     await bp.uw_dated_closes("SPY")
+    # Build 12 (R-IV.1595(c)) added name_failures=True to the card's own call, so a failure
+    # carries its reason. It is not part of get_ohlc's cache key (ticker|candle|lookback), so
+    # the read still costs no call the card does not already make.
     assert calls == [{"candle_size": "1d", "lookback_days": ci.LOOKBACK_DAYS,
-                      "caller": "chart_indicators"}], calls
+                      "caller": "chart_indicators", "name_failures": True}], calls
+    import inspect
+    src = inspect.getsource(uw.get_ohlc)
+    assert 'cache_key = f"{symbol}|{candle_size}|{lookback_days}"' in src
 
 
 @pytest.mark.asyncio
