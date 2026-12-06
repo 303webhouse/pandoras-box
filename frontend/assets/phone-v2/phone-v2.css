@@ -31,7 +31,10 @@ html.pv2-on.pp-open #pv2 { display: none !important; }
 /* R-IV.1597(b)1-2: which copy this is, and a fresh load, at the foot of Home. */
 #pv2 .pv2-foot { display: flex; flex-direction: column; gap: 8px; }
 #pv2 .pv2-ver { text-align: center; font-size: 12px; color: #8b98ad; }
+/* R-IV.1601(c)7: drawn like Classic view above it. The `#pv2 button` reset sets text-align left,
+   which this rule must override, or the word sits at the left edge of a full-width box. */
 #pv2 .pv2-reload {
+  display: flex; align-items: center; justify-content: center; width: 100%; text-align: center;
   min-height: 44px; font-size: 14px; color: #14b8a6; background: transparent;
   border: 1px solid #1b2745; border-radius: 10px; cursor: pointer;
 }

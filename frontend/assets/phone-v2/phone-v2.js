@@ -205,6 +205,29 @@
   }
   /* A stored session date (no clock): noon UTC is the same calendar day in New York. */
   function closeOf(day) { return day ? 'close of ' + ET_DAY.format(new Date(day + 'T12:00:00Z')) : ''; }
+
+  /* R-IV.1601(c): THE CLOSED-MARKET WORDS. A stored day without the comma ("Thu 12/3"); the
+     New York calendar day of an instant ("2026-12-04"); the next weekday after a stored day.
+     The server's calendar knows holidays and this one does not: nextWeekday names Monday after a
+     Friday even when Monday is a holiday (the next is Mon 2027-01-18). */
+  var ET_WD = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' });
+  var ET_YMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+  function dayWords(d) { return d ? ET_DAY.format(new Date(String(d).slice(0, 10) + 'T12:00:00Z')).replace(',', '') : ''; }
+  function etDate(iso) {
+    var t = Date.parse(isoUtc(iso));
+    return Number.isFinite(t) ? ET_YMD.format(new Date(t)) : null;
+  }
+  function nextWeekday(d) {
+    var t = new Date(String(d).slice(0, 10) + 'T12:00:00Z');
+    do { t = new Date(t.getTime() + 864e5); } while (t.getUTCDay() === 0 || t.getUTCDay() === 6);
+    return t.toISOString().slice(0, 10);
+  }
+  /* Closed is the server's own session from the index strip; unknown is NOT closed (the
+     desktop's rule), so a failed strip read keeps every card's in-session wording. */
+  function marketClosed() {
+    var s = live && live.ix && live.ix.market_session;
+    return !!s && s !== 'regular';
+  }
   /* The desktop's freshness bound for these reads (vintageChip freshBoundSec 900), in session only. */
   function staleInSession(p) {
     return p && p.market_session === 'regular' && Number(p.data_age_seconds) > 900;
@@ -262,7 +285,7 @@
   /* The regime word: /api/stable/regime-strategy, the Strategy card's own read and colours. */
   var RS_LIME = ['uptrend', 'melt_up', 'recovery'];
   var RS_VERMILION = ['breakdown', 'bear_market', 'bear_market_rally', 'crash_liquidation'];
-  function regimeView(s) {
+  function regimeView(s, ix) {
     if (!s) return { ok: false, why: 'The regime read failed.' };
     if (s.available === false) return { ok: false, why: s.unavailable_reason || 'No regime label is stored.' };
     if (!s.regime_label) return { ok: false, why: 'No regime label is stored.' };
@@ -276,19 +299,64 @@
       : RS_VERMILION.indexOf(s.regime_key) !== -1 ? '#ff5c33' : '#8b98ad';
     var r = s.ma200_row || {};
     var row = r.available && (r.side === 'ABOVE' || r.side === 'BELOW') && Number.isFinite(Number(r.pct)) ? r : null;
-    return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close), stale: stale };
+    /* R-IV.1601(c)1: WHAT IS SETTLED, AND WHAT HAPPENED SINCE. The run on a session's night settles
+       the session before it, so a Friday settles on Monday night and the whole weekend reads
+       Thursday. Whenever the newest completed session (the server's last_settled_session) is newer
+       than the newest settled bar, the card says so, and the 200-day sentence goes into the past
+       tense with its day. */
+    var nb = String(fr.newest_bar || s.settled_close || '').slice(0, 10);
+    var ls = String(fr.last_settled_session || '').slice(0, 10);
+    var settled = null, since = null;
+    if (nb && ls && nb < ls) {
+      var n = Number(lag);
+      settled = 'Settled through ' + dayWords(nb) + '. ' + (n > 1
+        ? n + ' sessions since, through ' + dayWords(ls) + ', are not settled yet.'
+        : dayWords(ls) + ' settles ' + ET_WD.format(new Date(nextWeekday(ls) + 'T12:00:00Z')) + ' night.');
+      since = row ? sinceLine(row, ix, ls) : null;
+    }
+    return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close), stale: stale,
+             settled: settled, since: since, settledDay: settled ? nb : null };
   }
-  function ma200Line(r) {
-    return 'SPY is ' + (r.side === 'BELOW' ? 'below' : 'above') + ' its 200-day line'
-      + (r.sessions != null ? ' for ' + r.sessions + ' session' + (r.sessions === 1 ? '' : 's') : '') + '.';
+  /* The one line computed from two numbers the phone already reads, marked unsettled: the 200-day
+     level the regime settled with (ma200_row.ma) and a later SPY close from the index strip. The
+     strip's `extra` is SPY's last price, frozen at the close once the session ends; while a newer
+     session is under way its `prior_close` is the newest completed session's close. A strip that is
+     degraded, flatlined or incoherent for SPY gives no line, never a guess. */
+  function laterClose(ix, day) {
+    if (!ix || ix.degraded || ix.flatline || (ix.incoherent || []).indexOf('SPY') !== -1) return null;
+    var row = (ix.indices || []).filter(function (x) { return x.symbol === 'SPY'; })[0];
+    if (!row) return null;
+    var stripDay = etDate(row.as_of || ix.as_of);
+    if (!stripDay) return null;
+    var px = stripDay === day && ix.market_session && ix.market_session !== 'regular' ? Number(row.extra)
+      : stripDay > day ? Number(row.prior_close) : NaN;
+    return Number.isFinite(px) && px > 0 ? px : null;
+  }
+  function sinceLine(r, ix, day) {
+    var ma = Number(r.ma), px = laterClose(ix, day);
+    if (!(ma > 0) || px == null) return null;
+    var p = (px / ma - 1) * 100, a = Math.abs(p).toFixed(1);
+    return 'Since then: SPY closed ' + dayWords(day) + ' at ' + px.toFixed(2) + ', '
+      + (a === '0.0' ? 'at that line' : 'about ' + a + '% ' + (p < 0 ? 'BELOW' : 'ABOVE') + ' that line') + ' (not yet settled).';
+  }
+  function ma200Line(r, asOf) {
+    var side = r.side === 'BELOW' ? 'below' : 'above';
+    var run = r.sessions != null ? ' for ' + r.sessions + ' session' + (r.sessions === 1 ? '' : 's') : '';
+    return asOf ? 'At the ' + dayWords(asOf) + ' close, SPY was ' + side + ' its 200-day line' + run + '.'
+      : 'SPY is ' + side + ' its 200-day line' + run + '.';
+  }
+  /* The settled line and the since line, under the 200-day sentence (Home and Market alike). */
+  function settleLines(v) {
+    return (v.settled ? '<span class="pv2-say pv2-settled">' + esc(v.settled) + '</span>' : '')
+      + (v.since ? '<span class="pv2-say pv2-since">' + esc(v.since) + '</span>' : '');
   }
   function regimeCard(v) {
     if (!v.ok) return noDataCard('THE MARKET', v.why);
     var r = v.row;
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">THE MARKET</span>'
       + '<span class="pv2-word pv2-orbit" style="color:' + v.color + '">' + esc(v.word) + '</span>'
-      + (r ? '<span class="pv2-say">' + esc(ma200Line(r)) + '</span>' : '') + '</div>'
-      + (r ? '<div class="pv2-split"><span class="pv2-q">SPY vs its 200-day</span><span class="pv2-mono '
+      + (r ? '<span class="pv2-say">' + esc(ma200Line(r, v.settledDay)) + '</span>' : '') + settleLines(v) + '</div>'
+      + (r ? '<div class="pv2-split"><span class="pv2-q">SPY vs its 200-day' + (v.settledDay ? ', ' + esc(dayWords(v.settledDay)) : '') + '</span><span class="pv2-mono '
         + (r.side === 'BELOW' ? 'pv2-down' : 'pv2-up') + '" style="font-size:20px">' + signed(Number(r.pct), 1) + '%</span></div>' : '')
       + ageLine(v, v.age) + '</section>';
   }
@@ -308,7 +376,11 @@
     });
     var spy = rows.filter(function (r) { return r.sym === 'SPY'; })[0];
     if (!spy) return { ok: false, why: 'There is no trustworthy SPY reading.' };
-    return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: ix.market_session === 'regular', stale: stale };
+    var open = ix.market_session === 'regular';
+    /* R-IV.1601(c)2: the chip carries its own day, so it cannot be read with the regime's date. */
+    var t = Date.parse(isoUtc(ix.as_of));
+    var day = open ? 'today' : Number.isFinite(t) ? ET_WD.format(new Date(t)) : null;
+    return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: open, day: day, stale: stale };
   }
   function indexCard(v) {
     if (!v.ok) return noDataCard('INDEXES', v.why);
@@ -325,6 +397,10 @@
 
   /* Sectors vs SPY: each sector's last 1-day % minus SPY's (v2.js renderSectorBars). */
   function sectorView(d, ix) {
+    /* R-IV.1601(c)5: with the market closed the 1-day sector read has no series by design: say
+       "Closed, no reading" (the tide's own wording style), not "unavailable". */
+    var closed = d && d.market_session != null ? d.market_session !== 'regular' : marketClosed();
+    if ((!d || !d.sectors || d.degraded) && closed) return { ok: false, closed: true };
     if (!d || !d.sectors || d.degraded) return { ok: false, why: 'The sector feed is unavailable.' };
     var stale = staleInSession(d) ? staleOf(d, 'late during the session') : null;
     var spyRow = ix && (ix.indices || []).filter(function (r) { return r.symbol === 'SPY'; })[0];
@@ -346,6 +422,11 @@
       age: Number.isFinite(lastTs) ? ageOf(new Date(lastTs).toISOString()) : null, mixed: mixed, stale: stale };
   }
   function sectorCard(v) {
+    if (v.closed) {
+      return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
+        + '<span class="pv2-word pv2-state" style="color:#8b98ad">CLOSED</span>'
+        + '<span class="pv2-say">No reading while the market is closed. The sectors read again at the open.</span></div></section>';
+    }
     if (!v.ok) return noDataCard('SECTORS VS SPY', v.why);
     var top = v.rows[0], bot = v.rows[v.rows.length - 1];
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
@@ -560,10 +641,12 @@
       + spark(v.s2.spark, 300, 40)
       + '<span class="pv2-ends"><span>' + (n ? n + ' sessions ago' : '') + '</span><span>2s10s</span></span>'
       + '<div class="pv2-chips">' + spreadChip('2s10s', v.s2) + spreadChip('3m10s', v.s3) + '</div>'
-      + '<span class="pv2-age pv2-mono">' + esc('FRED, as of ' + fredDay(v.asOf)) + '</span></section>';
+      /* R-IV.1601(c)6: the date of the value shown. 2s10s is FRED's own spread series (T10Y2Y),
+         whose newest print can be a day newer than the tenor levels on the Yields card above. */
+      + '<span class="pv2-age pv2-mono">' + esc('FRED\'s 2s10s series, as of ' + fredDay(v.s2.as_of || v.asOf)) + '</span></section>';
   }
 
-  /* USD CARRY: DXY and AUD/JPY, the desktop tile's two rows (loadFx). */
+  /* USD CARRY: the dollar index and whatever other rows the FX read serves (loadFx). */
   function fxView(f) {
     if (!f) return { ok: false, why: 'The FX read failed.' };
     if (f.degraded) return { ok: false, why: 'The FX feed reports itself degraded.' };
@@ -582,7 +665,9 @@
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">USD CARRY · DOLLAR INDEX</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + Number(d.level).toFixed(2) + '</span>'
       + '<span class="pv2-say pv2-mono ' + upDown(d.day_change_pct) + '">' + pct(d.day_change_pct) + '</span></span>'
-      + '<span class="pv2-say">The dollar, and AUD/JPY as the carry-trade gauge.</span></div>'
+      /* R-IV.1601(c)6: name only what the card shows (the FX read serves DXY and USDJPY today). */
+      + '<span class="pv2-say">' + esc('The dollar index' + (v.others.length
+        ? ', with ' + v.others.slice(0, 3).map(function (r) { return r.symbol; }).join(', ') : '') + '.') + '</span></div>'
       + spark((d.series || []).map(function (p) { return p.value; }), 300, 36)
       + (v.others.length ? '<div class="pv2-chips">' + v.others.slice(0, 3).map(function (r) {
         return '<span class="pv2-chip pv2-mono">' + esc(r.symbol) + ' ' + Number(r.level).toFixed(2)
@@ -638,7 +723,12 @@
              basis: fixText(m.headline_basis), gaps: gaps, curve: cv.label ? fixText(cv.label) : null,
              skew: sk.pct_label ? fixText(sk.pct_label) : null,
              move: em.available !== false && em.value ? (em.approx ? '≈ ' : '') + fixText(em.value) : null,
-             moveDays: em.days ? fixText(em.days) : '', age: ageOf(m.as_of) };
+             moveDays: em.days ? fixText(em.days) : '', age: ageOf(m.as_of), settled: m.settled_close || null };
+  }
+  /* R-IV.1601(c)3: the read's age is the fetch, not the data. With the market closed the card
+     says the day of the close its figures come from ("as of Fri 12/4's close"). */
+  function fearAge(v) {
+    return marketClosed() && v.settled ? 'as of ' + dayWords(v.settled) + '\'s close' : v.age;
   }
   /* Implied minus realized, per index: centred bars, CHEAP left and RICH right (the desktop's
      ±10-point scale). An index with no reading keeps its row and says so. */
@@ -670,7 +760,7 @@
       + (chips.length ? '<div class="pv2-chips">' + chips.map(function (c) {
         return '<span class="pv2-chip pv2-mono">' + esc(c) + '</span>';
       }).join('') + '</div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'implied minus 20-day realized') + '</span></section>';
+      + '<span class="pv2-age pv2-mono">' + esc((fearAge(v) ? fearAge(v) + ' · ' : '') + 'implied minus 20-day realized') + '</span></section>';
   }
 
   var CROWD_PLOT = { 'FUTURES': function (p) { return p; }, 'PUT/CALL': function (p) { return 100 - p; } };
@@ -716,7 +806,7 @@
       + (si && si.value != null ? '<div class="pv2-chips"><span class="pv2-chip pv2-mono">'
         + esc((si.symbol ? si.symbol + ' ' : '') + 'short interest ' + si.value + ' days to cover')
         + (si.crowded_short === true ? ' · CROWDED SHORT' : '') + '</span></div>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc((v.age ? v.age + ' · ' : '') + 'context, not a signal'
+      + '<span class="pv2-age pv2-mono">' + esc((marketClosed() ? 'market closed · ' : v.age ? v.age + ' · ' : '') + 'context, not a signal'
         + (si && si.attribution ? ' · short interest: ' + fixText(si.attribution) : '')) + '</span></section>';
   }
   /* Home's "What options charge": the fear word, its basis, and the crowd beside it. */
@@ -728,7 +818,7 @@
     return '<span class="pv2-word ' + (isStateWord(fv.word) ? 'pv2-state' : 'pv2-orbit') + '" style="color:' + fv.color + '">' + esc(fv.word) + '</span>'
       + '<span class="pv2-say">' + esc(fv.basis) + '</span>'
       + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
-      + '<span class="pv2-age pv2-mono">' + esc(fv.age || '') + '</span>';
+      + '<span class="pv2-age pv2-mono">' + esc(fearAge(fv) || '') + '</span>';
   }
 
   /* ── Breadth and Leaders (piece 5, R-IV.1566(e)5) ─────────────────────────────────────────
@@ -747,11 +837,14 @@
     if (!Number.isFinite(v50)) return { ok: false, why: 'The breadth read has no 50-day figure.' };
     var lag = rg.anchor_lag && rg.anchor_lag.sessions_behind;
     var day = fredDay(rg.metrics_date) || 'an unknown day';
+    /* R-IV.1601(c)4: with the market closed a feed that does not move is not a fault. A reading
+       sessions behind stays amber; a current one says "market closed" in the plain age line. */
+    var closed = marketClosed();
     var stale = lag != null && Number(lag) > 0 ? 'as of ' + day + ', ' + lag + ' session' + (Number(lag) === 1 ? '' : 's') + ' old'
-      : rg.flatline ? 'as of ' + day + ' · the feed has stopped moving'
+      : rg.flatline && !closed ? 'as of ' + day + ' · the feed has stopped moving'
       : rg.degraded_reason ? 'as of ' + day + ' · ' + fixText(rg.degraded_reason) : null;
     return { ok: true, b: b, v50: v50, total: b.total, word: rg.regime_label ? fixText(rg.regime_label) : null,
-             day: rg.metrics_date, stale: stale };
+             day: rg.metrics_date, stale: stale, closed: closed };
   }
   /* Fill bars from zero to 100, with the half-way mark (the desktop breadth gauges). */
   function fillBars(rows) {
@@ -781,7 +874,7 @@
       + '<span class="pv2-chip pv2-mono">52-week highs <span class="pv2-up">' + n_(b.new_high_52w) + '</span> · lows <span class="pv2-down">' + n_(b.new_low_52w) + '</span></span>'
       + '<span class="pv2-chip pv2-mono">Up 3%+ <span class="pv2-up">' + n_(b.up_3) + '</span> · down 3%+ <span class="pv2-down">' + n_(b.down_3) + '</span></span>'
       + '</div>'
-      + ageLine(v, closeOf(v.day)) + '</section>';
+      + ageLine(v, closeOf(v.day) + (v.closed ? ' · market closed' : '')) + '</section>';
   }
 
   /* Movers: the job runs every 10 minutes in the session with a 30-minute bound (job_status
@@ -789,12 +882,18 @@
   var MOVERS_LATE_S = 30 * 60;
   function moversView(m) {
     if (!m) return { ok: false, why: 'The movers read failed.' };
-    if (m.degraded) return { ok: false, why: 'The movers feed reports itself degraded.' };
+    /* R-IV.1601(c)5: the server marks movers degraded on age alone (older than 30 minutes, any
+       session: services/read_only/stable.py get_movers), so with the market closed the last list
+       is shown, dimmed, with its date and age. In the session, degraded is still NO DATA. */
+    var closed = m.market_session != null ? m.market_session !== 'regular' : marketClosed();
+    if (m.degraded && !closed) return { ok: false, why: 'The movers feed reports itself degraded.' };
     var up = (m.gainers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     var dn = (m.losers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     if (!up.length && !dn.length) return { ok: false, why: 'No movers have been collected yet.' };
     var late = m.market_session === 'regular' && Number(m.data_age_seconds) > MOVERS_LATE_S;
-    var stale = m.flatline ? staleOf(m, 'the feed has stopped moving') : late ? staleOf(m, 'late during the session') : null;
+    var hrs = Number(m.data_age_seconds) / 3600;
+    var stale = m.degraded ? staleOf(m, (Number.isFinite(hrs) ? Math.round(hrs) + ' h old · ' : '') + 'market closed, the last list')
+      : m.flatline ? staleOf(m, 'the feed has stopped moving') : late ? staleOf(m, 'late during the session') : null;
     return { ok: true, up: up.slice(0, 3), dn: dn.slice(0, 3), age: ageOf(m.as_of), open: m.market_session === 'regular', stale: stale };
   }
   function moverLine(x) {
@@ -828,8 +927,9 @@
       .sort(function (a, b) { return (a.rank || 999) - (b.rank || 999); });
     if (!rows.length) return { ok: false, why: 'There is no theme snapshot.' };
     var day = fredDay(t.date) || 'an unknown day';
-    return { ok: true, rows: rows.slice(0, 5), count: t.count != null ? t.count : rows.length, day: t.date,
-             stale: t.flatline ? 'as of ' + day + ' · the nightly ranking has stopped moving' : null };
+    var closed = marketClosed();   // R-IV.1601(c)4, as Breadth
+    return { ok: true, rows: rows.slice(0, 5), count: t.count != null ? t.count : rows.length, day: t.date, closed: closed,
+             stale: t.flatline && !closed ? 'as of ' + day + ' · the nightly ranking has stopped moving' : null };
   }
   function themesCard(v) {
     if (!v.ok) return noDataCard('THEMES', v.why);
@@ -844,7 +944,7 @@
           + '<span class="pv2-mono pv2-tk">' + (x.score != null ? Math.round(Number(x.score)) : '—') + '</span>'
           + '<span class="pv2-mono pv2-small ' + (d == null ? '' : upDown(d)) + '">' + (d == null || !Number.isFinite(d) ? '·' : signed(d, 1)) + '</span></div>';
       }).join('') + '</div>'
-      + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + ' · score out of 100, change since the night before') + '</section>';
+      + ageLine(v, 'nightly ranking, ' + closeOf(v.day) + (v.closed ? ' · market closed' : '') + ' · score out of 100, change since the night before') + '</section>';
   }
 
   /* ── Levels (piece 6, R-IV.1566(e)6) ──────────────────────────────────────────────────────
@@ -1098,21 +1198,22 @@
   /* Home's "The Market" answer: the regime word or NO DATA, then what is current. */
   function homeMarket(rv, iv, sv) {
     var chips = [];
-    if (iv.ok) chips.push('<span class="pv2-chip pv2-mono ' + upDown(iv.spy) + '">SPY ' + signed(iv.spy, 2) + '%</span>');
+    if (iv.ok) chips.push('<span class="pv2-chip pv2-mono ' + upDown(iv.spy) + '">SPY ' + signed(iv.spy, 2) + '%'
+      + (iv.day ? ' ' + esc(iv.day) : '') + '</span>');
     if (sv.ok) chips.push('<span class="pv2-chip pv2-mono">' + sv.beating + ' of ' + sv.rows.length + ' sectors beat SPY</span>');
     return (rv.ok
         ? '<span class="pv2-word pv2-orbit' + (rv.stale ? ' pv2-dimmed' : '') + '" style="color:' + rv.color + '">' + esc(rv.word) + '</span>'
-          + (rv.row ? '<span class="pv2-say">' + esc(ma200Line(rv.row)) + '</span>' : '')
+          + (rv.row ? '<span class="pv2-say">' + esc(ma200Line(rv.row, rv.settledDay)) + '</span>' : '') + settleLines(rv)
         : '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">' + esc(rv.why) + '</span>')
       + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '')
       + (rv.ok && rv.stale ? '<span class="pv2-age pv2-mono pv2-staleage">' + esc('regime ' + rv.stale) + '</span>'
-        : '<span class="pv2-age pv2-mono">' + esc(rv.ok ? rv.age : (iv.ok ? 'prices ' + iv.age : '')) + '</span>');
+        : '<span class="pv2-age pv2-mono">' + esc(rv.ok ? (rv.age ? 'regime as of the ' + rv.age : '') :(iv.ok ? 'prices ' + iv.age : '')) + '</span>');
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
                fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null, prior: null };
   function paintMarket() {
-    var rv = regimeView(live.strat), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
+    var rv = regimeView(live.strat, live.ix), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', regimeCard(rv) + indexCard(iv) + sectorCard(sv));
