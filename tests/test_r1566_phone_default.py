@@ -108,8 +108,15 @@ with sync_playwright() as p:
     text = pg.evaluate(TEXT)
     check('phone, no flag: nothing says "Not wired yet" (the prior-day card is wired since build 9)',
           text.count('Not wired yet') == 0, text.count('Not wired yet'))
-    check('phone, no flag, every read failing: no figure anywhere on the view (no digit at all)', not re.search(r'\d', text),
-          re.findall(r'.{0,20}\d.{0,20}', text)[:5])
+    # R-IV.1597(b)1: Home's foot names the copy ("Phone view 11 · loaded Sun 1:05 AM"). That is the
+    # page's identity, not a market figure, so exactly that one line is set aside -- and only
+    # in its exact form -- before the no-digit rule is read over everything else.
+    ver_re = r'^Phone view \d+ · loaded (Sun|Mon|Tue|Wed|Thu|Fri|Sat) (1[0-2]|[1-9]):[0-5]\d (AM|PM)$'
+    ver_lines = [l for l in text.splitlines() if re.match(ver_re, l.strip())]
+    check('phone, no flag: exactly one version line, in its exact form', len(ver_lines) == 1, ver_lines)
+    rest = '\n'.join(l for l in text.splitlines() if not re.match(ver_re, l.strip()))
+    check('phone, no flag, every read failing: no figure anywhere on the view (no digit at all)', not re.search(r'\d', rest),
+          re.findall(r'.{0,20}\d.{0,20}', rest)[:5])
     check('phone, no flag: no MOCK or SAMPLE stamp', 'MOCK' not in text and 'SAMPLE' not in text)
     check('phone, no flag: no Plan screen or pill', 'PLAN' not in text.upper(), [l for l in text.splitlines() if 'PLAN' in l.upper()])
     check('phone: no text under 12px', not pg.evaluate(SMALL), pg.evaluate(SMALL))
