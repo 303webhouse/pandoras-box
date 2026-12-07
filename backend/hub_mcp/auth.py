@@ -83,6 +83,68 @@ class AllowlistedGitHubTokenVerifier(GitHubTokenVerifier):
         return access
 
 
+# R-IV.1595(f), build 14: the redirect allowlist in LOG MODE. These are the four client redirect
+# addresses the /register proposal (20261205-0600Z) named. Nothing here is enforced: the proxy is
+# still built WITHOUT allowed_client_redirect_uris, so every address is accepted exactly as before.
+# What changes is that each address a client registers or asks to be sent back to is logged --
+# scheme, host and path only, never the query, a client id or a secret -- with whether this list
+# WOULD have accepted it. The two claude.* callbacks are not confirmed; the log is how they get
+# confirmed before any enforce step, which needs its own ruling and Nick's word.
+# A loopback pattern with no port matches any port (RFC 8252 s7.3, the library's own rule).
+REDIRECT_ALLOWLIST_PROPOSED: tuple[str, ...] = (
+    "https://claude.ai/api/mcp/auth_callback",
+    "https://claude.com/api/mcp/auth_callback",
+    "http://localhost",
+    "http://127.0.0.1",
+)
+REDIRECT_LOG_TAG = "[mcp-redirect-log]"
+
+
+def _redirect_shape(uri) -> tuple[str, str, str]:
+    """(scheme, host, path) of a redirect address -- the only parts ever logged."""
+    from urllib.parse import urlparse
+    try:
+        p = urlparse(str(uri))
+        return (p.scheme or "-")[:16], (p.hostname or "-")[:120], (p.path or "/")[:160]
+    except ValueError:
+        return "-", "unparseable", "-"
+
+
+def would_match(uri) -> bool:
+    """Whether the proposed list would accept this address, by the library's own matcher."""
+    from fastmcp.server.auth.redirect_validation import matches_allowed_pattern
+    s = str(uri)
+    return any(matches_allowed_pattern(s, pat) for pat in REDIRECT_ALLOWLIST_PROPOSED)
+
+
+def log_redirect(event: str, uri) -> None:
+    """One log line per redirect address. Never raises: logging must not break a sign-in."""
+    try:
+        if uri is None:
+            logger.info("%s %s redirect=none-given (the client's registered default is used)",
+                        REDIRECT_LOG_TAG, event)
+            return
+        scheme, host, path = _redirect_shape(uri)
+        logger.info("%s %s scheme=%s host=%s path=%s would_match=%s",
+                    REDIRECT_LOG_TAG, event, scheme, host, path, would_match(uri))
+    except Exception:                                                # noqa: BLE001
+        logger.warning("%s %s could not be logged", REDIRECT_LOG_TAG, event)
+
+
+class RedirectLoggingOAuthProxy(OAuthProxy):
+    """OAuthProxy that logs every client redirect address at /register and at authorize, then
+    does exactly what OAuthProxy does. Log mode only (R-IV.1595(f) step 1)."""
+
+    async def register_client(self, client_info):
+        for uri in (getattr(client_info, "redirect_uris", None) or []):
+            log_redirect("register", uri)
+        return await super().register_client(client_info)
+
+    async def authorize(self, client, params):
+        log_redirect("authorize", getattr(params, "redirect_uri", None))
+        return await super().authorize(client, params)
+
+
 def build_oauth_provider() -> Optional[OAuthProxy]:
     """Build the OAuthProxy for GitHub, or return None if env vars are unset.
 
@@ -117,7 +179,7 @@ def build_oauth_provider() -> Optional[OAuthProxy]:
         required_scopes=["user"],
         cache_ttl_seconds=300,
     )
-    proxy = OAuthProxy(
+    proxy = RedirectLoggingOAuthProxy(
         upstream_authorization_endpoint="https://github.com/login/oauth/authorize",
         upstream_token_endpoint="https://github.com/login/oauth/access_token",
         upstream_client_id=client_id,
