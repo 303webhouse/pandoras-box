@@ -7738,6 +7738,12 @@ function viewRow(r) {
     prov: String(r.provenance || 'UNKNOWN').toUpperCase(),
     basisIncomplete: r.basis_incomplete_reason || null,
     bucket: r.strategy_tag || null,
+    // R-IV.1608(e): what the Positions panel needs to draw several buys of one thing as one line.
+    // `direction` separates a long from a short of the same instrument; `entry_price` is the
+    // unsigned per-unit entry the Book drawer shows (R-IV.1181(b)); `entry_date` dates a piece.
+    side: String(r.direction || '').toUpperCase(),
+    entry: bkNum(r.entry_price),
+    opened: r.entry_date ? String(r.entry_date).slice(0, 10) : null,
     stopType: r.stop_type || null, stopLevel: bkNum(r.stop_loss),
     invalidation: r.invalidation || null,
     timeStop: r.time_stop ? String(r.time_stop).slice(0, 10) : null,
@@ -8553,7 +8559,10 @@ const X = (function () {
   // The honesty rules carried over, each cited where it is kept below: R-IV.662(c)/668(c),
   // R-IV.1262(b)3, R-IV.719(c), R-IV.726, R-IV.697, R-IV.704(b) and R-IV.550.
   const pq = { view: 'open', acctF: null, sortK: 'days', sortD: 1, noPrice: null, info: false, glance: false,
-    earn: {}, earnState: 'idle', earnSeq: -1, openSeq: 0, lastWide: null, folds: pqLoadFolds() };
+    earn: {}, earnState: 'idle', earnSeq: -1, openSeq: 0, lastWide: null, folds: pqLoadFolds(),
+    // R-IV.1608(e)6: which combined lines are unfolded. Folded is the default and NOTHING is
+    // remembered: memory only, emptied each time the panel opens.
+    unfold: new Set() };
 
   // A folded group is REMEMBERED per account, in localStorage, inside try/catch: a private window
   // or blocked storage must cost the memory, never the panel.
@@ -8585,7 +8594,8 @@ const X = (function () {
   const pqMark = (v) => (Math.abs(v) >= 1 ? v.toFixed(2) : String(Number(v.toFixed(4)) < 0.01 ? Number(v.toFixed(4)) : v.toFixed(2)));
   const pqName = (key) => (key ? acctName(key) : 'Unattributed');
   const pqBal = (key) => (st.cb.balances || []).find((a) => a && a.account_name === key) || null;
-  const pqOpenIn = (key) => BK.open.rows.filter((p) => key == null || p.account === key).length;
+  // R-IV.1608(e)9: "N open" counts the LINES drawn, so it matches the list under it.
+  const pqOpenIn = (key) => pqLines(BK.open.rows.filter((p) => key == null || p.account === key)).length;
 
   // ── header (d)1 ──
   function pqAgeWords(short) {
@@ -8608,6 +8618,7 @@ const X = (function () {
     return `<div class="pq-info" role="note">
       <p>Live from the hub: your open book, marks with their status, lot-derived P&amp;L, provenance, lots, legs, the closed history and cash. Stops, invalidations, time stops and tags read “not captured yet”: the columns exist and nothing can write to them. Sleeve ceilings and roll chains have no source, so nothing is drawn for them.</p>
       ${X.ladder()}${X.buckets()}
+      <p>Several buys of the same thing in the same account show as ONE line; tap it to see each buy. Its “avg” is the hub’s plain weighted average of the entry prices (total cost ÷ total quantity), not the broker’s tax-lot figure.</p>
       <p>This row’s own <code>broker_ref</code> field is not read: it is empty on every open position, while the lots behind them are not. The evidence lives at the fill.</p>
       ${X.missing()}
       <ul class="pq-gx">${PQ_GAPS_MORE.map((g) => '<li>' + X.esc(g) + '</li>').join('')}</ul></div>`;
@@ -8644,14 +8655,21 @@ const X = (function () {
   }
 
   // ── tab row (d)3 ──
+  // R-IV.1608(e)9: the account filter picks PIECES (a line never spans accounts); the no-price
+  // filter picks LINES -- a combined line matches when any of its pieces has no price, and then
+  // it is drawn whole, priced pieces included.
   function pqRows() {
     let rows = BK.open.rows;
     if (pq.acctF) rows = rows.filter((p) => p.account === pq.acctF);
-    if (pq.noPrice != null) rows = rows.filter((p) => p.mark == null && (pq.noPrice === '*' || (p.account || '') === pq.noPrice));
+    if (pq.noPrice != null) {
+      const keep = new Set(pqLines(rows).filter((L) => pqPieces(L).some((p) => p.mark == null)
+        && (pq.noPrice === '*' || (L.account || '') === pq.noPrice)).map(pqKey));
+      rows = rows.filter((p) => keep.has(pqKey(p)));
+    }
     return rows;
   }
   function pqTabs() {
-    const n = BK.open.status === 'ok' ? pqRows().length : null;
+    const n = BK.open.status === 'ok' ? pqLines(pqRows()).length : null;
     const tab = (k, label, count) => `<button type="button" role="tab" data-pq-view="${k}" aria-selected="${pq.view === k}">${label}${count != null ? ' <span>' + count + '</span>' : ''}</button>`;
     // + ADD POSITION opens the Book module's own form (exposed, not duplicated).
     const add = mq.matches ? '<button type="button" class="pq-addp" data-pq-add aria-label="Add position">+</button>'
@@ -8677,6 +8695,101 @@ const X = (function () {
       return (c * d) || tie(a, b);
     });
   }
+  // ── R-IV.1608(e): one line per instrument per account ──
+  // Nick, 12-07: "Why is it showing my VTI position as three separate positions? I just want to
+  // see the combined position/cost basis". Each buy is its own stored row, so the page combines
+  // them for display ONLY (#42): no stored row changes, and the sums are done here.
+  // The SAME INSTRUMENT is: shares -- ticker and side; options -- ticker, structure, strikes,
+  // expiry and side. Never across accounts, never shares with options.
+  function pqKey(p) {
+    const tk = String(p.ticker || '').toUpperCase(), side = p.side || '';
+    return pqWhat(p) === 'Shares' ? [p.account || '', tk, 'S', side].join('|')
+      : [p.account || '', tk, 'O', String(p.structure || '').toLowerCase(), p.strikes || '', p.expiry || '', side].join('|');
+  }
+  const pqPieces = (L) => (L && L.line ? L.pieces : [L]);
+  // A line with one piece IS that piece, drawn exactly as before (e)7.
+  function pqLines(rows) {
+    const by = new Map();
+    rows.forEach((p) => { const k = pqKey(p); if (!by.has(k)) by.set(k, []); by.get(k).push(p); });
+    return [...by.entries()].map(([k, ps]) => (ps.length === 1 ? ps[0] : pqCombine(k, ps)));
+  }
+  // The dot is the WEAKEST provenance among the pieces (e)5. An unknown code ranks with
+  // "reported", as provInfo draws it.
+  const PQ_PROV_RANK = { UNKNOWN: 0, PRINCIPAL_REPORTED: 1, SCREEN_VERIFIED: 2, IMPORTED: 3, BROKER_VERIFIED: 4 };
+  const pqProvRank = (c) => (c in PQ_PROV_RANK ? PQ_PROV_RANK[c] : 1);
+  // Average cost (e)4: total cost over total quantity, from each piece's entry price. It is the
+  // hub's plain weighted average, labelled "avg", not the broker's tax-lot figure. Any gap
+  // gives "avg —" with the reason, never an average over some of the pieces.
+  function pqAvg(ps) {
+    if (ps.some((p) => p.qty == null)) return { txt: 'avg —', why: 'A piece’s open quantity is unknown, so there is no total to divide by.' };
+    const noEntry = ps.filter((p) => p.entry == null).length;
+    if (noEntry) return { txt: 'avg —', why: noEntry + ' of ' + ps.length + ' pieces carry no entry price, so no average is shown.' };
+    const credit = ps.map((p) => p.cost != null && p.cost < 0);
+    if (credit.some(Boolean) && !credit.every(Boolean)) return { txt: 'avg —', why: 'Some pieces were paid for and some were opened for a credit, so one average would mix the two.' };
+    const q = ps.reduce((s, p) => s + p.qty, 0);
+    if (!q) return { txt: 'avg —', why: 'The pieces’ open quantities sum to zero.' };
+    const avg = ps.reduce((s, p) => s + p.entry * p.qty, 0) / q;
+    return { txt: 'avg ' + (credit[0] ? 'credit ' : '') + pqMark(avg), why: 'The hub’s plain weighted average of the entry prices (total cost ÷ total quantity), not the broker’s tax-lot figure.' };
+  }
+  function pqCombine(key, ps) {
+    const L = Object.assign({}, ps[0], { line: true, key: key, pieces: ps, id: null, pid: null, bucket: null, opened: null });
+    const miss = (f) => ps.filter((p) => p[f] == null);
+    // QTY (e)3: the sum of open_quantity, or the amber "unknown" -- never a partial sum.
+    const nq = miss('qty');
+    L.qty = nq.length ? null : ps.reduce((s, p) => s + p.qty, 0);
+    L.qtyWhy = nq.length + ' of ' + ps.length + ' pieces have no open quantity, so no total is shown. ' + (nq[0] ? nq[0].qtyWhy : '');
+    // P&L (e)3: the sum ONLY when every piece has one.
+    const np = miss('pnl');
+    L.pnl = np.length ? null : ps.reduce((s, p) => s + p.pnl, 0);
+    L.pnlWhy = np.length + ' of ' + ps.length + ' pieces have no P&L, so no sum is shown' + (np[0] && np[0].pnlWhy ? ': ' + np[0].pnlWhy : '.');
+    L.prov = ps.map((p) => p.prov).reduce((w, c) => (pqProvRank(c) < pqProvRank(w) ? c : w));
+    // MARK and AGE (e)3: the OLDEST mark among the pieces, amber if any piece is amber. A piece
+    // with no price makes the line "no price"; a piece whose age is unknown makes it "age unknown".
+    const nm = miss('mark');
+    const ages = ps.map((p) => ({ p: p, a: X.markAge(p), i: X.ageInfo(p) }));
+    const unk = ages.find((x) => !x.a);
+    const oldest = ages.filter((x) => x.a).sort((x, y) => Date.parse(x.a.iso) - Date.parse(y.a.iso))[0];
+    if (nm.length) {
+      L.mark = null; L.markAsOf = null; L.priceAt = null;
+      L.markWhy = nm.length + ' of ' + ps.length + ' pieces have no price' + (nm[0].markWhy ? ': ' + nm[0].markWhy : '.');
+      L.ageLine = { txt: '—', amber: false, why: 'A piece has no price, so there is no age to show.' };
+    } else if (unk) {
+      L.mark = unk.p.mark; L.markAsOf = null; L.priceAt = null;
+      L.ageLine = { txt: 'age unknown', amber: true, why: 'A piece’s price has no time from the hub. ' + unk.i.why };
+    } else {
+      L.mark = oldest.p.mark; L.markAsOf = oldest.a.iso; L.priceAt = null;
+      L.ageLine = { txt: oldest.i.txt, amber: ages.some((x) => x.i.amber), words: oldest.i.words,
+        why: 'The oldest mark among ' + ps.length + ' pieces. ' + oldest.i.why + (ages.some((x) => x.i.amber) ? ' At least one piece’s mark is not current.' : '') };
+    }
+    L.avg = pqAvg(ps);
+    L.whatLine = pqWhat(L) + ' · ' + ps.length + (L.side === 'SHORT' ? ' sells' : ' buys') + ' · ' + L.avg.txt;
+    return L;
+  }
+  // A piece, unfolded, says what makes it a piece: its own cost, bucket and date (e)6.
+  function pqPieceWhat(p) {
+    return ['cost ' + (p.cost == null ? '—' : X.usd(p.cost)), p.bucket ? 'bucket ' + p.bucket : 'no bucket',
+      p.opened ? 'opened ' + pqMonD(p.opened) : 'no date'].join(' · ');
+  }
+  function pqLineRow(L) {
+    const open = pq.unfold.has(L.key), a = L.ageLine;
+    return `<tr class="pp-row pq-row pq-line" data-pq-line="${X.esc(L.key)}" aria-expanded="${open}">`
+      + `<td class="pq-tk">${pqDot(L)}<b>${X.esc(L.ticker)}</b><span class="pq-chev" aria-hidden="true">${open ? '⌄' : '›'}</span></td>`
+      + `<td class="pq-what" title="${X.esc(L.whatLine + ' — ' + L.avg.why)}">${X.esc(L.whatLine)}</td>`
+      + `<td class="pp-num">${X.qtyCell(L)}</td><td class="pp-num">${pqMarkCell(L)}</td>`
+      + `<td class="pp-num pq-age${a.amber ? ' amb' : ''}" title="${X.esc(a.why)}">${X.esc(a.txt)}</td>`
+      + `<td class="pp-num">${pqPnl(L)}</td><td class="pp-num">${L.dte == null ? '—' : X.esc(L.dte)}</td></tr>`
+      + (open ? pqSort(L.pieces).map((p) => pqRow(p, true)).join('') : '');
+  }
+  function pqLinePhone(L) {
+    const open = pq.unfold.has(L.key), a = L.ageLine;
+    const right2 = L.mark == null ? pqMarkCell(L)
+      : `<span title="${X.esc(a.why)}" class="${a.amber ? 'pq-amb' : ''}">${X.esc(pqMark(L.mark))} · ${X.esc(a.txt)}</span>`;
+    return `<button type="button" class="pq-prow pq-line" data-pq-line="${X.esc(L.key)}" aria-expanded="${open}">`
+      + `<span class="pq-l1">${pqDot(L)}<b>${X.esc(L.ticker)}</b><span class="pq-x2">×${L.qty == null ? '?' : X.esc(L.qty)}</span><span class="pq-chev" aria-hidden="true">${open ? '⌄' : '›'}</span><span class="pq-sp"></span>${pqPnl(L)}</span>`
+      + `<span class="pq-l2"><span class="pq-w" title="${X.esc(L.avg.why)}">${X.esc(L.whatLine)}${L.dte != null ? ' · ' + X.esc(L.dte) + 'd' : ''}</span><span class="pq-sp"></span>${right2}</span></button>`
+      + (open ? pqSort(L.pieces).map((p) => pqPhoneRow(p, true)).join('') : '');
+  }
+
   function pqDot(p) {
     const [s, l, t] = X.provInfo(p.prov);
     return `<span class="pp-chip pq-dot" data-state="${s}" title="${X.esc(l + (t ? ': ' + t : ''))}"></span>`;
@@ -8689,25 +8802,29 @@ const X = (function () {
   function pqMarkCell(p) {
     return p.mark == null ? `<span class="pq-amb" title="${X.esc(p.markWhy || 'the hub served no mark for this position')}">no price</span>` : X.esc(pqMark(p.mark));
   }
-  function pqRow(p) {
-    const age = X.ageInfo(p), w = pqWhat(p);
+  // `piece` (R-IV.1608(e)5): drawn under its unfolded line, indented, and its WHAT names what
+  // sets it apart -- its own cost, bucket and date -- since the line above already names the
+  // instrument. Tapping it opens the drawer, exactly as a row does.
+  function pqRow(p, piece) {
+    const age = X.ageInfo(p), w = piece ? pqPieceWhat(p) : pqWhat(p);
     // QTY is open_quantity or an amber "unknown" -- it never falls back to quantity (R-IV.662(c)/668(c)).
-    return `<tr class="pp-row pq-row${p.id === st.id ? ' sel' : ''}" data-pq-row data-id="${p.id}">`
+    return `<tr class="pp-row pq-row${piece ? ' pq-piece' : ''}${p.id === st.id ? ' sel' : ''}" data-pq-row data-id="${p.id}">`
       + `<td class="pq-tk">${pqDot(p)}<b>${X.esc(p.ticker)}</b></td>`
-      + `<td class="pq-what" title="${X.esc(w)}">${X.esc(w)}</td>`
+      + `<td class="pq-what" title="${X.esc(piece ? pqWhat(p) + ' · ' + w : w)}">${X.esc(w)}</td>`
       + `<td class="pp-num">${X.qtyCell(p)}</td><td class="pp-num">${pqMarkCell(p)}</td>`
       + `<td class="pp-num pq-age${age.amber ? ' amb' : ''}" title="${X.esc(age.why)}">${X.esc(age.txt)}</td>`
       + `<td class="pp-num">${pqPnl(p)}</td><td class="pp-num">${p.dte == null ? '—' : X.esc(p.dte)}</td></tr>`;
   }
-  function pqGroupHead(g, cols) {
+  // R-IV.1608(e)8: the group counts LINES -- the count is the number of lines drawn under it.
+  function pqGroupHead(g, lines, cols) {
     const key = g.account || '', folded = pq.folds.has(key);
-    const np = g.rows.filter((p) => p.mark == null).length;
-    const nopnl = g.rows.filter((p) => p.mark != null && p.pnl == null).length;
+    const np = lines.filter((p) => p.mark == null).length;
+    const nopnl = lines.filter((p) => p.mark != null && p.pnl == null).length;
     // The group's P&L sum appears ONLY when every row in the group has one: a sum over some of
     // the rows reads as the account's figure.
     const sum = g.rows.every((p) => p.pnl != null) ? g.rows.reduce((s, p) => s + p.pnl, 0) : null;
     const flags = (np ? np + ' no price' : '') + (nopnl ? (np ? ' · ' : '') + nopnl + ' no P&amp;L' : '');
-    const inner = `<span class="pq-gn">${X.esc(pqName(g.account))}</span><span class="pq-gc">${g.rows.length} open${folded ? ' · folded' : ''}</span>`
+    const inner = `<span class="pq-gn">${X.esc(pqName(g.account))}</span><span class="pq-gc">${lines.length} open${folded ? ' · folded' : ''}</span>`
       + `<span class="pq-sp"></span>${flags ? `<span class="pq-gnp">${flags}</span>` : ''}`
       + (sum != null ? `<span class="pq-gs ${X.tone(sum)}">${X.usd(Math.round(sum), true)}</span>` : '')
       + `<span class="pq-gch" aria-hidden="true">${folded ? '›' : '⌄'}</span>`;
@@ -8724,7 +8841,11 @@ const X = (function () {
       return `<th class="${n ? 'pp-num' : ''}" aria-sort="${on ? (pq.sortD > 0 ? 'ascending' : 'descending') : 'none'}">`
         + `<button type="button" class="pq-sort${on ? ' on' : ''}" data-pq-sort="${k}">${X.esc(l)}${on ? (pq.sortD > 0 ? ' ▴' : ' ▾') : ''}</button></th>`;
     }).join('') + '</tr></thead>';
-    const body = groups.map((g) => pqGroupHead(g, 7) + (pq.folds.has(g.account || '') ? '' : pqSort(g.rows).map(pqRow).join(''))).join('');
+    const body = groups.map((g) => {
+      const lines = pqLines(g.rows);
+      return pqGroupHead(g, lines, 7) + (pq.folds.has(g.account || '') ? ''
+        : pqSort(lines).map((L) => (L.line ? pqLineRow(L) : pqRow(L))).join(''));
+    }).join('');
     return `<table class="pq-table">${head}<tbody>${body}</tbody></table>`;
   }
   // Phone (d)10: rows of 56px on two lines instead of a table.
@@ -8732,14 +8853,20 @@ const X = (function () {
     if (BK.open.status !== 'ok') return X.state(BK.open, 'Reading your book…', 'your book', 'open');
     const groups = accountsOf(pqRows());
     if (!groups.length) return '<div class="pp-note">The hub reports no open positions here.</div>';
-    return groups.map((g) => pqGroupHead(g, 0) + (pq.folds.has(g.account || '') ? '' : pqSort(g.rows).map((p) => {
-      const age = X.ageInfo(p);
-      const right2 = p.mark == null ? pqMarkCell(p)
-        : `<span title="${X.esc(age.why)}" class="${age.amber ? 'pq-amb' : ''}">${X.esc(pqMark(p.mark))} · ${X.esc(age.txt)}</span>`;
-      return `<button type="button" class="pq-prow${p.id === st.id ? ' sel' : ''}" data-pq-row data-id="${p.id}">`
-        + `<span class="pq-l1">${pqDot(p)}<b>${X.esc(p.ticker)}</b><span class="pq-x2">×${p.qty == null ? '?' : X.esc(p.qty)}</span><span class="pq-sp"></span>${pqPnl(p)}</span>`
-        + `<span class="pq-l2"><span class="pq-w">${X.esc(pqWhat(p))}${p.dte != null ? ' · ' + X.esc(p.dte) + 'd' : ''}</span><span class="pq-sp"></span>${right2}</span></button>`;
-    }).join(''))).join('');
+    return groups.map((g) => {
+      const lines = pqLines(g.rows);
+      return pqGroupHead(g, lines, 0) + (pq.folds.has(g.account || '') ? ''
+        : pqSort(lines).map((L) => (L.line ? pqLinePhone(L) : pqPhoneRow(L))).join(''));
+    }).join('');
+  }
+  function pqPhoneRow(p, piece) {
+    const age = X.ageInfo(p);
+    const right2 = p.mark == null ? pqMarkCell(p)
+      : `<span title="${X.esc(age.why)}" class="${age.amber ? 'pq-amb' : ''}">${X.esc(pqMark(p.mark))} · ${X.esc(age.txt)}</span>`;
+    const w = piece ? pqPieceWhat(p) : pqWhat(p) + (p.dte != null ? ' · ' + p.dte + 'd' : '');
+    return `<button type="button" class="pq-prow${piece ? ' pq-piece' : ''}${p.id === st.id ? ' sel' : ''}" data-pq-row data-id="${p.id}">`
+      + `<span class="pq-l1">${pqDot(p)}<b>${X.esc(p.ticker)}</b><span class="pq-x2">×${p.qty == null ? '?' : X.esc(p.qty)}</span><span class="pq-sp"></span>${pqPnl(p)}</span>`
+      + `<span class="pq-l2"><span class="pq-w">${X.esc(w)}</span><span class="pq-sp"></span>${right2}</span></button>`;
   }
 
   // ── AT A GLANCE (d)5 ──
@@ -8919,7 +9046,7 @@ const X = (function () {
     if (pq.view === 'closed') return top + pqClosed();
     if (pq.view === 'cash') return top + pqCash();
     const chip = pq.noPrice != null ? '<button type="button" class="pq-npc" data-pq-clear-noprice>No price ✕</button>' : '';
-    const list = chip + pqTable() + '<div class="pq-t3 pq-hint">Click a row for its detail · click a group to fold it · click a column to sort</div>';
+    const list = chip + pqTable() + '<div class="pq-t3 pq-hint">Click a row for its detail · click a line marked › to see each buy · click a group to fold it · click a column to sort</div>';
     if (wide) {
       const side = sel ? pqPicked(sel, false) : (pqMissingPick() || pqGlance());
       return top + `<div class="pq-cols"><div class="pq-main">${list}</div><aside class="pq-side">${side}</aside></div>`;
@@ -8968,6 +9095,9 @@ const X = (function () {
       else if (act.dataset.pqAct === 'add') { if (raw && v.openAddToPositionForm) v.openAddToPositionForm(raw); }
       return true;
     }
+    // R-IV.1608(e)5: a combined line folds and unfolds in place; it opens no drawer (a piece does).
+    const ln = t.closest('[data-pq-line]');
+    if (ln) { const k = ln.dataset.pqLine; if (pq.unfold.has(k)) pq.unfold.delete(k); else pq.unfold.add(k); render(); return true; }
     const row = t.closest('[data-pq-row]');
     if (row) {
       st.id = Number(row.dataset.id);
@@ -9042,7 +9172,7 @@ const X = (function () {
   }
   function show(opts) {
     build();
-    if (!st.open) pq.openSeq += 1;                 // one earnings read per panel OPEN, not per paint
+    if (!st.open) { pq.openSeq += 1; pq.unfold.clear(); }   // one earnings read per panel OPEN; lines open folded
     st.open = true;
     if (opts.id != null) { st.id = opts.id; st.card = opts.id; }
     if (opts.tab) st.tab = opts.tab;

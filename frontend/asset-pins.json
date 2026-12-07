@@ -81,8 +81,8 @@
       "sha256": "aa1ac02d41b7c3df27d475db37bee884b4ee5fd8445b078278a90c5d182d9413"
     },
     "assets/positions-clean.css": {
-      "pin": 2,
-      "sha256": "97d13925f0ff33ff3a726a385c08ee4aa1a57881335d6790b748601261eea696"
+      "pin": 3,
+      "sha256": "a5c3026cc1a2db3d7755633874c41e1b180479561429ae4b2fa24867a5e6d6a2"
     },
     "assets/tv/tv_tile.css": {
       "pin": 2,
@@ -97,8 +97,8 @@
       "sha256": "f9d82de6281c3b171ef308abc1b381f79275d6efc96ec8f5e75f0f20eb55ca88"
     },
     "v2.js": {
-      "pin": 121,
-      "sha256": "5c98b3c0fc023f5e5b695817c50b52b0d53ed19b8851b6441d44c51a654b21d9"
+      "pin": 122,
+      "sha256": "04eb5124401c2fafd36656b28784b9f00b1505f34e24750e00d543971fc09479"
     }
   }
 }

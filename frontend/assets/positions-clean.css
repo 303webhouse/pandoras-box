@@ -186,6 +186,14 @@
 .pq .pq-cash .pp-cash-btns .pp-btn { min-height: 44px; }
 .pq .pq-cfoot { padding: 12px 16px; font-size: 13px; color: var(--text-3); line-height: 1.45; }
 
+/* ── R-IV.1608(e): one line per instrument per account; its pieces unfold under it ── */
+.pq .pq-line { cursor: pointer; }
+.pq .pq-chev { margin-left: 6px; color: var(--text-3); font-size: 12px; }
+.pq tr.pq-piece td { background: var(--panel-2); }
+.pq tr.pq-piece td.pq-tk { padding-left: 32px; }
+.pq tr.pq-piece .pq-what { color: var(--text-2); font-size: 12px; }
+.pq .pq-prow.pq-piece { padding-left: 32px; background: var(--panel-2); }
+
 /* ── narrow panel and phone ────────────────────────────────────────────────────────── */
 @media (max-width: 820px) {
   .pq .pq-head { padding: 6px 8px 6px 14px; }
