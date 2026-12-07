@@ -302,14 +302,15 @@ def regime_scope(total) -> str:
     return "themed watchlist (%s names)" % (n if n > 0 else "~250")
 
 
-def _envelope(as_of, anchor, degraded, *, feed=None, **data) -> dict:
+def _envelope(as_of, anchor, degraded, *, feed=None, session=None, **data) -> dict:
     age = _age_seconds(as_of)
     # Flatline: the feed has aged past its SLO -> DEAD, not just stale. Escalates degraded.
+    # `session` is the session the snapshot scored; the nightly is judged by it (build 17).
     flatline = False
     if feed:
         try:
             from stable_engine.job_status import feed_flatline
-            flatline = feed_flatline(feed, age)
+            flatline = feed_flatline(feed, age, session=session)
         except Exception:
             flatline = False
     env = {
@@ -376,7 +377,7 @@ async def get_themes() -> dict:
             )
             themes = [dict(r) for r in rows]
             return _envelope(snap["as_of"], snap["anchor"], snap["degraded"], feed="nightly",
-                             date=str(snap["date"]), count=len(themes), themes=themes)
+                             session=snap["date"], date=str(snap["date"]), count=len(themes), themes=themes)
     except Exception as e:
         logger.warning("[services.stable] get_themes failed: %s", e)
         return _envelope(None, None, True, feed="nightly", themes=[], count=0)
@@ -534,6 +535,7 @@ async def get_regime() -> dict:
             degraded = bool(degraded) or short_degraded
             return _envelope(
                 as_of, anchor, degraded, feed="nightly",
+                session=(snap["date"] if snap else None),
                 regime_label=regime_label,
                 # R-IV.1461(g)5: the label is about the themed watchlist, not the market.
                 regime_scope=regime_scope(breadth.get("total")),

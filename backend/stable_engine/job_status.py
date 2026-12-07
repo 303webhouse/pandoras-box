@@ -16,7 +16,7 @@ Two coupled signals:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytz
 
@@ -66,12 +66,60 @@ def is_market_hours(dt_et: datetime | None = None) -> bool:
     return 9 * 60 + 30 <= mins <= 16 * 60
 
 
-def feed_flatline(feed: str, age_seconds: float | None, dt_et: datetime | None = None) -> bool:
+# Build 17 (R-IV.1604(c)2, with the bound corrected in report 20261207-1525Z): a feed whose
+# cadence is the market calendar is judged by the SESSION its newest snapshot scored, not by the
+# hours since the row was written. By clock age the nightly read DEAD from about 26 h after
+# Friday night's run until Monday night's -- every weekend, with nothing wrong (the River's
+# "Themes feed flatlined", walk 20261206-1137Z item 9).
+# The bound is the session BEFORE the last settled one, not the last settled one itself: the last
+# settled session moves at 16:00 ET, but no snapshot scores a session at its close (the 16:05
+# provisional scores the session before; the close snapshot lands 21:30 that night at the
+# earliest, often the next evening). Measured on 2026-11-27..12-07, that bound is never crossed;
+# the last settled one would have read DEAD every weekday evening.
+SESSION_FEEDS = {"nightly"}
+# The bound moves only once the 16:05 ET provisional (which scores the session before) has had
+# time to land: 16:00 close + 35 minutes. Without it the replay of 12-01 and 12-04 read DEAD
+# from 16:00 to 16:05, on a night that had skipped its close run, until that provisional wrote.
+SESSION_ADVANCE_GRACE = timedelta(minutes=35)
+
+
+def _as_session_date(session):
+    if isinstance(session, datetime):
+        return session.date()
+    if isinstance(session, date):
+        return session
+    if isinstance(session, str) and len(session) >= 10:
+        try:
+            return date.fromisoformat(session[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def required_session(dt_et: datetime | None = None):
+    """The oldest session a calendar-cadence snapshot may score and still be alive. None when
+    the calendar cannot say, which falls back to the clock rule rather than declaring health."""
+    try:
+        from stable_engine.market_calendar import last_settled_session, previous_trading_day
+        now = dt_et or datetime.now(timezone.utc)
+        return previous_trading_day(last_settled_session(now - SESSION_ADVANCE_GRACE))
+    except Exception:                                               # noqa: BLE001
+        return None
+
+
+def feed_flatline(feed: str, age_seconds: float | None, dt_et: datetime | None = None,
+                  session=None) -> bool:
     """True when a feed has aged past its SLO (DEAD). RTH-only feeds are exempt outside
-    market hours (a movers feed that stops at the close is expected, not dead)."""
+    market hours (a movers feed that stops at the close is expected, not dead). A session
+    feed given the session its snapshot scored is judged by that session instead (build 17)."""
     slo = SLO_SECONDS.get(feed)
     if slo is None:
         return False  # tide / unknown -> exempt
+    if feed in SESSION_FEEDS and session is not None:
+        scored = _as_session_date(session)
+        need = required_session(dt_et)
+        if scored is not None and need is not None:
+            return scored < need
     if feed in OFF_HOURS_FEEDS:
         return _off_hours_flatline(age_seconds, slo)
     if age_seconds is None:
