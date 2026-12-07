@@ -314,11 +314,16 @@
     var nb = String(fr.newest_bar || s.settled_close || '').slice(0, 10);
     var ls = String(fr.last_settled_session || '').slice(0, 10);
     var settled = null, since = null;
+    /* R-IV.1604(c)1, build 16: WHEN it settles comes from the server (data_freshness.settles_on:
+       its own calendar, holidays included, and the same pass table the scheduler runs: 08:45 ET
+       on a trading day, 10:00 ET Saturday, 21:30 ET). Only without it does the phone fall back to
+       its own next-weekday-night guess. */
+    var so = fr.settles_on && typeof fr.settles_on.words === 'string' && fr.settles_on.words ? fr.settles_on.words : null;
     if (nb && ls && nb < ls) {
       var n = Number(lag);
       settled = 'Settled through ' + dayWords(nb) + '. ' + (n > 1
         ? n + ' sessions since, through ' + dayWords(ls) + ', are not settled yet.'
-        : dayWords(ls) + ' settles ' + ET_WD.format(new Date(nextWeekday(ls) + 'T12:00:00Z')) + ' night.');
+        : dayWords(ls) + ' settles ' + (so || ET_WD.format(new Date(nextWeekday(ls) + 'T12:00:00Z')) + ' night') + '.');
       since = row ? sinceLine(row, ix, ls) : null;
     }
     return { ok: true, word: s.regime_label, color: color, row: row, age: closeOf(s.settled_close), stale: stale,

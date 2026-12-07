@@ -620,8 +620,49 @@ async def _carry_tick(et) -> None:
 #: newest bar is yesterday's and the label would be stamped with yesterday's `as_of`. The
 #: offset is not a guess about how long the nightly takes -- `_maybe_run_regime` asks the
 #: nightly's own durable ledger whether this session's pass completed, and declines if not.
-REGIME_TIME = (21, 30)
+from stable_engine.regime_schedule import EVENING_TIME as REGIME_TIME  # noqa: E402  (21, 30)
 _regime_attempted_at: dict = {}
+_preopen_attempted_at: dict = {}
+
+
+async def _maybe_run_preopen(et) -> None:
+    """R-IV.1604(c)1, build 16: the regime's pre-open pass (08:45 ET on a trading day) and its
+    Saturday pass (10:00 ET), once per day each, with the same completion-backed retry as the
+    evening pass: a pass that RAISED is retried every 15 minutes inside its window; one that ran
+    (served or withheld) is done for the day, and the evening pass is the next attempt.
+
+    Its own job_runs name (regime_preopen), so it never marks the evening pass as done. Never
+    raises."""
+    from jobs.job_runs import has_completed
+    from stable_engine import regime_schedule as rs
+
+    kind = rs.pass_due(et)
+    if kind is None:
+        return
+    key = et.strftime("%Y-%m-%d")
+    last = _preopen_attempted_at.get(key)
+    if last is not None and (et - last).total_seconds() < NIGHTLY_RETRY_EVERY_S:
+        return
+    try:
+        done = await has_completed(rs.JOB_PREOPEN, et.date())
+    except Exception as exc:
+        logger.warning("[stable_jobs] regime pre-open completion check failed: %s", exc)
+        done = None
+    if done is True:
+        return
+    _preopen_attempted_at[key] = et
+    if last is not None:
+        logger.warning("[stable_jobs] regime pre-open RETRY for %s (completed=%s)", key, done)
+    await _record(rs.JOB_PREOPEN, lambda: _run_preopen_pass(kind, et), session_date=et.date())
+
+
+async def _run_preopen_pass(kind: str, et) -> dict:
+    from database.postgres_client import get_postgres_client
+    from jobs import regime_job
+
+    pool = await get_postgres_client()
+    async with pool.acquire() as conn:
+        return await regime_job.run_preopen(conn, kind, now=et)
 
 
 # S8 (R-IV.361, R-IV.1536(h)). Normal capture at 15:45 ET; on early-close days at 12:45 ET.
@@ -1049,6 +1090,8 @@ async def stable_engine_loop():
             # R-IV.1513(c)3: OUTSIDE the weekday gate, because Friday's session is carried
             # into Saturday's small hours.
             await _carry_tick(et)
+            # R-IV.1604(c)1: also OUTSIDE the weekday gate -- the Saturday pass settles Friday.
+            await _maybe_run_preopen(et)
             if is_weekday(et):
                 # Provisional snapshots
                 for (h, m) in PROVISIONAL_TIMES:

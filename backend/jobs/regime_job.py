@@ -290,8 +290,59 @@ async def run_seed(conn, rules: Optional[Dict[str, Any]] = None) -> Dict[str, An
     return dict(report, **out)
 
 
-async def run_nightly(conn, session_date: Optional[_date] = None,
+async def run_preopen(conn, kind: str, now: Optional[_datetime] = None,
                       rules: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """R-IV.1604(c)1, build 16: one pre-open (08:45 ET) or Saturday (10:00 ET) pass.
+
+    The SAME labeller as the evening pass, aimed at the last settled session instead of the one
+    before it. Nothing about the evening pass changes; when this pass has labelled the target,
+    the evening pass finds nothing after the newest labelled session and records a `noop`.
+
+    EVERY PASS WRITES ONE `preopen_pass` AUDIT ROW, served or not, with the hours since the
+    target's close: the first week of these rows is the measurement of whether Polygon serves a
+    session at about 16.75 h, which is not known today."""
+    from stable_engine.market_calendar import (MARKET_TZ, CalendarHorizonError,
+                                               last_settled_session, session_close)
+    rules = rules or load_rules()
+    version = rules.get("version")
+    now = (now or _datetime.now(_timezone.utc)).astimezone(MARKET_TZ)
+    try:
+        target = last_settled_session(now)
+    except CalendarHorizonError as exc:
+        detail = "%s pass: cannot establish the last settled session (%s)" % (kind, exc)
+        await _audit(conn, action="preopen_pass", detail=detail, rules_version=version)
+        return {"written": 0, "refused": detail, "kind": kind}
+
+    cap: Dict[str, Any] = {}
+    out = await run_nightly(conn, session_date=target, rules=rules, capture_out=cap)
+
+    close_t = session_close(target)
+    hours = None
+    if close_t is not None:
+        closed_at = _datetime.combine(target, close_t, tzinfo=MARKET_TZ)
+        hours = round((now - closed_at).total_seconds() / 3600.0, 2)
+    if cap.get("skipped"):
+        served = "NOT ASKED (%s)" % cap.get("reason")
+    elif cap.get("degraded"):
+        served = "WITHHELD (%s)" % cap.get("reason")
+    else:
+        served = "SERVED"
+    labelled = out.get("labelled") or []
+    detail = ("%s pass at %s ET for %s, %s h after its close: %s; labelled %s"
+              % (kind, now.strftime("%Y-%m-%d %H:%M"), target.isoformat(),
+                 "?" if hours is None else "%.2f" % hours, served,
+                 ", ".join(str(x) for x in labelled) if labelled else
+                 (out.get("noop") or out.get("refused") or out.get("reason") or "nothing")))
+    await _audit(conn, action="preopen_pass", detail=detail, as_of=target,
+                 rows_written=out.get("written") or 0, rules_version=version)
+    logger.info("[regime_job] %s", detail)
+    return dict(out, kind=kind, target=target.isoformat(), hours_after_close=hours,
+                served=served == "SERVED")
+
+
+async def run_nightly(conn, session_date: Optional[_date] = None,
+                      rules: Optional[Dict[str, Any]] = None,
+                      capture_out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Classify ONE settled session and write its snapshot.
 
     The hysteresis state comes from the stored series, not from memory: this job runs in a
@@ -335,6 +386,12 @@ async def run_nightly(conn, session_date: Optional[_date] = None,
     except Exception as exc:
         capture = {"degraded": True, "written": 0,
                    "reason": "capture raised: %s: %s" % (type(exc).__name__, exc)}
+    # R-IV.1604(c)1: the pre-open pass records whether the source served its target in time.
+    # Filled in, never read back here: the run below is unchanged by it.
+    if capture_out is not None:
+        capture_out.update(target=target, degraded=bool(capture.get("degraded")),
+                           skipped=bool(capture.get("skipped")), written=capture.get("written") or 0,
+                           reason=capture.get("reason"))
 
     # R-IV.1357(a)2: THE BACKWARD WALK IS GONE. The run no longer falls back.
     #
@@ -1564,6 +1621,21 @@ async def bar_freshness(conn) -> Dict[str, Any]:
     out["threshold_sessions"] = allowed
 
     stale = lag > allowed
+
+    # R-IV.1604(c)1, build 16: WHEN THE OLDEST UNSETTLED SESSION GETS SETTLED, from the server's
+    # own calendar and the same pass table the scheduler runs (stable_engine.regime_schedule),
+    # so the phone's "<session> settles <when>" line is no longer its own holiday-blind guess.
+    # None when nothing is unsettled, or when the schedule cannot say.
+    settles_on = None
+    if lag >= 1:
+        try:
+            from stable_engine.market_calendar import next_trading_day
+            from stable_engine.regime_schedule import next_settle_pass
+            settles_on = next_settle_pass(next_trading_day(newest_d), _now_market())
+        except Exception:                                           # noqa: BLE001
+            settles_on = None
+    out["settles_on"] = settles_on
+
     return dict(out, stale=stale, newest_bar=newest_d.isoformat(),
                 last_settled_session=settled.isoformat(), lag_sessions=lag,
                 headline=(DATA_STALE_HEADLINE % newest_d.isoformat()) if stale else None,

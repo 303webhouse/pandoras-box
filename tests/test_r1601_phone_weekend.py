@@ -52,12 +52,15 @@ FRI_CLOSE = '2026-12-04T20:59:52+00:00'      # Fri 15:59:52 ET
 MON_MID = '2026-12-07T16:00:00+00:00'        # Mon 11:00 ET
 
 
-def strategy(newest='2026-12-03', last='2026-12-04', lag=1, ma=734.43, stale=False):
+def strategy(newest='2026-12-03', last='2026-12-04', lag=1, ma=734.43, stale=False, settles_on=None):
     row = {'available': True, 'side': 'ABOVE', 'since': '2026-12-01', 'sessions': 3, 'pct': 0.6, 'close': 739.18}
     if ma is not None:
         row['ma'] = ma
+    fr = {'stale': stale, 'newest_bar': newest, 'last_settled_session': last, 'lag_sessions': lag}
+    if settles_on is not None:
+        fr['settles_on'] = settles_on      # build 16: the server's own answer (R-IV.1604(c)1)
     return {'available': True, 'regime_key': 'correction', 'regime_label': 'CORRECTION', 'settled_close': newest,
-            'data_freshness': {'stale': stale, 'newest_bar': newest, 'last_settled_session': last, 'lag_sessions': lag},
+            'data_freshness': fr,
             'ma200_row': row}
 
 
@@ -342,6 +345,23 @@ with sync_playwright() as p:
     check('H slow strip: home fear dated by its close', "as of Fri 12/4's close" in hf, hf)
     check('H slow strip: home still carries the since line', SINCE_FRI in pg.evaluate(HOME), pg.evaluate(HOME))
     check('H no page errors', not errs, errs)
+    ctx.close()
+
+    # I. Build 16 (R-IV.1604(c)1): the server says when. With data_freshness.settles_on the line
+    #    reads it -- a Saturday or Monday MORNING pass, or a Tuesday after a Monday holiday --
+    #    and only without it falls back to the phone's own next-weekday-night guess (scenario A).
+    for words in ('Mon morning', 'Sat morning', 'Tue morning', 'Tue night'):
+        so = {'at': '2026-12-07T08:45:00-05:00', 'kind': 'preopen', 'day': '2026-12-07', 'words': words}
+        ctx, pg, errs = load(b, **dict(WEEKEND, **{'regime-strategy': strategy(settles_on=so)}))
+        home = pg.evaluate(HOME)
+        want = 'Settled through Thu 12/3. Fri 12/4 settles %s.' % words
+        check('I settles_on "%s": the line reads the server' % words,
+              want in home and 'settles Mon night' not in home, home)
+        ctx.close()
+    ctx, pg, errs = load(b, **dict(WEEKEND, **{'regime-strategy': strategy(settles_on={'words': ''})}))
+    home = pg.evaluate(HOME)
+    check('I an empty settles_on falls back to the phone\'s own guess', SETTLED in home, home)
+    check('I no page errors', not errs, errs)
     ctx.close()
 
     # G. A breadth reading sessions behind stays amber even with the market closed.
