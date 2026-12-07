@@ -1,8 +1,9 @@
 """R-IV.1566(c)(d)(f) -- the phone view is the default on phones; piece 0.
 
 Rules (each has a check): at 768px or narrower the new view opens with no flag; wider, nothing of
-it loads; ?phone=classic and the Classic link pick the old view, remembered on the device, with a
-way back; ?phone=v2 / ?phone=mock pick the new view again; storage that fails reads as "new"; no
+it loads; ?phone=classic and the Classic link show the old view for THAT visit only and store
+nothing (R-IV.1607(b)), with a way back at the top and the foot; a stored "classic" is ignored and
+removed by a plain load; ?phone=v2 / ?phone=mock pick the new view; storage that fails reads as "new"; no
 figure on any screen without ?phone=mock; no Plan screen; BOOK opens the page's own Positions panel
 and the view steps aside while it is open; no text under 12px; the Classic link is 44px tall.
 
@@ -159,27 +160,73 @@ with sync_playwright() as p:
     check('?phone=mock: still no Plan', 'PLAN' not in text.upper())
     ctx.close()
 
-    # 4. Classic: chosen, remembered, and the way back.
-    ctx = ctx_for(b, 390, 844)
+    # 4. Classic (R-IV.1607(b)): one visit only, nothing stored, and the way back at the top and the foot.
+    STORED = "() => localStorage.getItem('pv2-view')"
+    TOPBAR = """() => { const a = document.getElementById('pv2-back-top'); if (!a) return null;
+      const r = a.getBoundingClientRect(); const first = document.body.firstElementChild === a;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {href: a.getAttribute('href'), h: r.height, top: r.top, first: first, onTop: hit === a,
+              shown: getComputedStyle(a).display !== 'none', text: a.textContent.trim()}; }"""
+    ctx = ctx_for(b, 375, 812)
     seen = []
     pg = visit(ctx, '?phone=classic', seen)
     check('?phone=classic: no new view and no phone-v2 file', not pg.evaluate(SHOWN) and not phone_files(seen), phone_files(seen))
     check('?phone=classic: a "New phone view" link at the foot of the old page',
           pg.evaluate("() => { const a = document.getElementById('pv2-back'); return !!a && a.getAttribute('href') === '/app?phone=v2'; }"))
+    tb = pg.evaluate(TOPBAR)
+    check('?phone=classic at 375px: the "New phone view" bar is the first thing on the page, 44px+, to /app?phone=v2',
+          bool(tb) and tb['first'] and tb['shown'] and tb['onTop'] and tb['h'] >= 44 and tb['top'] <= 1
+          and tb['href'] == '/app?phone=v2' and tb['text'] == 'New phone view', tb)
+    check('?phone=classic stores nothing', pg.evaluate(STORED) is None, pg.evaluate(STORED))
     pg2 = visit(ctx, '')
-    check('classic is remembered on the next visit with no flag', not pg2.evaluate(SHOWN))
+    check('the next plain visit is the new view (classic is not remembered)', pg2.evaluate(SHOWN))
+    ctx.close()
+
+    # A device that already holds "classic" (Nick's, 12-07): a plain load ignores it and removes it.
+    ctx = ctx_for(b, 375, 812)
+    ctx.add_init_script("if (!sessionStorage.getItem('seeded')) { localStorage.setItem('pv2-view', 'classic'); sessionStorage.setItem('seeded', '1'); }")
+    seen = []
+    pg = visit(ctx, '', seen)
+    check('classic pre-stored, plain load at 375px: the new view draws', pg.evaluate(SHOWN) and phone_files(seen), phone_files(seen))
+    check('classic pre-stored, plain load: the stored key is gone afterwards', pg.evaluate(STORED) is None, pg.evaluate(STORED))
+    check('classic pre-stored, plain load: no top bar on the new view', pg.evaluate(TOPBAR) is None)
+    ctx.close()
+
+    ctx = ctx_for(b, 390, 844)
     pg3 = visit(ctx, '?phone=v2')
-    check('?phone=v2 brings the new view back', pg3.evaluate(SHOWN))
+    check('?phone=v2 shows the new view', pg3.evaluate(SHOWN))
     pg4 = visit(ctx, '')
-    check('and that choice is remembered too', pg4.evaluate(SHOWN))
+    check('and a plain visit after it is the new view', pg4.evaluate(SHOWN))
     ctx.close()
 
     ctx = ctx_for(b, 390, 844)
     pg = visit(ctx, '')
     pg.click('#pv2 .pv2-classic')
-    pg.wait_for_timeout(500)
+    pg.wait_for_timeout(1500)
+    check('the Classic link on Home shows the old page with the top bar',
+          not pg.evaluate(SHOWN) and bool(pg.evaluate(TOPBAR)), pg.url)
     pg5 = visit(ctx, '')
-    check('the Classic link on Home picks the old view and it is remembered', not pg5.evaluate(SHOWN))
+    check('after the Classic link, the next plain visit is the new view again', pg5.evaluate(SHOWN))
+    ctx.close()
+
+    # The top bar's own link takes him to the new view.
+    ctx = ctx_for(b, 375, 812)
+    pg = visit(ctx, '?phone=classic')
+    with pg.expect_navigation():
+        pg.click('#pv2-back-top')
+    pg.wait_for_timeout(2500)
+    check('tapping the top bar opens the new view', pg.evaluate(SHOWN), pg.url)
+    ctx.close()
+
+    # 1280px: nothing of the view, and no bar, even with ?phone=classic or a stored classic.
+    ctx = ctx_for(b, 1280, 900)
+    ctx.add_init_script("localStorage.setItem('pv2-view', 'classic');")
+    for q in ('', '?phone=classic', '?phone=peek'):
+        seen = []
+        pg = visit(ctx, q, seen)
+        check('1280px %r: no phone-v2 file, no #pv2, no bar at the top or foot' % (q or 'plain'),
+              not phone_files(seen) and not pg.evaluate(SHOWN) and pg.evaluate(TOPBAR) is None
+              and not pg.evaluate("() => !!document.getElementById('pv2-back')"), phone_files(seen))
     ctx.close()
 
     # 5. Storage that throws reads as "new".

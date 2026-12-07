@@ -403,29 +403,37 @@
     </script>
     <script>
       /* R-IV.1566(c): the phone view is the DEFAULT at 768px or narrower. Wider, nothing loads.
-         ?phone=classic (or the Classic link on its Home) picks the old stacked view, and
-         ?phone=v2 or ?phone=mock picks the new one again; the choice is remembered on this
-         device. Storage that fails reads as "new". The script waits for its stylesheet, so the
-         new screens are never shown unstyled.
-         ?phone=peek (R-IV.1566(e)3, the Backdrop screen's River link) shows the classic page for
-         THIS visit only and remembers nothing, then brings the #hash tile into view: the River
-         is a desktop tile with no page of its own, and a link that silently switched the phone
-         to the classic view for good would be a trap. */
+         R-IV.1607(b): the classic choice is NEVER remembered. A stored "classic" sent Nick's fresh
+         link to the old stacked page on 12-07, a choice he did not knowingly make. So a plain
+         /app at phone width always loads the new view and removes a stored "classic" on that
+         load; ?phone=classic, like ?phone=peek, shows the classic page for THIS visit only and
+         stores nothing; ?phone=v2 / ?phone=mock behave as before. On the classic page the way
+         back ("New phone view") sits at the TOP as well as at the foot -- phone widths only,
+         because load() never runs wider. Storage that fails reads as "new". The script waits
+         for its stylesheet, so the new screens are never shown unstyled.
+         ?phone=peek (R-IV.1566(e)3, the Backdrop screen's River link) also brings the #hash
+         tile into view: the River is a desktop tile with no page of its own. */
       (function () {
         var KEY = 'pv2-view';
         var q = new URLSearchParams(location.search).get('phone');
         function put(v) { try { localStorage.setItem(KEY, v); } catch (_) {} }
         function got() { try { return localStorage.getItem(KEY); } catch (_) { return null; } }
-        if (q === 'classic') put('classic');
-        else if (q === 'v2' || q === 'mock') put('new');
+        function drop() { try { localStorage.removeItem(KEY); } catch (_) {} }
+        if (q === 'v2' || q === 'mock') put('new');
         var narrow = window.matchMedia('(max-width: 768px)');
         var peek = q === 'peek';
-        var classic = q === 'classic' || peek || (q !== 'v2' && q !== 'mock' && got() === 'classic');
+        var classic = q === 'classic' || peek;
         var done = false;
         function load() {
           if (done) return; done = true;
           if (classic) {
-            /* The way back, in its own container at the foot of the old page. */
+            /* The way back, at the TOP (one bar above the old header) and at the foot. */
+            var top = document.createElement('a'); top.id = 'pv2-back-top'; top.href = '/app?phone=v2';
+            top.textContent = 'New phone view';
+            top.style.cssText = 'display:flex;align-items:center;justify-content:center;min-height:48px;'
+              + 'box-sizing:border-box;width:100%;padding:12px 16px;font-size:15px;font-weight:600;'
+              + 'color:#0b1220;background:#14b8a6;text-decoration:none;position:relative;z-index:1000';
+            document.body.insertBefore(top, document.body.firstChild);
             var a = document.createElement('a'); a.id = 'pv2-back'; a.href = '/app?phone=v2';
             a.textContent = 'New phone view';
             a.style.cssText = 'display:block;margin:16px 16px 96px;padding:12px 0;min-height:44px;'
@@ -441,6 +449,7 @@
             }
             return;
           }
+          if (got() === 'classic') drop();
           var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=14';

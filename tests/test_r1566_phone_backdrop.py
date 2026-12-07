@@ -218,6 +218,10 @@ with sync_playwright() as p:
     peek = pg.evaluate("""() => [!!document.getElementById('pv2'), !!document.getElementById('pv2-back'),
                                  localStorage.getItem('pv2-view')]""")
     check('peek: the classic page, with the way back, and nothing stored', peek == [False, True, None], peek)
+    bar = pg.evaluate("""() => { const a = document.getElementById('pv2-back-top'); if (!a) return null;
+      const r = a.getBoundingClientRect(); return [document.body.firstElementChild === a, r.height >= 44,
+      a.getAttribute('href')]; }""")
+    check('peek (R-IV.1607(b)4): the "New phone view" bar is at the top too, 44px+', bar == [True, True, '/app?phone=v2'], bar)
     pg.goto(BASE + 'app', wait_until='domcontentloaded')
     pg.wait_for_timeout(2000)
     check('after a peek, a plain load is the phone view again', pg.evaluate("() => !!document.getElementById('pv2')"))
