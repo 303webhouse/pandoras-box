@@ -122,7 +122,10 @@ class H(http.server.SimpleHTTPRequestHandler):
         pass
 
     def translate_path(self, path):
-        return os.path.join(ROOT, path.split('?')[0].lstrip('/') or 'v2.html')
+        # /app and /app/v2 answer with the page, as on the real server: the page re-fetches them
+        # once per load (R-IV.1605(d)), and a 404 on them here would read as a missing asset.
+        p = path.split('?')[0].lstrip('/')
+        return os.path.join(ROOT, 'v2.html' if p in ('', 'app', 'app/v2') else p)
 
 
 srv = socketserver.TCPServer(('127.0.0.1', 0), H)

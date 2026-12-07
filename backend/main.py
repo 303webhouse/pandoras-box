@@ -1882,6 +1882,7 @@ async def _revalidate_html(request, call_next):
 # carries nothing. Status and body are untouched. From 2026-12-21 (UTC) this does nothing at all;
 # removing it is a later build.
 from datetime import date as _pv2_date, datetime as _pv2_datetime, timezone as _pv2_tz  # noqa: E402
+from starlette.responses import PlainTextResponse  # noqa: E402
 
 _PV2_CLEAR_PATHS = frozenset({"/api/stable/regime-strategy", "/api/stable/index-strip"})
 _PV2_PAGE_PATHS = frozenset({"/app", "/app/v2"})
@@ -1901,7 +1902,18 @@ def _pv2_mark(response) -> None:
 
 @app.middleware("http")
 async def _pv2_clear_stale_cache(request, call_next):
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception:
+        # R-IV.1605(c)6: the header goes on whatever the status. A crash in one of the two routes
+        # would otherwise be answered OUTSIDE this middleware (Starlette's ServerErrorMiddleware)
+        # and miss it, so on those two paths only it is answered here with the very same 500,
+        # "Internal Server Error" as text/plain, and logged with its traceback. Every other path
+        # re-raises untouched.
+        if request.method != "GET" or request.url.path not in _PV2_CLEAR_PATHS:
+            raise
+        logger.exception("unhandled error in GET %s", request.url.path)
+        response = PlainTextResponse("Internal Server Error", status_code=500)
     if request.method != "GET" or _pv2_today() >= _PV2_UNTIL:
         return response
     path = request.url.path

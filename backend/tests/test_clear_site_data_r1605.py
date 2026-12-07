@@ -82,6 +82,26 @@ def test_from_the_cut_off_nothing_is_added(client, clock, path, d):
     assert _set_cookies(r) == [], (path, d)
 
 
+@pytest.mark.parametrize("ua", [UA, "curl/8.4.0"])
+def test_a_crash_in_the_route_keeps_its_500_and_still_carries_the_header(client, clock, monkeypatch, ua):
+    """(c)6: whatever the status. The real index-strip route, made to raise: the answer is the same
+    500 Starlette gives (text/plain "Internal Server Error"), with the header for a browser only."""
+    import api.stable as stable
+
+    async def boom(*a, **k):
+        raise RuntimeError("forced by the test")
+    monkeypatch.setattr(stable, "_strip_rows", boom)
+    r = _get(client, "/api/stable/index-strip", ua=ua)
+    assert r.status_code == 500, r.status_code
+    assert r.text == "Internal Server Error", r.text
+    assert r.headers.get("content-type", "").startswith("text/plain"), r.headers
+    if ua == UA:
+        assert r.headers.get_list("clear-site-data") == ['"cache"'], r.headers
+        assert len(_set_cookies(r)) == 1, r.headers
+    else:
+        assert "clear-site-data" not in r.headers and _set_cookies(r) == [], r.headers
+
+
 def test_the_day_before_the_cut_off_still_tells(client, clock):
     clock(date(2026, 12, 20))
     r = _get(client, CLEAR[0])
