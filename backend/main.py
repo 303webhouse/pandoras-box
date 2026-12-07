@@ -1871,6 +1871,50 @@ async def _revalidate_html(request, call_next):
     return response
 
 
+# R-IV.1605(c): A PHONE THAT NEVER FETCHES THE PAGE IS TOLD, ONCE, TO DROP WHAT IT STORED.
+# On 12-07 Nick's installed phone app still ran the page of Thu 12-03 (phone script pin 4): it
+# resumes or restores that page without asking the server, and pin 4 has no pin check, so nothing
+# in it can learn it is old. Build 15's no-store only helps after one real fetch of /app. What that
+# old page DOES still do is call two stored reads every 60 s, so their response carries
+# `Clear-Site-Data: "cache"` the first time a browser calls them. "cache" only: never "cookies",
+# "storage" or "*", which would sign him out. The pv2_fresh cookie is a marker that this browser
+# was told (or has just fetched the page itself, which needs no telling); it is not a session and
+# carries nothing. Status and body are untouched. From 2026-12-21 (UTC) this does nothing at all;
+# removing it is a later build.
+from datetime import date as _pv2_date, datetime as _pv2_datetime, timezone as _pv2_tz  # noqa: E402
+
+_PV2_CLEAR_PATHS = frozenset({"/api/stable/regime-strategy", "/api/stable/index-strip"})
+_PV2_PAGE_PATHS = frozenset({"/app", "/app/v2"})
+_PV2_COOKIE = "pv2_fresh"
+_PV2_UNTIL = _pv2_date(2026, 12, 21)
+
+
+def _pv2_today():
+    """The UTC date; a seam so the tests can move the clock past the cut-off."""
+    return _pv2_datetime.now(_pv2_tz.utc).date()
+
+
+def _pv2_mark(response) -> None:
+    response.set_cookie(_PV2_COOKIE, "1", max_age=365 * 24 * 3600, path="/",
+                        secure=True, httponly=True, samesite="lax")
+
+
+@app.middleware("http")
+async def _pv2_clear_stale_cache(request, call_next):
+    response = await call_next(request)
+    if request.method != "GET" or _pv2_today() >= _PV2_UNTIL:
+        return response
+    path = request.url.path
+    if path in _PV2_CLEAR_PATHS:
+        if (_PV2_COOKIE not in request.cookies
+                and "Mozilla" in (request.headers.get("user-agent") or "")):
+            response.headers["Clear-Site-Data"] = '"cache"'
+            _pv2_mark(response)
+    elif path in _PV2_PAGE_PATHS and response.status_code == 200:
+        _pv2_mark(response)
+    return response
+
+
 # R-IV.1446(d): every write request needs the session or the key, except utils/write_guard.py's
 # ALLOWLIST. Added LAST so it is the OUTERMOST layer: it sees every request, mounts included,
 # before any handler. Log-only unless WRITE_GUARD_MODE=enforce.

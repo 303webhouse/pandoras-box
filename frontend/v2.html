@@ -443,7 +443,7 @@
           }
           var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=13';
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=14';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);
@@ -531,6 +531,31 @@
         setInterval(function () {
           if (!document.hidden && Date.now() - checkedAt >= EVERY_MS) check(false);
         }, 60000);
+      })();
+    </script>
+    <script>
+      /* R-IV.1605(d): A FRESH PAGE THROWS OUT WHAT THE BROWSER STORED UNDER THE BARE ADDRESSES.
+         An icon on the home screen opens one fixed address, and on 12-07 Nick's opened a copy of
+         this page from Thu 12-03. Whichever address brought this page here (a link with a query,
+         the pin check's ?fresh= reload), once per load, after the load event, it re-fetches the
+         addresses an icon may open with cache 'reload': each goes to the server past whatever
+         was stored under it, and the answer (no-store since build 15) is not kept in its place.
+         Bodies are thrown away and errors swallowed. Every width, and ?phone=mock too: three
+         small fetches. */
+      (function () {
+        var healed = false;
+        function heal() {
+          if (healed) return; healed = true;
+          ['/app', '/app/v2', '/app?phone=v2'].forEach(function (u) {
+            try {
+              fetch(u, { cache: 'reload', credentials: 'same-origin' })
+                .then(function (r) { return r.arrayBuffer(); })
+                .then(function () {}, function () {});
+            } catch (e) {}
+          });
+        }
+        if (document.readyState === 'complete') heal();
+        else window.addEventListener('load', heal);
       })();
     </script>
 </body>

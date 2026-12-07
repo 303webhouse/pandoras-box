@@ -85,12 +85,17 @@ def load(b, *, serve='old', nav=None, width=390, clock=False, query=''):
     mobile = width <= 768
     ctx = b.new_context(viewport={'width': width, 'height': 844 if mobile else 900},
                         is_mobile=mobile, has_touch=mobile)
-    st = {'serve': serve, 'nav': nav, 'pin_checks': 0, 'navs': []}
+    st = {'serve': serve, 'nav': nav, 'pin_checks': 0, 'navs': [], 'heals': []}
 
     def app(r):
         url = r.request.url
         if 'pin-check=' in url:
             st['pin_checks'] += 1
+            which = st['serve']
+        elif not r.request.is_navigation_request():
+            # R-IV.1605(d): the page's one-time re-fetch of the bare addresses. A fetch, not a
+            # navigation; tests/test_r1605_page_heal.py checks it.
+            st['heals'].append(url)
             which = st['serve']
         else:
             st['navs'].append(url)

@@ -1,4 +1,6 @@
 /* Phone view (R-IV.1542 skeleton; default on phones since R-IV.1566).
+ * Pin 14 (R-IV.1605(e)): no change of behaviour; the pin moves so an open pin-13 page reloads
+ * through the pin check and takes the page's one-time re-fetch of the bare /app addresses.
  *
  * Loaded by the loader in v2.html at 768px or narrower, unless the Classic view was chosen.
  * It builds ONE new container on <body> and covers the page with it. It does not move,
