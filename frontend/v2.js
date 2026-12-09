@@ -8886,8 +8886,10 @@ const X = (function () {
     });
     return out;
   }
+  // R-IV.1610(c): the AT A GLANCE counts count LINES, by the list's own grouping (pqLines), so
+  // "3 have no price" names three lines of the list, not three buys inside one of them.
   function pqNeeds() {
-    const items = accountsOf(BK.open.rows.filter((p) => p.mark == null)).map((g) => {
+    const items = accountsOf(pqLines(BK.open.rows).filter((p) => p.mark == null)).map((g) => {
       const n = g.rows.length;
       return `<li class="amb"><span>${n} ${X.esc(pqName(g.account))} position${n === 1 ? ' has' : 's have'} no price, so ${n === 1 ? 'its' : 'their'} P&amp;L is blank. `
         + `<button type="button" class="pq-tl" data-pq-noprice="${X.esc(g.account || '')}">Show ${n === 1 ? 'it' : 'them'} ›</button></span></li>`;
@@ -8907,13 +8909,15 @@ const X = (function () {
     return `<div class="pq-card pq-day"><div class="pq-ct">Day P&amp;L</div>${d || '<div class="bk-why">the Book tile has not read the book yet</div>'}</div>`;
   }
   function pqExp() {
-    // Positions, not legs. Days come from the served `dte`, never from this page's clock.
-    const opt = BK.open.rows.filter((p) => p.expiry && p.assetType !== 'EQUITY');
+    // Lines, not legs and not buys (R-IV.1610(c)). Days come from the served `dte`, never from
+    // this page's clock.
+    const lines = pqLines(BK.open.rows);
+    const opt = lines.filter((p) => p.expiry && p.assetType !== 'EQUITY');
     const by = new Map();
     opt.forEach((p) => by.set(p.expiry, (by.get(p.expiry) || 0) + 1));
     const ks = [...by.keys()].sort(), max = Math.max(1, ...by.values());
     const dte = (e) => { const p = opt.find((x) => x.expiry === e && x.dte != null); return p ? p.dte : null; };
-    const shares = BK.open.rows.filter((p) => !p.expiry).length;
+    const shares = lines.filter((p) => !p.expiry).length;
     return `<div class="pq-card"><div class="pq-ct">Expirations</div>`
       + (ks.map((e) => `<div class="pq-ex"><span>${pqMonD(e)}${dte(e) != null ? ' · ' + dte(e) + ' days' : ''}</span>`
         + `<span class="pq-eb"><i style="width:${Math.round(by.get(e) / max * 100)}%"></i></span><span class="pp-num">${by.get(e)}</span></div>`).join('')
@@ -8926,7 +8930,7 @@ const X = (function () {
   }
   // Narrow and phone: AT A GLANCE as one line above the list; its chevron opens the full cards.
   function pqGlanceStrip() {
-    const np = BK.open.rows.filter((p) => p.mark == null).length, e = pqEarnItems()[0];
+    const np = pqLines(BK.open.rows).filter((p) => p.mark == null).length, e = pqEarnItems()[0];
     const bits = [];
     if (np) bits.push(`<span class="amb">● ${np} ha${np === 1 ? 's' : 've'} no price</span>`);
     if (e) bits.push(`<span class="tl">● ${X.esc(e.en.is_etf && e.en.component ? e.en.component : e.T)} earnings first</span>`);

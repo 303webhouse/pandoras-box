@@ -276,6 +276,37 @@ with sync_playwright() as p:
     run(b, 1280, 900, 'desktop 1280')
     run(b, 375, 812, 'phone 375')
 
+    # R-IV.1610(c): AT A GLANCE counts LINES. Expirations on the main fixture: the two Dec 18 SPY
+    # buys are one line (1, not 2), Jan 15 is 1, shares are 4 lines (not 7 rows).
+    def glance_text(pg, w):
+        if w < 1500:
+            pg.click('[data-pq-glance]'); pg.wait_for_timeout(250)
+        return pg.evaluate("() => ((document.querySelector('.pq-glance') || {}).innerText || '').replace(/\\s+/g, ' ')")
+    for w, h in ((1920, 1080), (375, 812)):
+        pg, ctx, errs = page(b, w, h)
+        open_panel(pg)
+        g = glance_text(pg, w)
+        check('%d: Expirations counts lines: Dec 18 one line, Jan 15 one, shares four' % w,
+              re.search(r'Dec 18 · 11 days 1\b', g) and re.search(r'Jan 15 · 39 days 1\b', g)
+              and re.search(r'Shares, no expiry 4\b', g), g[:400])
+        ctx.close()
+    # Needs a look: two unpriced buys of one instrument plus one other unpriced line = 2, not 3.
+    keep = list(OPEN)
+    OPEN[:] = [row(21, 'ACCT_A', 'QQQ', 2, 400.0, None, mark=None), row(22, 'ACCT_A', 'QQQ', 1, 410.0, None, mark=None),
+               row(23, 'ACCT_A', 'DIA', 3, 380.0, None, mark=None), row(24, 'ACCT_A', 'XLE', 5, 90.0, 4.0, mark=91.0)]
+    for w, h in ((1920, 1080), (375, 812)):
+        pg, ctx, errs = page(b, w, h)
+        open_panel(pg)
+        strip = pg.evaluate("() => ((document.querySelector('.pq-gstrip') || {}).innerText || '').replace(/\\s+/g, ' ')")
+        g = glance_text(pg, w)
+        check('%d: "Needs a look" counts unpriced LINES (2), not buys (3)' % w,
+              '2 Account A positions have no price' in g and '3 Account A' not in g, g[:300])
+        if w < 1500:
+            check('%d: the glance strip counts unpriced lines (2)' % w, '2 have no price' in strip, strip)
+        check('%d: no page error (glance)' % w, not errs, errs)
+        ctx.close()
+    OPEN[:] = keep
+
     # The legend says what "avg" is.
     pg, ctx, errs = page(b, 1280, 900)
     open_panel(pg)
