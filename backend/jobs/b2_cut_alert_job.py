@@ -125,11 +125,14 @@ _OPT_TYPE = {"put_debit_spread": "put", "put_credit_spread": "put", "long_put": 
 async def read_mark_now(row: Dict[str, Any]) -> Dict[str, Any]:
     """THE ALERT'S OWN MARK, read now and stamped with now. NEVER raises.
 
-    TA-152 requires the alert to read its own mark at run time rather than trust the stored one,
-    and the reason is arithmetic rather than caution: the hub's mark refreshes run at 09:17 and
-    16:47 ET while this alert runs at 16:15 ET -- BETWEEN them. The stored mark at alert time is
-    therefore always the MORNING one, which is never "at or after the cut session's close".
-    Without this read every B2 row would return UNDETERMINED every single day.
+    TA-152 requires the alert to read its own mark at run time rather than trust the stored one.
+    THE SCHEDULE (corrected by build 22, R-IV.1611(g)2; this paragraph used to say the marks
+    refresh "at 09:17 and 16:47 ET", so the stored mark at 16:15 was "always the MORNING one"):
+    main.py's mark_to_market_loop refreshes every 15 minutes, at :02, :17, :32 and :47 past the
+    hour from 09:02 to 16:47 ET on weekdays. At this alert's 16:15 ET run the newest stored mark
+    is therefore the 16:02 one. Whether a stored mark is "at or after the cut session's close"
+    depends on the vendor's own quote time, which the stored row does not carry -- so the alert
+    reads its own mark now and stamps it with now, and that question does not arise.
 
     ONE CHAIN FETCH PER ROW, so the mark and the width of the book it came from are measured
     from the SAME data at the SAME instant. Taking them from two calls would allow a mark from

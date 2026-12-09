@@ -98,16 +98,22 @@ async def _compute_52w(ticker: str) -> Dict[str, Optional[float]]:
         highs: list[float] = []
         lows: list[float] = []
         for bar in bars:
-            ts_raw = bar.get("market_time") or bar.get("date") or bar.get("start_time")
-            if ts_raw:
-                try:
-                    bar_date = datetime.fromisoformat(
-                        str(ts_raw).replace("Z", "+00:00")
-                    ).date()
-                except (ValueError, TypeError):
-                    bar_date = None
-                if bar_date and bar_date < cutoff:
-                    continue
+            # Build 22 (R-IV.1611(g)1). REGULAR-SESSION ROWS ONLY: UW's daily rows carry a session
+            # tag in `market_time` ('r' regular, 'pr' pre, 'po' post), and a pre- or post-market
+            # print is not a 52-week high or low. An untagged row cannot be shown to be regular,
+            # so it is left out. THE CUTOFF ALWAYS APPLIES: this loop used to read the date from
+            # `market_time` FIRST -- that field is the session tag, so the parse failed and the
+            # 365-day cutoff was skipped for every tagged row. The date now comes only from the
+            # date fields, and a row without a readable date is left out rather than let in.
+            if not isinstance(bar, dict) or str(bar.get("market_time") or "").lower() != "r":
+                continue
+            ts_raw = bar.get("date") or bar.get("start_time")
+            try:
+                bar_date = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00")).date() if ts_raw else None
+            except (ValueError, TypeError):
+                bar_date = None
+            if bar_date is None or bar_date < cutoff:
+                continue
             h = _to_float(bar.get("high"))
             l = _to_float(bar.get("low"))
             if h is not None:
