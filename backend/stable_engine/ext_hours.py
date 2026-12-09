@@ -161,13 +161,13 @@ def _bar_close_at_4pm(c: pd.Series, session) -> float | None:
 
 
 def _ext_session(ts: pd.Timestamp, session) -> str | None:
-    """Which extended session an ETF bar belongs to, relative to the base."""
-    t = ts.time()
-    if ts.date() == session and t >= CLOSE:
-        return "after_hours"
-    if ts.date() > session and t < time(9, 30):
-        return "pre_market"
-    return None
+    """Which extended session an ETF bar belongs to: THE calendar's answer (sessions.session_at,
+    build 18), so a bar between 21:00 and 04:00 ET is "overnight", not "pre_market" as the old
+    clock here called anything after midnight. `session` (the base) is kept for the callers."""
+    from .sessions import AFTER_HOURS, OVERNIGHT, PRE_MARKET, session_at
+
+    s = session_at(ts.to_pydatetime())
+    return s if s in (PRE_MARKET, AFTER_HOURS, OVERNIGHT) else None
 
 
 def _spark(c: pd.Series, base: float, since: datetime) -> list:

@@ -324,7 +324,7 @@ QUOTAS: Dict[str, Tuple[int, str]] = {
     "greek_exposure": (500, TIER_FOREGROUND),     # GEX — small, and decision-critical
     "flow_recent": (400, TIER_FOREGROUND),        # Flow Radar + wh_accumulation
     "market_tide": (300, TIER_FOREGROUND),
-    "chart_indicators": (560, TIER_FOREGROUND),
+    "chart_indicators": (100, TIER_FOREGROUND),  # 560 -> 100, R-IV.1613(c): 460 to overnight_line
     # R-IV.1265(d): the NOTABLES option strip, 50/day, carved from the safety buffer
     # (2,000 -> 1,950) rather than from another tag -- the ruling's choice, and the only one
     # available without reopening a measured sizing.
@@ -416,6 +416,15 @@ QUOTAS: Dict[str, Tuple[int, str]] = {
     # with no capped chain still spends the 600 fixed calls; the limit is enforced in
     # option_quote_grid.GRID_SPLIT_EXTRA_MAX.
     "option_quote_grid": (790, TIER_STANDARD),
+    # R-IV.1613(c), build 23: the overnight line, one /stock-state read of SPY, QQQ and IWM every
+    # 5 min in pre-market, after hours and overnight ONLY. Worst 24 hours, weekday: 16.5 h of those
+    # sessions x 12 reads x 3 names = 594; 594 x 1.2 = 713 -> 720. NOT from the buffer (it must
+    # stay >= 1,000, test_notables_strip_r1265): reallocated from two tags with MEASURED slack
+    # over the 15 UW days 2026-11-25..12-09 (uw_caller_spend_daily), each left above this
+    # table's own max(observed) x 1.2 rule:
+    #   chart_indicators  560 -> 100   peak 36 (15 of 15 days seen)   2.8x
+    #   sector_etfs       300 ->  40   peak 0  (no call in the window)
+    "overnight_line": (720, TIER_STANDARD),
     "darkpool_ticker": (500, TIER_STANDARD),
     # R-IV.867(e): the daily ATM implied-volatility snapshot. Runs ONCE a session at 16:45 ET,
     # one /option-contracts call per universe ticker. 250 covers the universe with headroom and
@@ -457,7 +466,7 @@ QUOTAS: Dict[str, Tuple[int, str]] = {
     # trade this tier was created to make.
     "ohlc_sector": (2220, TIER_BACKGROUND),       # sector WK% — heatmap
     "technical_indicator": (2220, TIER_BACKGROUND),  # sector RSI
-    "sector_etfs": (300, TIER_BACKGROUND),
+    "sector_etfs": (40, TIER_BACKGROUND),  # 300 -> 40, R-IV.1613(c): 260 to overnight_line
     "darkpool_recent": (100, TIER_BACKGROUND),
     "triton_flow_shadow": (450, TIER_BACKGROUND),
 }
@@ -546,6 +555,9 @@ OFF_HOURS_FACTOR_BY_CALLER = {
     # only; the quota (400 since R-IV.1493(b)1) and STANDARD are unchanged by this, so it is
     # still shed first under pressure.
     "darkpool_forward": 1.0,
+    # Build 23: it reads ONLY outside the regular session, so the 0.25 haircut would leave it 180
+    # of the 594 a night needs. Exempt like the other designed-off-hours callers.
+    "overnight_line": 1.0,
     # R-IV.1461(f)1: the earnings calendar is fetched nightly at 20:15 ET (and Sundays), so
     # its whole window is off-hours: 100 x 0.25 = 25 pages would not cover eleven dates on
     # both lists. Off-hours quota only; the 100 and STANDARD are unchanged.

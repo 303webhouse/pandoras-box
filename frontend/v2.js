@@ -4064,7 +4064,10 @@
   async function loadIndexStrip() {
     let data = null, ext = null;
     const getJson = async (u) => { try { const r = await apiFetch(u); return r.ok ? await r.json() : null; } catch (_) { return null; } };
-    [data, ext] = await Promise.all([getJson('/api/stable/index-strip'), getJson('/api/stable/futures')]);
+    let ol = null;
+    [data, ext, ol] = await Promise.all([getJson('/api/stable/index-strip'), getJson('/api/stable/futures'),
+      getJson('/api/stable/overnight-line')]);
+    renderOvernightLine(ol);
     // The Sectors-vs-SPY bars and the Tide cell's closed inference both read this strip.
     _ixData = data;
     _ext = ext;
@@ -4110,6 +4113,23 @@
     }).join('');
   }
 
+  // ── Build 23 (R-IV.1613(c)): the overnight line under the index strip ─────────────
+  // SPY, QQQ and IWM in every session that is not regular and not closed, as the server WRITES
+  // the line ("Overnight · SPY 100.00 · −0.4% vs Wed close · 2:14 AM ET"). Stale (over 15 min)
+  // is dimmed with its age; a failed read says NO READING; closed names the next session.
+  // Hidden in the regular session. Display only (#42).
+  function renderOvernightLine(ol) {
+    const el = $('overnightLine'); if (!el) return;
+    if (!ol || !ol.drawn) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    const cell = (txt, state, why) => `<span class="ol-cell" data-ol="${esc(state)}"${why ? ` title="${esc(why)}"` : ''}`
+      + ` style="display:inline-block;margin:2px 14px 2px 0;font-family:var(--mono);font-size:11px;color:var(--text-2)`
+      + `${state === 'stale' ? ';opacity:.55' : ''}">${esc(txt)}</span>`;
+    el.style.cssText = 'padding:4px 10px 6px;';
+    el.innerHTML = ol.closed_text ? cell(ol.closed_text, 'closed', null)
+      : (ol.lines || []).map((l) => cell(l.text, l.state, l.reason)).join('');
+  }
+
   // ── R-IV.1461(g)3: NARROW / BROAD chip ────────────────────────────────────────
   // Cap-weighted (SPY, QQQ) against equal-weight (RSP) over the session, from the strip's own
   // day changes. DISPLAY ONLY: it feeds nothing. The definition rides in the tooltip.
@@ -4145,7 +4165,9 @@
   // continuous front-month contracts.
   const FUT_SHORT = { 'ES=F': 'ES', 'NQ=F': 'NQ', 'RTY=F': 'RTY', 'YM=F': 'YM', 'CL=F': 'CRUDE', 'ZN=F': '10Y' };
   const FUT_CHART = { 'ES=F': 'ES1!', 'NQ=F': 'NQ1!', 'RTY=F': 'RTY1!', 'YM=F': 'YM1!', 'CL=F': 'CL1!', 'ZN=F': 'ZN1!' };
-  const EXT_WORD = { pre_market: 'pre', after_hours: 'after' };
+  // 'overnight' since build 23: the strip's ETF rows take THE calendar's session (sessions.session_at).
+  const EXT_WORD = { pre_market: 'pre', after_hours: 'after', overnight: 'overnight' };
+  const EXT_LONG = { pre_market: 'pre-market', after_hours: 'after-hours', overnight: 'overnight' };
   // R-IV.611(b)1: every stamp goes through riverTime(), which adds the weekday or the date when
   // the stamp is not today — so a futures bar from yesterday says so instead of reading as this
   // afternoon. apiTime() subsumes isoUtc(): both read an offset-less string as UTC.
@@ -4185,7 +4207,7 @@
         + (f.base != null ? ` vs ${f.base} at the ${f.base_session} 4 PM ET close` : '')
         + (f.bar_ts ? ` · last bar ${fmtMT(f.bar_ts)}` : '')
         + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 5 min` : '')
-        + (e && e.pct != null ? ` · ${e.symbol} ${e.ext_session === 'pre_market' ? 'pre-market' : 'after-hours'} ${e.last} vs ${e.base} close` : '');
+        + (e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close` : '');
       return `<div class="ix-cell fut-cell" data-chart="${esc(FUT_CHART[f.symbol] || '')}" tabindex="0" role="button" title="${esc(title)}">`
         + `<div class="fut-txt"><span class="sym">${esc(FUT_SHORT[f.symbol] || f.symbol)}</span>${chg}<span class="ext">${sub}</span></div>`
         + (path ? `<svg class="fut-spark" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>` : '')

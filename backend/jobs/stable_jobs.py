@@ -381,6 +381,21 @@ async def stable_ext_hours_loop():
         await asyncio.sleep(EXT_HOURS_REFRESH_SECONDS)
 
 
+# Build 23 (R-IV.1613(c)): the overnight line. One UW /stock-state read per name (SPY, QQQ,
+# IWM) every 5 minutes, ONLY in pre-market, after hours and overnight (THE calendar). Display only.
+async def stable_overnight_line_loop():
+    from stable_engine import overnight_line
+
+    await asyncio.sleep(120)
+    while True:
+        try:
+            if overnight_line.should_read(datetime.now(timezone.utc)):
+                await _record("overnight_line", overnight_line.run_once)
+        except Exception as e:
+            logger.warning("[stable_jobs] overnight-line loop error: %s", e)
+        await asyncio.sleep(overnight_line.READ_EVERY_SECONDS)
+
+
 def _movers_work() -> dict:
     from stable_engine import movers
     return movers.run_movers_update()

@@ -182,11 +182,31 @@ CREATE TABLE IF NOT EXISTS stable_ext_quotes (
     pct          DOUBLE PRECISION,           -- last / base - 1, percent; NULL carries reason
     bar_ts       TIMESTAMPTZ,                -- the newest bar's own time (not the fetch)
     base_session DATE,
-    ext_session  TEXT,                       -- etf: 'after_hours' | 'pre_market'
+    ext_session  TEXT,                       -- etf: 'after_hours' | 'overnight' | 'pre_market' (sessions.session_at)
     reason       TEXT,
     spark        TEXT,                       -- JSON list of percent-from-base since the close
     fetched_at   TIMESTAMPTZ
 );
+
+-- The overnight line (stable_engine/overnight_line.py, build 23): ONE ROW PER READ of SPY, QQQ
+-- and IWM outside the regular session, kept. stable_ext_quotes above holds one row per symbol and
+-- is overwritten every tick, so the history lives beside it. Display only (#42).
+CREATE TABLE IF NOT EXISTS stable_ext_quote_reads (
+    id             BIGSERIAL PRIMARY KEY,
+    symbol         TEXT NOT NULL,
+    read_at        TIMESTAMPTZ NOT NULL,     -- when the hub asked
+    session        TEXT NOT NULL,            -- sessions.session_at(read_at): pre_market | after_hours | overnight
+    trade_date     DATE,                     -- the trading date that session belongs to
+    last           DOUBLE PRECISION,
+    last_trade_at  TIMESTAMPTZ,              -- the vendor's own time for `last`
+    vendor_session TEXT,                     -- the vendor's market_time, verbatim
+    base           DOUBLE PRECISION,         -- the last regular close
+    base_date      DATE,
+    pct            DOUBLE PRECISION,         -- last / base - 1, percent
+    volume         BIGINT,                   -- cumulative volume as the vendor serves it
+    reason         TEXT                      -- why `last` (or `pct`) is NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stable_ext_reads_symbol_read ON stable_ext_quote_reads(symbol, read_at DESC);
 
 CREATE TABLE IF NOT EXISTS stable_intraday_points (
     symbol  TEXT NOT NULL,

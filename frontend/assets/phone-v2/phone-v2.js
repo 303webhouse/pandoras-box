@@ -394,6 +394,21 @@
     var day = open ? 'today' : Number.isFinite(t) ? ET_WD.format(new Date(t)) : null;
     return { ok: true, rows: rows, spy: spy.v, age: ageOf(ix.as_of), open: open, day: day, stale: stale };
   }
+  /* Build 23 (R-IV.1613(c)): the overnight line, SERVED as text by /api/stable/overnight-line --
+     the page never works out a session, a close or an age. Stale (over 15 min) is dimmed;
+     a failed read says NO READING with its reason; closed names the next session. Display only. */
+  function olBlock(ol, onlySpy) {
+    if (!ol || !ol.drawn) return '';
+    if (ol.closed_text) return '<div class="pv2-ol pv2-mono pv2-age" data-pv2-ol="closed">' + esc(ol.closed_text) + '</div>';
+    return (ol.lines || []).filter(function (l) { return !onlySpy || l.symbol === 'SPY'; }).map(function (l) {
+      return '<div class="pv2-ol pv2-mono pv2-age' + (l.state === 'stale' ? ' pv2-dimmed' : '') + '" data-pv2-ol="' + esc(l.state)
+        + '"' + (l.reason ? ' title="' + esc(l.reason) + '"' : '') + '>' + esc(l.text) + '</div>';
+    }).join('');
+  }
+  function withOl(card, ol) {
+    var b = olBlock(ol, false), i = card.lastIndexOf('</section>');
+    return b && i >= 0 ? card.slice(0, i) + b + card.slice(i) : card;
+  }
   function indexCard(v) {
     if (!v.ok) return noDataCard('INDEXES', v.why);
     var others = v.rows.filter(function (r) { return r.sym === 'QQQ' || r.sym === 'IWM'; });
@@ -1226,13 +1241,14 @@
   }
 
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
-               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null, prior: null };
+               fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null, prior: null,
+               ol: null };
   function paintMarket() {
     var rv = regimeView(live.strat, live.ix), iv = indexView(live.ix), sv = sectorView(live.div, live.ix);
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
-    scr.insertAdjacentHTML('beforeend', regimeCard(rv) + indexCard(iv) + sectorCard(sv));
-    root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv);
+    scr.insertAdjacentHTML('beforeend', regimeCard(rv) + withOl(indexCard(iv), live.ol) + sectorCard(sv));
+    root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv) + olBlock(live.ol, true);
   }
   function paintFlow() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="2"]');
@@ -1282,8 +1298,9 @@
     if (MOCK || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
     var R = function (u) { return settle(getJson(u)); };
     var ix = R('/api/stable/index-strip');
-    Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d')]).then(function (r) {
-      live.strat = r[0]; live.ix = r[1]; live.div = r[2];
+    Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d'),
+                 R('/api/stable/overnight-line')]).then(function (r) {
+      live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.ol = r[3];
       paintMarket();
       if (live.levels) paintLevels();       // the prices move every minute; the levels do not
     });

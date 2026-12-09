@@ -106,6 +106,8 @@ def test_only_the_ruled_callers_are_exempt():
         "earnings_afterhours",
         # R-IV.1472(b)3: the evening earnings push sends at 17:00 ET, always off-hours.
         "earnings_push",
+        # R-IV.1613(c), build 23: the overnight line reads ONLY outside the regular session.
+        "overnight_line",
     }
 
 

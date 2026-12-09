@@ -287,6 +287,31 @@ async def get_futures():
                      **extra)
 
 
+@router.get("/overnight-line")
+async def get_overnight_line():
+    """SPY, QQQ and IWM outside the regular session (build 23, R-IV.1613(c)).
+
+    One line per name with the last price, the percent against the last regular close, the
+    session and the Eastern time of the price -- `text` is the line as drawn. `state` is ok,
+    stale (the price is more than 15 minutes old; the age is in the text) or no_reading (with
+    `reason`). In the regular session `drawn` is false. When closed, `closed_text` names the
+    next session's start. Display only (#42).
+    """
+    import asyncio
+    from stable_engine import overnight_line
+
+    try:
+        return await asyncio.to_thread(overnight_line.payload)
+    except Exception as exc:  # noqa: BLE001 -- the line says it has no reading, never a 500
+        logger.warning("[stable] overnight-line read failed: %s", type(exc).__name__)
+        from stable_engine.sessions import session_at
+        now = datetime.now(timezone.utc)
+        s = session_at(now)
+        return {"session": s, "as_of": now.isoformat(), "display_only": True, "drawn": s != "regular",
+                "lines": [], "closed_text": None, "next_session": None,
+                "error": "the stored reads could not be read"}
+
+
 @router.get("/rates")
 async def get_rates():
     """Latest Treasury yields (percent + bp day change) and the 10y-3m spread."""
