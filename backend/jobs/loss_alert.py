@@ -616,6 +616,79 @@ def marks_expected(et: datetime) -> bool:
     return (9 * 60 + 30) <= minutes <= (17 * 60)
 
 
+# -- what the alert can see (build 21, R-IV.1611(f)) -------------------------------------
+
+#: The first mark run of a session (09:02 ET, the pre-open run; api/portfolio.FIRST_MARK_ET).
+FIRST_MARK_ET = (9, 2)
+VISION_SQL = "SELECT mark_status, mark_checked_at FROM unified_positions WHERE status = 'OPEN'"
+
+
+def _et_words(instant: datetime) -> str:
+    """'Wed 12/9 4:47 PM ET'."""
+    from stable_engine.sessions import to_et
+    t = to_et(instant)
+    h = t.hour % 12 or 12
+    return "%s %d/%d %d:%02d %s ET" % (("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[t.weekday()],
+                                      t.month, t.day, h, t.minute, "AM" if t.hour < 12 else "PM")
+
+
+def next_first_mark(now: datetime) -> Optional[datetime]:
+    """The next session's first mark run (09:02 ET on the next trading day, or today's if it
+    has not come yet). None when the calendar cannot answer."""
+    from datetime import time as _time
+    from stable_engine.market_calendar import is_trading_day, next_trading_day
+    from stable_engine.sessions import ET, to_et
+    try:
+        et = to_et(now)
+        first = _time(*FIRST_MARK_ET)
+        d = et.date() if (is_trading_day(et.date()) and et.time() < first) else next_trading_day(et.date())
+        return datetime.combine(d, first, tzinfo=ET)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def vision(rows: List[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Can T1 and T3 fire right now? They need a mark under 30 minutes old (mark_is_live).
+
+    PAUSED when no open row has one AND the mark job is not due (outside marks_expected): the
+    normal state every night and weekend, said in words instead of silence. Inside the window a
+    missing mark is the job's existing "no live mark" notice, not a pause. T2 is unaffected: it
+    reads the official close. Times only -- no figure, no account, no position."""
+    import pytz
+    now = now or datetime.now(timezone.utc)
+    et = now.astimezone(pytz.timezone("America/New_York"))
+    live = [r for r in rows if mark_is_live(r.get("mark_status"), r.get("mark_checked_at"), now)[0]]
+    marks = [r["mark_checked_at"] for r in rows
+             if r.get("mark_checked_at") is not None and getattr(r["mark_checked_at"], "tzinfo", None)]
+    last = max(marks) if marks else None
+    t2 = "T2 still reads the official close"
+    if live:
+        return {"state": "watching", "last_mark_at": last.isoformat() if last else None,
+                "resumes_at": None, "t2": t2,
+                "words": "Loss alert watching" + (" · last mark %s" % _et_words(last) if last else "")}
+    if marks_expected(et):
+        # Inside the mark job's window a missing live mark is a fault (the run's own "no live
+        # mark" notice), not the nightly pause.
+        return {"state": "waiting", "last_mark_at": last.isoformat() if last else None,
+                "resumes_at": None, "t2": t2,
+                "words": "Loss alert has no live mark" + (" since %s" % _et_words(last) if last else "")
+                         + " · the mark job is due · " + t2}
+    nxt = next_first_mark(now)
+    words = ("Loss alert paused since the last mark%s · resumes at the next session's first mark%s · %s"
+             % ((", %s" % _et_words(last)) if last else "",
+                (", %s" % _et_words(nxt)) if nxt else "", t2))
+    return {"state": "paused", "last_mark_at": last.isoformat() if last else None,
+            "resumes_at": nxt.isoformat() if nxt else None, "t2": t2, "words": words}
+
+
+async def vision_now(now: Optional[datetime] = None) -> Dict[str, Any]:
+    from database.postgres_client import get_postgres_client
+    pool = await get_postgres_client()
+    async with pool.acquire() as conn:
+        rows = [dict(r) for r in await conn.fetch(VISION_SQL)]
+    return vision(rows, now)
+
+
 async def _session_closes(tickers: List[str], session: date) -> Dict[str, float]:
     """The session's CLOSING price per ticker, from a bar that IS that session.
 
@@ -710,6 +783,8 @@ async def run_loss_alert(*, injected_rows: Optional[List[Dict[str, Any]]] = None
             async with pool.acquire() as conn:
                 rows = [dict(r) for r in await conn.fetch(POSITION_SQL)]
         result["evaluated"] = len(rows)
+        # R-IV.1611(f)1: the alert's own status says when it cannot see. Logged, never pushed (f)2.
+        result["vision"] = vision(rows, now)
 
         closes: Dict[str, float] = {}
         if after_close:

@@ -97,8 +97,8 @@
       "sha256": "f9d82de6281c3b171ef308abc1b381f79275d6efc96ec8f5e75f0f20eb55ca88"
     },
     "v2.js": {
-      "pin": 127,
-      "sha256": "75499b3e2c5429451b28749415b0e1234f1dcc631ed83c23bc01be960ab3a79c"
+      "pin": 128,
+      "sha256": "f73f184b833207ff81d7665a41f573e1e6cf67c79351ba4557082e9206f7bfa7"
     }
   }
 }

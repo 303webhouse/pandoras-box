@@ -1029,6 +1029,23 @@ async def snapshot_account_balances():
         logger.warning("Balance snapshot failed: %s", e)
 
 
+@router.get("/loss-alert/status", dependencies=[Depends(require_api_key)])
+async def get_loss_alert_status():
+    """Build 21 (R-IV.1611(f)): can the loss alert's T1 and T3 fire right now?
+
+    `state` is watching or paused; `words` is the line the Book draws, e.g. "Loss alert paused
+    since the last mark, Wed 12/9 4:47 PM ET · resumes at the next session's first mark, Thu
+    12/10 9:02 AM ET · T2 still reads the official close". Times only: no figure, no account.
+    A line on the screen, never a push (f)2."""
+    from jobs.loss_alert import vision_now
+    try:
+        return await vision_now()
+    except Exception as exc:  # noqa: BLE001 -- unknown is said, never guessed
+        logger.warning("loss-alert status failed: %s", type(exc).__name__)
+        return {"state": "unknown", "words": "Loss alert status unknown: the positions could not be read",
+                "last_mark_at": None, "resumes_at": None, "t2": None}
+
+
 @router.get("/cash-flows", dependencies=[Depends(require_api_key)])
 async def get_cash_flows(
     account: Optional[str] = Query(None),

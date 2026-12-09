@@ -157,6 +157,16 @@
     const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(t));
     return (tradeDay(ymd) || ymd) + ' ' + etClock(t);
   }
+  // R-IV.1611(f) (build 21): the Book's loss-alert line. The SERVER's words; paused reads amber.
+  // A line on the screen only -- no push, no figure.
+  let _lossVision = null;
+  function lossLine() {
+    const v = _lossVision;
+    if (!v || !v.words) return '';
+    const amber = v.state !== 'watching';
+    return `<div class="loss-line" data-loss="${esc(v.state || 'unknown')}" style="font-size:11px;margin-top:4px;`
+      + `color:${amber ? 'var(--amber)' : 'var(--text-3)'}">${esc(v.words)}</div>`;
+  }
   // R-IV.1611(d)1: Day P&L names the ET session it belongs to ("Day P&L · Wed 12/9 close").
   function dayKey(day) {
     const l = day && day.session_label;
@@ -4641,6 +4651,8 @@
     let balances = null, pnl = null, greeks = null, positions = null;
     try { const r = await apiFetch('/api/portfolio/balances'); if (r.ok) balances = await r.json(); } catch (_) {}
     try { const r = await apiFetch('/api/portfolio/pnl'); if (r.ok) pnl = await r.json(); } catch (_) {}
+    // R-IV.1611(f) (build 21): whether the loss alert can see, as the server words it.
+    try { const r = await apiFetch('/api/portfolio/loss-alert/status'); _lossVision = r.ok ? await r.json() : null; } catch (_) { _lossVision = null; }
     try { const r = await apiFetch('/api/v2/positions/greeks'); if (r.ok) greeks = await r.json(); } catch (_) {}
     try { const r = await apiFetch('/api/v2/positions?status=OPEN'); if (r.ok) positions = await r.json(); } catch (_) {}
     setBookExits(positions);
@@ -4773,6 +4785,7 @@
     el.innerHTML = `
       <div class="book-line"><span class="k">Balance</span><span class="v">${counted.filter(hasBal).length ? (balFloor ? '≥' : '') + fmt$(total) : 'not recorded'}${scopeKnown ? '' : ' ' + vintageChip({ unknownLabel: 'scope unknown', unknownTitle: 'this backend does not report account scope; the total is every row' })}${balFloor ? ' ' + vintageChip({ unknownLabel: 'floor only', unknownTitle: [balPartial.length ? balPartial.length + ' account(s) serve a PARTIAL balance: ' + balPartial.map((a) => (a.account_display || a.account_name) + ' — ' + (a.balance_reason || 'partial, no reason given')).join('; ') : '', balMissing.length ? balMissing.length + ' account(s) have no balance recorded at all, and are not in this sum' : ''].filter(Boolean).join('. ') }) : ''}</span></div>
       <div class="book-line"><span class="k">${dayKey(day)}</span>${dayCell}</div>
+      ${lossLine()}
       <div class="book-greeks">
         ${greekCell('Δ', 'delta', 0)}
         ${greekCell('Γ', 'gamma', 1)}
@@ -5046,7 +5059,7 @@
     const now = mtHM(new Date().toISOString());
     return '<div class="bk">'
       + '<div class="bk-top"><div><div class="bk-k">Total value</div><div class="bk-total">' + totalTxt + '</div></div>'
-      + '<div class="bk-day"><div class="bk-k">' + dayKey(o.day) + '</div>' + dayHtml + '</div></div>'
+      + '<div class="bk-day"><div class="bk-k">' + dayKey(o.day) + '</div>' + dayHtml + '</div></div>' + lossLine()
       + priced + rows + cashRow + greeksHtml + concHtml
       + '<div class="bk-foot"><span>' + (now ? 'updated ' + esc(now) : '') + '</span>'
       + '<button type="button" class="bk-pos" data-bk-pos>Positions ›</button></div></div>';
