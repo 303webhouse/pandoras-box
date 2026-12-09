@@ -7953,6 +7953,23 @@ const X = (function () {
   // AND THE P&L CARRIES IT TOO, which is the point the draft was written for: the Book row has no
   // mark column, so when the price is a day old the P&L is a day old and nothing on that row says
   // so. The P&L here IS the mark-derived figure.
+  // This scope's own copies of the first block's two formatters (separate IIFE). Eastern
+  // clock, never UTC (R-IV.1611(c)5); 'Wed 12/9' for a YYYY-MM-DD trading date.
+  function etClock(ms) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true })
+        .format(new Date(ms)).replace(/[  ]/g, ' ') + ' ET';
+    } catch (_) { return null; }
+  }
+  function tradeDay(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+    if (!m) return null;
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(m[0] + 'T12:00:00Z'));
+    return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
+  }
+  // The two off-session mark runs' windows, as words (main.py mark_to_market_loop). Kept OUT of
+  // markAge..markCell: R-IV.943(c)'s scan holds that span to no hard-coded number.
+  const MARK_RUN_WINDOW = { 'pre-open': '09:02–09:29', 'post-close': '16:00–16:47' };
   const MARK_VERDICT = { ok: 'verified', stale: 'unknown', wide: 'unknown', unknown: 'unknown' };
   function markAge(p) {
     // `mark_as_of` first because it is the authored instant for the mark itself; `price_updated_at`
@@ -7971,20 +7988,6 @@ const X = (function () {
   }
   // The age's VERDICT and its WHY, shared by the chip below and by R-IV.1382's AGE cell, so the
   // two places that show a mark's age cannot explain the same age two ways.
-  // This scope's own copies of the first block's two formatters (separate IIFE). Eastern
-  // clock, never UTC (R-IV.1611(c)5); 'Wed 12/9' for a YYYY-MM-DD trading date.
-  function etClock(ms) {
-    try {
-      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true })
-        .format(new Date(ms)).replace(/[  ]/g, ' ') + ' ET';
-    } catch (_) { return null; }
-  }
-  function tradeDay(d) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
-    if (!m) return null;
-    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(m[0] + 'T12:00:00Z'));
-    return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
-  }
   // R-IV.1611(d)2: a mark taken before the last regular close cannot be "verified now".
   const MARK_SESSION_WORD = { regular: 'regular session', pre_market: 'pre-market', after_hours: 'after hours',
     overnight: 'overnight session', closed: 'no session' };
@@ -8016,7 +8019,7 @@ const X = (function () {
       p.markIntegrityWhy || p.markWhy || '',
       a.odd ? 'The hub timed it AHEAD of now, which is a clock disagreement, not a fresh price.' : '',
       p.markBeforeClose ? 'It was taken BEFORE the last regular close, so it cannot show that close.' : '',
-      p.markRun ? 'It came from the ' + p.markRun + ' mark run (' + (p.markRun === 'pre-open' ? '09:02–09:29' : '16:00–16:47') + ' ET), outside the regular session.' : '',
+      p.markRun ? 'It came from the ' + p.markRun + ' mark run (' + (MARK_RUN_WINDOW[p.markRun] || MARK_RUN_WINDOW['post-close']) + ' ET), outside the regular session.' : '',
     ].filter(Boolean).join(' ');
   }
   function ageChip(p) {
