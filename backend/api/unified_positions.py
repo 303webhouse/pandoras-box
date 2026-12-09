@@ -1559,7 +1559,57 @@ async def _compute_positions(
         except Exception as e:
             logger.warning(f"Failed to attach counter-signals: {e}")
 
-    return {"positions": positions, "count": len(positions)}
+    # R-IV.1611(d)2/4: each mark says which session and which run it came from. Display only
+    # (#42): nothing here touches the mark, the loop or the stored row.
+    last_close = last_regular_close_at()
+    for p in positions:
+        p.update(mark_session_fields(p.get("mark_as_of") or p.get("price_updated_at"), last_close))
+    return {"positions": positions, "count": len(positions),
+            "last_close_at": last_close.isoformat() if last_close else None}
+
+
+def last_regular_close_at(now: Optional[datetime] = None) -> Optional[datetime]:
+    """The instant of the last settled session's regular close (13:00 ET on a half day), UTC."""
+    from stable_engine.market_calendar import MARKET_TZ, last_settled_session, session_close
+
+    try:
+        d = last_settled_session(now)
+        return datetime.combine(d, session_close(d), tzinfo=MARKET_TZ).astimezone(timezone.utc)
+    except Exception:  # noqa: BLE001 -- past the calendar's horizon: no cut-off, not a guess
+        return None
+
+
+# The mark loop's runs inside each session (R-IV.1611(d)4): 09:02-09:29 ET is pre-market, so a
+# mark from it is the PRE-OPEN run; 16:00-16:47 ET is after-hours, the POST-CLOSE runs.
+_MARK_RUN = {"pre_market": "pre-open", "after_hours": "post-close", "regular": None}
+
+
+def mark_session_fields(mark_at, last_close: Optional[datetime]) -> dict:
+    """`mark_session`, `mark_session_date`, `mark_run` and `mark_before_last_close` for one row.
+
+    `mark_before_last_close` is True when the mark was taken before the last settled session's
+    regular close: such a mark cannot reflect that close, so the page must draw it with its own
+    time and session, never as "verified now" (R-IV.1611(d)2). Unknown time -> all None.
+    """
+    from stable_engine import sessions
+
+    out = {"mark_session": None, "mark_session_date": None, "mark_run": None,
+           "mark_before_last_close": None}
+    if not mark_at:
+        return out
+    try:
+        at = mark_at if isinstance(mark_at, datetime) else datetime.fromisoformat(
+            str(mark_at).replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return out
+    s = sessions.session_at(at)
+    d = sessions.trade_date_of(at) or sessions.to_et(at).date()
+    out.update({"mark_session": s, "mark_session_date": d.isoformat(),
+                "mark_run": _MARK_RUN.get(s),
+                "mark_before_last_close": (at < last_close) if last_close else None})
+    return out
 
 
 # ── PORTFOLIO SUMMARY ─────────────────────────────────────────────────
@@ -1999,6 +2049,27 @@ async def portfolio_greeks():
         return {"status": "error", "tickers": {}, "totals": _zeros}
 
 
+def greeks_chain_as_of(computed: datetime):
+    """`(as_of_iso, basis)` for greeks computed at `computed` from the vendor's chain.
+
+    The chain carries no timestamp of its own. Inside the regular session its values are live
+    (cached up to five minutes), so they are as of the computation. Outside it options do not
+    trade, so the values are the last regular close's: that session's close, 13:00 on a half day.
+    """
+    from stable_engine import sessions
+    from stable_engine.market_calendar import MARKET_TZ, last_settled_session, session_close
+
+    try:
+        if sessions.session_at(computed) == sessions.REGULAR:
+            return computed.isoformat(), "the chain during the regular session (cached up to 5 min)"
+        d = last_settled_session(computed)
+        close = session_close(d)
+        at = datetime.combine(d, close, tzinfo=MARKET_TZ).astimezone(timezone.utc)
+        return at.isoformat(), "the chain as of the %s regular close; options do not trade outside the regular session" % d.isoformat()
+    except Exception:  # noqa: BLE001 -- an unanswerable calendar does not invent a time
+        return None, "unknown: the calendar could not place this time"
+
+
 async def _portfolio_greeks_inner(force: bool = False):
     """R-IV.1381(d)1: THE 24-HOUR COPY IS A FALLBACK, NOT A SHORT CIRCUIT.
 
@@ -2045,7 +2116,9 @@ async def _portfolio_greeks_inner(force: bool = False):
         data["stale"] = True
         data["stale_reason"] = reason
         data.setdefault("computed_at", None)
-        data["as_of"] = data.get("computed_at")
+        # R-IV.1611(d)3: the copy keeps the as-of of its CHAIN values when it carries one; an
+        # older copy, written before that field meant the chain, falls back to its computed_at.
+        data["as_of"] = data.get("as_of") or data.get("computed_at")
         return data
 
     # UW API only — Polygon is deprecated
@@ -2190,7 +2263,12 @@ async def _portfolio_greeks_inner(force: bool = False):
             "computed_at": datetime.now(timezone.utc).isoformat(),
             "stale": False,
         }
-        result["as_of"] = result["computed_at"]
+        # R-IV.1611(d)3: as_of is WHEN THE CHAIN'S VALUES ARE FROM, not when this ran. A
+        # request at 23:00 reads the vendor's chain as it stood at the 16:00 close (options do
+        # not trade at night), and stamping it 23:00 read as fresh greeks.
+        _as_of, _basis = greeks_chain_as_of(datetime.now(timezone.utc))
+        result["as_of"] = _as_of or result["computed_at"]
+        result["as_of_basis"] = _basis
 
     except Exception as e:
         logger.error("Greeks computation failed: %s", e)

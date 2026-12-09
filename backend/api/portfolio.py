@@ -748,21 +748,55 @@ async def log_cash_flow(body: CashFlowCreate, _=Depends(require_api_key)):
     return result
 
 
+# The mark loop's first and last runs (main.mark_to_market_loop: hours 9-16 ET at :02/:17/:32/
+# :47). Build 19 reads them; it does not move them (#42).
+FIRST_MARK_ET = (9, 2)
+LAST_MARK_ET = (16, 47)
+_DOW3 = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def book_session(now: Optional[datetime] = None):
+    """`(session_date, finished)`: the ET trading session the Book's marks belong to.
+
+    R-IV.1611(d)1. Day P&L used to take `date.today()` on the SERVER's clock (UTC), so from
+    19:00 ET until the next morning's first mark it compared the session that had just ended
+    with its own closing snapshot and read about $0, unlabelled, for thirteen hours.
+
+    The day is the ET trading session. From that session's first mark run (09:02 ET) it is
+    today's; before it -- overnight, a weekend, a holiday -- it is the last session that
+    traded, and its marking is FINISHED. After the last run (16:47 ET) the session is finished
+    too. A finished session's figure is shown with its date ("Wed 12/9 close"), never as today.
+    """
+    from datetime import time as _time, timezone as _tz
+    from stable_engine.market_calendar import MARKET_TZ, is_trading_day, previous_trading_day
+
+    et = (now or datetime.now(_tz.utc)).astimezone(MARKET_TZ)
+    d, t = et.date(), et.time().replace(tzinfo=None)
+    if is_trading_day(d) and t >= _time(*FIRST_MARK_ET):
+        return d, t > _time(*LAST_MARK_ET)
+    return previous_trading_day(d), True
+
+
+def session_label(d: date, finished: bool) -> str:
+    """'Wed 12/9 close' for a finished session, 'Thu 12/10' for the one being marked."""
+    return f"{_DOW3[d.weekday()]} {d.month}/{d.day}" + (" close" if finished else "")
+
+
 @router.get("/pnl", dependencies=[Depends(require_api_key)])
 async def get_portfolio_pnl():
     """
     Compare current balances to snapshots for daily, weekly, and monthly PnL.
-    Daily = today vs yesterday, Weekly = today vs last Friday,
-    Monthly = today vs first snapshot of this month.
+    Daily = the Book's ET session (`book_session`) vs the session before it,
+    Weekly = today vs last Friday, Monthly = today vs first snapshot of this month.
     """
     pool = await get_postgres_client()
     from datetime import timedelta
+    from stable_engine.market_calendar import previous_trading_day
 
     today = date.today()
-    yesterday = today - timedelta(days=1)
-    # Walk back to find last business day if yesterday was a weekend
-    while yesterday.weekday() >= 5:
-        yesterday -= timedelta(days=1)
+    # R-IV.1611(d)1: the "day" is the ET trading session, not the server's date.
+    session, session_finished = book_session()
+    yesterday = previous_trading_day(session)
 
     # Last Friday
     days_since_friday = (today.weekday() - 4) % 7
@@ -922,7 +956,10 @@ async def get_portfolio_pnl():
                             "is partial, unavailable, or has only stored-basis history is "
                             "excluded from BOTH sides rather than compared across bases"),
         "daily": {"dollar": daily_dollar, "pct": daily_pct, "compare_date": yesterday.isoformat(),
-                  "funding_excluded": funding_since(yesterday, daily_names)},
+                  "funding_excluded": funding_since(yesterday, daily_names),
+                  # R-IV.1611(d)1: WHICH day this is, so a finished session is never read as today.
+                  "session_date": session.isoformat(), "session_finished": session_finished,
+                  "session_label": session_label(session, session_finished)},
         "weekly": {"dollar": weekly_dollar, "pct": weekly_pct, "compare_date": last_friday.isoformat(),
                    "funding_excluded": funding_since(last_friday, weekly_names)},
         "monthly": {"dollar": monthly_dollar, "pct": monthly_pct,

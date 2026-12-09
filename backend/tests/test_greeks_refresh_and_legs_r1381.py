@@ -80,7 +80,8 @@ def test_the_stale_fallback_EXISTS_and_is_used_on_failure():
 def test_the_stale_copy_CARRIES_ITS_OWN_AS_OF():
     """`stale: True` alone says "old" without saying how old."""
     body = _fn(UP, "async def _portfolio_greeks_inner(")
-    assert 'data["as_of"] = data.get("computed_at")' in body
+    # R-IV.1611(d)3: it keeps its chain as-of when it has one, else its computed_at.
+    assert 'data["as_of"] = data.get("as_of") or data.get("computed_at")' in body
     assert 'data["stale_reason"]' in body
 
 

@@ -143,6 +143,25 @@
         .format(new Date(ms)).replace(/[\u202f\u00a0]/g, ' ') + ' ET';
     } catch (_) { return null; }
   }
+  // 'Wed 12/9' for a YYYY-MM-DD trading date (a date label only; noon UTC keeps it on its day).
+  function tradeDay(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+    if (!m) return null;
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(m[0] + 'T12:00:00Z'));
+    return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
+  }
+  // 'Wed 12/9 4:00 PM ET' for an instant, on the exchange's clock.
+  function etStamp(iso) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return null;
+    const ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(t));
+    return (tradeDay(ymd) || ymd) + ' ' + etClock(t);
+  }
+  // R-IV.1611(d)1: Day P&L names the ET session it belongs to ("Day P&L · Wed 12/9 close").
+  function dayKey(day) {
+    const l = day && day.session_label;
+    return 'Day P&amp;L' + (l ? ' · ' + esc(l) : '');
+  }
   function vintageChip({ iso, freshBoundSec, session, unknownLabel, unknownTitle } = {}) {
     if (session === 'closed') {
       const abs = iso && Number.isFinite(Date.parse(iso)) ? etClock(Date.parse(iso)) : null;
@@ -4713,7 +4732,7 @@
 
     el.innerHTML = `
       <div class="book-line"><span class="k">Balance</span><span class="v">${counted.filter(hasBal).length ? (balFloor ? '≥' : '') + fmt$(total) : 'not recorded'}${scopeKnown ? '' : ' ' + vintageChip({ unknownLabel: 'scope unknown', unknownTitle: 'this backend does not report account scope; the total is every row' })}${balFloor ? ' ' + vintageChip({ unknownLabel: 'floor only', unknownTitle: [balPartial.length ? balPartial.length + ' account(s) serve a PARTIAL balance: ' + balPartial.map((a) => (a.account_display || a.account_name) + ' — ' + (a.balance_reason || 'partial, no reason given')).join('; ') : '', balMissing.length ? balMissing.length + ' account(s) have no balance recorded at all, and are not in this sum' : ''].filter(Boolean).join('. ') }) : ''}</span></div>
-      <div class="book-line"><span class="k">Day P&amp;L</span>${dayCell}</div>
+      <div class="book-line"><span class="k">${dayKey(day)}</span>${dayCell}</div>
       <div class="book-greeks">
         ${greekCell('Δ', 'delta', 0)}
         ${greekCell('Γ', 'gamma', 1)}
@@ -4987,7 +5006,7 @@
     const now = mtHM(new Date().toISOString());
     return '<div class="bk">'
       + '<div class="bk-top"><div><div class="bk-k">Total value</div><div class="bk-total">' + totalTxt + '</div></div>'
-      + '<div class="bk-day"><div class="bk-k">Day P&amp;L</div>' + dayHtml + '</div></div>'
+      + '<div class="bk-day"><div class="bk-k">' + dayKey(o.day) + '</div>' + dayHtml + '</div></div>'
       + priced + rows + cashRow + greeksHtml + concHtml
       + '<div class="bk-foot"><span>' + (now ? 'updated ' + esc(now) : '') + '</span>'
       + '<button type="button" class="bk-pos" data-bk-pos>Positions ›</button></div></div>';
@@ -5005,7 +5024,11 @@
       g != null ? 'Gamma ' + Number(g).toFixed(1) : null,
       o.gCov ? 'Greeks coverage: ' + o.gCov.legs_priced + ' of ' + o.gCov.legs_expected + ' legs priced by the greeks route'
         + (o.greeks && o.greeks.stale ? ' (served from its stale cache)' : '') : null,
-      o.greeks && (o.greeks.computed_at || o.greeks.as_of) ? 'Greeks computed ' + (o.greeks.computed_at || o.greeks.as_of) : null,
+      // R-IV.1611(d)3: as_of is when the chain's values are from (the last close, at night),
+      // computed_at is when the sum ran. Both on the exchange's clock.
+      o.greeks && o.greeks.as_of ? 'Greeks as of ' + (etStamp(o.greeks.as_of) || o.greeks.as_of)
+        + (o.greeks.as_of_basis ? ' (' + o.greeks.as_of_basis + ')' : '') : null,
+      o.greeks && o.greeks.computed_at ? 'Greeks computed ' + (etStamp(o.greeks.computed_at) || o.greeks.computed_at) : null,
     ].filter(Boolean);
     tileInfo('bookPanelBtn', 'bookInfo', lines.join('\n'));
     // (e)7: the book-stress section (book_stress_mock.json) stays off this tile until B7
@@ -5082,6 +5105,7 @@
     bookTotalFloor: (rows) => bookTotalOf(rows || []).floor,
     balanceHtml: (a) => balanceHtml(a),
     bookDay: (explain) => (_bookDayIn ? bookDayHtml(_bookDayIn, explain) : null),
+    bookDayKey: () => dayKey(_bookDayIn && _bookDayIn.day),
     openAddForm: () => openAddForm(),
     openCloseForm: (p) => openCloseForm(p),
     openAddToPositionForm: (p) => openAddToPositionForm(p),
@@ -7741,6 +7765,10 @@ function viewRow(r) {
     // four-day-old price, so it is kept but never used as the age.
     markAsOf: r.mark_as_of || null,
     priceAt: r.price_updated_at || null,
+    // R-IV.1611(d)2/4: the server's answer to which session and run this mark came from, and
+    // whether it predates the last regular close. The page never works that out from a clock.
+    markSession: r.mark_session || null, markSessionDate: r.mark_session_date || null,
+    markRun: r.mark_run || null, markBeforeClose: r.mark_before_last_close === true,
     markIntegrity: r.mark_integrity ? String(r.mark_integrity).toLowerCase() : null,
     markIntegrityWhy: r.mark_integrity_reason || null,
     // The hub's lot-derived figure. `mark − cost` on the page was wrong for every spread and
@@ -7943,7 +7971,33 @@ const X = (function () {
   }
   // The age's VERDICT and its WHY, shared by the chip below and by R-IV.1382's AGE cell, so the
   // two places that show a mark's age cannot explain the same age two ways.
+  // This scope's own copies of the first block's two formatters (separate IIFE). Eastern
+  // clock, never UTC (R-IV.1611(c)5); 'Wed 12/9' for a YYYY-MM-DD trading date.
+  function etClock(ms) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true })
+        .format(new Date(ms)).replace(/[  ]/g, ' ') + ' ET';
+    } catch (_) { return null; }
+  }
+  function tradeDay(d) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d || ''));
+    if (!m) return null;
+    const wd = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(m[0] + 'T12:00:00Z'));
+    return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
+  }
+  // R-IV.1611(d)2: a mark taken before the last regular close cannot be "verified now".
+  const MARK_SESSION_WORD = { regular: 'regular session', pre_market: 'pre-market', after_hours: 'after hours',
+    overnight: 'overnight session', closed: 'no session' };
+  function markOwnTime(p) {
+    const iso = p.markAsOf || p.priceAt;
+    const t = iso ? Date.parse(iso) : NaN;
+    if (!Number.isFinite(t)) return null;
+    return 'mark ' + etClock(t) + (tradeDay(p.markSessionDate) ? ' · ' + tradeDay(p.markSessionDate) : '')
+      + (MARK_SESSION_WORD[p.markSession] ? ' ' + MARK_SESSION_WORD[p.markSession] : '');
+  }
+  const runTag = (p) => (p.markRun ? ' · ' + p.markRun + ' run' : '');
   function ageVerdict(p) {
+    if (p.markBeforeClose) return 'unknown';
     return p.markIntegrity ? (MARK_VERDICT[p.markIntegrity] || 'unknown')
       : (p.markState === 'fresh' ? 'verified' : 'unknown');
   }
@@ -7961,12 +8015,15 @@ const X = (function () {
       word ? 'The hub calls this mark ' + String(word).toUpperCase() + '.' : 'The hub calls this mark current.',
       p.markIntegrityWhy || p.markWhy || '',
       a.odd ? 'The hub timed it AHEAD of now, which is a clock disagreement, not a fresh price.' : '',
+      p.markBeforeClose ? 'It was taken BEFORE the last regular close, so it cannot show that close.' : '',
+      p.markRun ? 'It came from the ' + p.markRun + ' mark run (' + (p.markRun === 'pre-open' ? '09:02–09:29' : '16:00–16:47') + ' ET), outside the regular session.' : '',
     ].filter(Boolean).join(' ');
   }
   function ageChip(p) {
     const a = markAge(p);
     if (!a) return ' ' + chip('unknown', 'age unknown', ageUnknownWhy(p));
-    return ' ' + chip(a.odd ? 'unknown' : ageVerdict(p), a.txt, ageWhy(p, a));
+    if (p.markBeforeClose && !a.odd) return ' ' + chip('unknown', (markOwnTime(p) || a.txt) + runTag(p), ageWhy(p, a));
+    return ' ' + chip(a.odd ? 'unknown' : ageVerdict(p), a.txt + runTag(p), ageWhy(p, a));
   }
   // R-IV.1382(d)4 AGE, as a short cell: "N min" / "N h" / "N d" in --text-2; amber when the hub's
   // verdict is not current; amber "age unknown" when the hub served no time; "—" with no price.
@@ -7975,7 +8032,8 @@ const X = (function () {
     if (p.mark == null) return { txt: '—', amber: false, why: 'No price, so there is no age to show.' };
     const a = markAge(p);
     if (!a) return { txt: 'age unknown', amber: true, why: ageUnknownWhy(p) };
-    const txt = a.odd ? 'ahead of now' : a.txt === 'seconds old' ? '<1 min' : a.txt.replace(/ old$/, '');
+    const short = a.odd ? 'ahead of now' : a.txt === 'seconds old' ? '<1 min' : a.txt.replace(/ old$/, '');
+    const txt = p.markBeforeClose && !a.odd ? (markOwnTime(p) || short) : short + runTag(p);
     return { txt, amber: a.odd || ageVerdict(p) !== 'verified', why: ageWhy(p, a), words: a.txt };
   }
   function markCell(p) {
@@ -8770,6 +8828,9 @@ const X = (function () {
       L.ageLine = { txt: 'age unknown', amber: true, why: 'A piece’s price has no time from the hub. ' + unk.i.why };
     } else {
       L.mark = oldest.p.mark; L.markAsOf = oldest.a.iso; L.priceAt = null;
+      // R-IV.1611(d)2/4: the line's session facts are the oldest piece's, like its time.
+      L.markBeforeClose = oldest.p.markBeforeClose; L.markSession = oldest.p.markSession;
+      L.markSessionDate = oldest.p.markSessionDate; L.markRun = oldest.p.markRun;
       L.ageLine = { txt: oldest.i.txt, amber: ages.some((x) => x.i.amber), words: oldest.i.words,
         why: 'The oldest mark among ' + ps.length + ' pieces. ' + oldest.i.why + (ages.some((x) => x.i.amber) ? ' At least one piece’s mark is not current.' : '') };
     }
@@ -8918,7 +8979,8 @@ const X = (function () {
     // by R-IV.1381(e)2). If the tile has not read the book yet, this says so rather than guessing.
     const v2 = window.__v2 || {};
     const d = v2.bookDay ? v2.bookDay(true) : null;
-    return `<div class="pq-card pq-day"><div class="pq-ct">Day P&amp;L</div>${d || '<div class="bk-why">the Book tile has not read the book yet</div>'}</div>`;
+    const k = v2.bookDayKey ? v2.bookDayKey() : 'Day P&amp;L';
+    return `<div class="pq-card pq-day"><div class="pq-ct">${k}</div>${d || '<div class="bk-why">the Book tile has not read the book yet</div>'}</div>`;
   }
   function pqExp() {
     // Lines, not legs and not buys (R-IV.1610(c)). Days come from the served `dte`, never from
