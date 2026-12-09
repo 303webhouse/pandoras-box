@@ -655,6 +655,25 @@ async def get_theme_members(theme: str, top: int = 5, bottom: int = 5) -> dict:
         return _envelope(None, "close", True, theme=theme, member_count=0, top=[], bottom=[], ranking_basis=None)
 
 
+def _movers_change_words(rows, sess, now=None) -> dict:
+    """WHICH session's change the stored list holds, from the vendor's own quote time
+    (`quote_at`, stored since build 20), never from when the hub pulled it.
+
+    R-IV.1611(e)3: the 08:00 ET pull reads Yahoo's regularMarketChangePercent before the open,
+    which is the PREVIOUS session's change under a fresh pull time. `change_date` is the ET date
+    of the newest quote time; `change_words` is "today" only when that is today's regular
+    session, else "on Wed 12/9". Rows stored before build 20 carry no quote time: both None."""
+    from stable_engine.sessions import REGULAR, to_et
+    times = [r["quote_at"] for r in rows if r.get("quote_at") is not None]
+    if not times:
+        return {"change_date": None, "change_words": None}
+    d = to_et(max(times)).date()
+    today = to_et(now or datetime.now(timezone.utc)).date()
+    words = "today" if (sess == REGULAR and d == today) else \
+        "on %s %d/%d" % (("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[d.weekday()], d.month, d.day)
+    return {"change_date": d.isoformat(), "change_words": words}
+
+
 async def get_movers() -> dict:
     """Latest movers snapshot: {gainers:[15], losers:[15]} with theme where applicable.
 
@@ -665,16 +684,24 @@ async def get_movers() -> dict:
         pool = await get_postgres_client()
         async with pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT side, rank, ticker, pct, price, theme, as_of FROM stable_movers ORDER BY side, rank"
+                # SELECT * so the read works before and after build 20's quote_at column exists.
+                "SELECT * FROM stable_movers ORDER BY side, rank"
             )
+            rows = [dict(r) for r in rows]
             gainers = [dict(r) for r in rows if r["side"] == "gainer"]
             losers = [dict(r) for r in rows if r["side"] == "loser"]
             as_of = max((r["as_of"] for r in rows if r["as_of"]), default=None)
             age = _age_seconds(as_of)
-            degraded = (not rows) or (age is not None and age > 1800)
+            # R-IV.1611(e)1 (build 20): the 30-minute age rule is a REGULAR-SESSION rule. The job
+            # runs every 10 minutes in the session only, so after the close the list is old by
+            # design -- that is "closed", not "degraded". Unknown session keeps the age rule.
+            from stable_engine.sessions import REGULAR, session_at
+            sess = session_at(datetime.now(timezone.utc))
+            degraded = (not rows) or (sess in (REGULAR, None) and age is not None and age > 1800)
+            change = _movers_change_words(rows, sess)
             return _envelope(as_of, "provisional", degraded, feed="movers",
                              gainers=gainers, losers=losers,
-                             count={"gainers": len(gainers), "losers": len(losers)})
+                             count={"gainers": len(gainers), "losers": len(losers)}, **change)
     except Exception as e:
         logger.warning("[services.stable] get_movers failed: %s", e)
         return _envelope(None, "provisional", True, feed="movers", gainers=[], losers=[],

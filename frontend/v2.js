@@ -911,11 +911,17 @@
     try { const r = await apiFetch('/api/stable/movers'); if (r.ok) data = await r.json(); } catch (_) {}
     renderMoversTape(data);
     const age = data && data.data_age_seconds != null ? data.data_age_seconds : null;
-    const degraded = data ? !!data.degraded : null;   // null = no payload (R-IV.413(e))
     const flat = !!(data && data.flatline);
     const session = data && data.session;
+    // R-IV.1611(e)1 (build 20): CLOSED IS CHECKED BEFORE DEGRADED. Outside the session a list
+    // that is old by design is not a fault: neither the tile nor the page's overall dot goes red
+    // because the market shut. An empty list is still degraded at any hour.
+    const hasRows = !!(data && ((data.gainers || []).length || (data.losers || []).length));
+    const degraded = data ? (session === 'closed' && hasRows ? false : !!data.degraded) : null;   // null = no payload (R-IV.413(e))
+    // Whose change the list holds, from the vendor's own quote time (e)3: "on Wed 12/9".
+    const whose = data && data.change_words && data.change_words !== 'today' ? ' · change ' + data.change_words : '';
     setHealth($('moversHealthDot'), age, degraded, flat, session);
-    $('moversAge').textContent = flat ? 'DEAD · pipe stalled' : degraded === true ? 'degraded · ' + ageLabel(age) : degraded == null ? 'no data' : session === 'closed' ? 'regular session closed' + (age != null ? ' · ' + ageLabel(age) + ' old' : '') : ageLabel(age) + ' old';
+    $('moversAge').textContent = flat ? 'DEAD · pipe stalled' : degraded === true ? 'degraded · ' + ageLabel(age) : degraded == null ? 'no data' : session === 'closed' ? 'regular session closed' + whose + (age != null ? ' · ' + ageLabel(age) + ' old' : '') : ageLabel(age) + ' old';
     $('moversAge').className = flat ? 'val-down' : '';
     _health.movers = healthState(age, degraded, flat, session);
     noteFlatline('movers', flat, 'Movers');
@@ -3990,6 +3996,11 @@
     }
     const fmt = (v) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(2);
     const top = rows[0], bot = rows[rows.length - 1];
+    // R-IV.1611(e)2 (build 20): outside the regular session the bars are a CLOSE, named by its
+    // date from the server's calendar ("Wed 12/9 close vs SPY"), never "today".
+    const shut = d.market_session != null && d.market_session !== 'regular';
+    const closeDay = shut ? (tradeDay(d.last_close_date) ? tradeDay(d.last_close_date) + ' close' : 'the last close') : null;
+    const tt = $('divTitle'); if (tt) tt.textContent = 'Sectors vs SPY · ' + (closeDay || 'today');
     el.innerHTML = `<div class="sv-sum"><span>Leading <b class="val-up">${esc(top.sym)} ${fmt(top.v)}</b></span><span>Lagging <b class="val-down">${esc(bot.sym)} ${fmt(bot.v)}</b></span><span class="val-muted">vs SPY ${fmt(spy)}%</span></div>`
       + rows.map((r) => {
         const w = Math.min(Math.abs(r.v), SV_CAP) / SV_CAP * 50;
@@ -3998,7 +4009,7 @@
           + `<span class="sv-track"><span class="sv-bar" style="${bar}"></span></span>`
           + `<span class="sv-val num ${signCls(r.v)}">${fmt(r.v)}</span><span class="sv-seam"></span></div>`;
       }).join('')
-      + `<div class="sv-leg" title="Bar = sector ETF 1-day % minus SPY 1-day %, capped at ±${SV_CAP} pp. 5-day / 20-day dots and level states (BREAKOUT, LOST 50…) come with a later backend change.">bar = today vs SPY (±${SV_CAP} pp) · click a symbol for its chart</div>`;
+      + `<div class="sv-leg" title="Bar = sector ETF 1-day % minus SPY 1-day %, capped at ±${SV_CAP} pp. 5-day / 20-day dots and level states (BREAKOUT, LOST 50…) come with a later backend change.">bar = ${closeDay ? esc(closeDay) : 'today'} vs SPY (±${SV_CAP} pp) · click a symbol for its chart</div>`;
   }
 
   // Pure re-render from _divSectors + _divSel. Called by the fetch and by every selection
@@ -4081,7 +4092,11 @@
     el.classList.toggle('fut', !!fut);
     renderBreadthChip(fut ? null : data);
     if (fut) { renderFuturesBar(el, ext); return; }
-    setIndexHeader(false);
+    // R-IV.1611(e)3 / 3.5: outside the session with no futures rows, the strip is the frozen
+    // close -- said in the header, not only by a grey dot.
+    const shutDay = marketShut() && data && data.market_session && data.market_session !== 'regular'
+      ? 'regular session closed · ' + (tradeDay(data.last_close_date) ? tradeDay(data.last_close_date) + ' close' : 'the last close') : null;
+    setIndexHeader(false, shutDay);
     setDot('indexHealthDot', data && data.data_age_seconds, data ? !!data.degraded : null, data && data.flatline, data && data.session, null, data && data.incoherent);
     noteFlatline('strip', data && data.flatline, 'Index / strip');
     // R-IV.1461(g)4: SMH on the board, beside the majors (served by the same strip job).
@@ -4177,7 +4192,7 @@
   function setIndexHeader(fut, sub) {
     const t = $('indexTitle'), s = $('indexSub');
     if (t) { t.textContent = fut ? 'Futures' : 'Index'; t.setAttribute('data-gloss', fut ? 'FUTURES' : 'INDEX'); applyGlossary(t.parentNode); }
-    if (s) s.textContent = fut ? (sub || '') : '';
+    if (s) s.textContent = sub || '';
   }
   function renderFuturesBar(el, ext) {
     const etf = {}; (ext.etfs || []).forEach((r) => { etf[r.symbol] = r; });
@@ -4200,14 +4215,17 @@
         ? `<span class="chg ${signCls(pct)}">${fmtPct(pct)}</span>`
         : `<span class="chg ix-unavail" title="${esc(f.reason || 'no reading')}">${waiting ? 'WAITING' : 'UNAVAILABLE'}</span>`;
       const e = f.leads ? etf[f.leads] : null;
-      const sub = e && e.pct != null ? `${esc(e.symbol)} ${EXT_WORD[e.ext_session] || 'ext'} ${fmtPct(e.pct)}` : esc(f.label || '');
+      // R-IV.1611(e)3 (build 20): the ETF sub-line says WHEN its bar is from (Yahoo's ETF bars
+      // stop at 20:00 ET, so at night this is the 7:55 PM bar, and now it says so).
+      const eAt = e && e.bar_ts ? etClock(Date.parse(isoUtc(e.bar_ts))) : null;
+      const sub = e && e.pct != null ? `${esc(e.symbol)} ${EXT_WORD[e.ext_session] || 'ext'} ${fmtPct(e.pct)}${eAt ? ' · ' + esc(eAt.replace(' ET', '')) : ''}` : esc(f.label || '');
       const path = sparkPath((f.spark || []).map((v) => ({ value: v })), 100, 14);
       const col = pct > 0 ? 'var(--up)' : pct < 0 ? 'var(--down)' : 'var(--text-3)';
       const title = `${f.label} futures${f.last != null ? ' ' + f.last : ''}`
         + (f.base != null ? ` vs ${f.base} at the ${f.base_session} 4 PM ET close` : '')
-        + (f.bar_ts ? ` · last bar ${fmtMT(f.bar_ts)}` : '')
+        + (f.bar_ts ? ` · last bar ${etClock(Date.parse(isoUtc(f.bar_ts))) || fmtMT(f.bar_ts)}` : '')
         + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 5 min` : '')
-        + (e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close` : '');
+        + (e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close${eAt ? ', bar of ' + eAt : ''}` : '');
       return `<div class="ix-cell fut-cell" data-chart="${esc(FUT_CHART[f.symbol] || '')}" tabindex="0" role="button" title="${esc(title)}">`
         + `<div class="fut-txt"><span class="sym">${esc(FUT_SHORT[f.symbol] || f.symbol)}</span>${chg}<span class="ext">${sub}</span></div>`
         + (path ? `<svg class="fut-spark" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>` : '')

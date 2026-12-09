@@ -213,6 +213,19 @@
      The server's calendar knows holidays and this one does not: nextWeekday names Monday after a
      Friday even when Monday is a holiday (the next is Mon 2027-01-18). */
   var ET_WD = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' });
+  /* 'Wed 12/9' for a served YYYY-MM-DD trading date; '9:30 ET Mon 12/14' for a served open instant. */
+  function dayWords(ymd) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+    if (!m) return null;
+    var wd = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(m[0] + 'T12:00:00Z'));
+    return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
+  }
+  function openWords(iso) {
+    var t = Date.parse(iso);
+    if (!Number.isFinite(t)) return null;
+    var ymd = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(t));
+    return '9:30 ET ' + dayWords(ymd);
+  }
   var ET_YMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
   function dayWords(d) { return d ? ET_DAY.format(new Date(String(d).slice(0, 10) + 'T12:00:00Z')).replace(',', '') : ''; }
   function etDate(iso) {
@@ -427,7 +440,11 @@
     /* R-IV.1601(c)5 with R-IV.1602(c): outside the regular session the 1-day sector read has no
        series by design: say so, not "unavailable". */
     var closed = d && d.market_session != null ? d.market_session !== 'regular' : regularClosed();
-    if ((!d || !d.sectors || d.degraded) && closed) return { ok: false, closed: true };
+    /* R-IV.1611(e)2 (build 20): outside the session the bars are a close, named by its date, and
+       the weekend line names the day the sectors read again -- both from the server's calendar. */
+    var closeDay = closed && d ? (dayWords(d.last_close_date) ? dayWords(d.last_close_date) + ' close' : 'the last close') : null;
+    var reopen = d && d.next_regular_open ? openWords(d.next_regular_open) : null;
+    if ((!d || !d.sectors || d.degraded) && closed) return { ok: false, closed: true, reopen: reopen };
     if (!d || !d.sectors || d.degraded) return { ok: false, why: 'The sector feed is unavailable.' };
     var stale = staleInSession(d) ? staleOf(d, 'late during the session') : null;
     var spyRow = ix && (ix.indices || []).filter(function (r) { return r.symbol === 'SPY'; })[0];
@@ -445,20 +462,20 @@
       .sort(function (a, b) { return b - a; })[0];
     var spyTs = Date.parse(isoUtc(spyRow.as_of || ix.as_of));
     var mixed = Number.isFinite(lastTs) && Number.isFinite(spyTs) && Math.abs(lastTs - spyTs) > 120e3;
-    return { ok: true, rows: rows, beating: rows.filter(function (r) { return r.v > 0; }).length,
+    return { ok: true, closeDay: closeDay, rows: rows, beating: rows.filter(function (r) { return r.v > 0; }).length,
       age: Number.isFinite(lastTs) ? ageOf(new Date(lastTs).toISOString()) : null, mixed: mixed, stale: stale };
   }
   function sectorCard(v) {
     if (v.closed) {
       return '<section class="pv2-card pv2-fit"><div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
         + '<span class="pv2-word pv2-state" style="color:#8b98ad">NO READING</span>'
-        + '<span class="pv2-say">' + esc(REG_CLOSED + ' · the sectors read again at 9:30 ET.') + '</span></div></section>';
+        + '<span class="pv2-say">' + esc(REG_CLOSED + ' · the sectors read again at ' + (v.reopen || '9:30 ET') + '.') + '</span></div></section>';
     }
     if (!v.ok) return noDataCard('SECTORS VS SPY', v.why);
     var top = v.rows[0], bot = v.rows[v.rows.length - 1];
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">SECTORS VS SPY</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono">' + v.beating + ' of ' + v.rows.length + '</span>'
-      + '<span class="pv2-say">beating SPY today</span></span></div>'
+      + '<span class="pv2-say">' + esc('beating SPY ' + (v.closeDay ? '· ' + v.closeDay : 'today')) + '</span></span></div>'
       + bars(v.rows, 2.0)
       + '<div class="pv2-chips"><span class="pv2-chip pv2-mono ' + upDown(top.v) + '">' + esc(top.sym) + ' ' + signed(top.v, 2) + '</span>'
       + '<span class="pv2-chip pv2-mono ' + upDown(bot.v) + '">' + esc(bot.sym) + ' ' + signed(bot.v, 2) + '</span></div>'
@@ -917,6 +934,7 @@
        is shown, dimmed, with its date and age. In the session, degraded is still NO DATA. */
     var closed = m.market_session != null ? m.market_session !== 'regular' : regularClosed();
     if (m.degraded && !closed) return { ok: false, why: 'The movers feed reports itself degraded.' };
+    var words = m.change_words || null;   /* build 20: whose change, from the vendor's quote time */
     var up = (m.gainers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     var dn = (m.losers || []).filter(function (x) { return x && x.pct != null && Number.isFinite(Number(x.pct)); });
     if (!up.length && !dn.length) return { ok: false, why: 'No movers have been collected yet.' };
@@ -924,7 +942,7 @@
     var hrs = Number(m.data_age_seconds) / 3600;
     var stale = m.degraded ? staleOf(m, (Number.isFinite(hrs) ? Math.round(hrs) + ' h old · ' : '') + REG_CLOSED + ', the last list')
       : m.flatline ? staleOf(m, 'the feed has stopped moving') : late ? staleOf(m, 'late during the session') : null;
-    return { ok: true, up: up.slice(0, 3), dn: dn.slice(0, 3), age: ageOf(m.as_of), open: m.market_session === 'regular', stale: stale };
+    return { ok: true, up: up.slice(0, 3), dn: dn.slice(0, 3), age: ageOf(m.as_of), open: m.market_session === 'regular', stale: stale, words: words };
   }
   function moverLine(x) {
     var v = Number(x.pct);
@@ -938,7 +956,7 @@
     var tv = Number(top.pct);
     return cardOpen(v) + '<div class="pv2-stack"><span class="pv2-label pv2-mono">MOVERS</span>'
       + '<span class="pv2-baseline"><span class="pv2-word pv2-mono ' + upDown(tv) + '">' + signed(tv, 1) + '%</span>'
-      + '<span class="pv2-say">' + esc(top.ticker + (v.up[0] ? ', the biggest gainer' : ', the biggest loser') + (v.open ? ' today' : ' on the day')) + '</span></span></div>'
+      + '<span class="pv2-say">' + esc(top.ticker + (v.up[0] ? ', the biggest gainer' : ', the biggest loser') + (v.words ? ' ' + v.words : v.open ? ' today' : ' on the day')) + '</span></span></div>'
       + '<div class="pv2-rows">' + v.up.map(moverLine).join('') + v.dn.map(moverLine).join('') + '</div>'
       + ageLine(v, (v.age ? v.age + ' · ' : '') + 'whole market, price $2+ and volume 500k+' + (v.open ? '' : ' · ' + REG_CLOSED)) + '</section>';
   }

@@ -245,6 +245,9 @@ CREATE TABLE IF NOT EXISTS stable_movers (
     as_of   TIMESTAMPTZ,
     PRIMARY KEY (side, rank)
 );
+-- Build 20 (R-IV.1611(e)3): the vendor's own time for each price, so the 08:00 ET pull says
+-- whose change it holds (the previous session's, before the open). Additive.
+ALTER TABLE stable_movers ADD COLUMN IF NOT EXISTS quote_at TIMESTAMPTZ;
 """
 
 

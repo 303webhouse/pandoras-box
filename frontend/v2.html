@@ -151,7 +151,7 @@
                 <div class="grid-stack-item-content">
                     <div class="tile">
                         <div class="tile-header">
-                            <span class="tile-title" data-gloss="DIVERGENCE">Sectors vs SPY · today</span>
+                            <span class="tile-title" id="divTitle" data-gloss="DIVERGENCE">Sectors vs SPY · today</span>
                             <span class="tile-sub" id="divAsOf"></span>
                             <div class="spacer"></div>
                             <button type="button" class="btn-add" id="divPopBtn" title="Open the 1D / 5D line chart of each sector's own % change">1D/5D chart</button>
@@ -384,7 +384,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
     <script src="/assets/agora-quotes.js?v=3"></script>
-    <script src="/v2.js?v=126"></script>
+    <script src="/v2.js?v=127"></script>
     <script src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
@@ -452,7 +452,7 @@
           if (got() === 'classic') drop();
           var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=16';
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=17';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

@@ -47,7 +47,15 @@ def _clean(quotes: list[dict], min_price: float, min_vol: float) -> list[dict]:
             continue
         if price < min_price or (avgvol or 0) < min_vol:
             continue
-        out.append({"ticker": sym.upper(), "pct": round(float(pct), 3), "price": round(float(price), 2)})
+        # The vendor's own time for this price (epoch seconds). Before 09:30 ET it is the previous
+        # session's close, which is what says the 08:00 pull holds yesterday's change (build 20).
+        qt = q.get("regularMarketTime")
+        try:
+            quote_at = datetime.fromtimestamp(int(qt), tz=timezone.utc) if qt is not None else None
+        except (TypeError, ValueError, OSError):
+            quote_at = None
+        out.append({"ticker": sym.upper(), "pct": round(float(pct), 3), "price": round(float(price), 2),
+                    "quote_at": quote_at})
     return out
 
 
@@ -83,9 +91,9 @@ def store_movers(result: dict) -> int:
     as_of = datetime.now(timezone.utc)
     rows = []
     for i, r in enumerate(gainers, 1):
-        rows.append(("gainer", i, r["ticker"], r["pct"], r["price"], r.get("theme"), as_of))
+        rows.append(("gainer", i, r["ticker"], r["pct"], r["price"], r.get("theme"), as_of, r.get("quote_at")))
     for i, r in enumerate(losers, 1):
-        rows.append(("loser", i, r["ticker"], r["pct"], r["price"], r.get("theme"), as_of))
+        rows.append(("loser", i, r["ticker"], r["pct"], r["price"], r.get("theme"), as_of, r.get("quote_at")))
     db.init_schema()
     with db.connect() as conn:
         with conn.cursor() as cur:
@@ -93,7 +101,7 @@ def store_movers(result: dict) -> int:
             if rows:
                 execute_values(
                     cur,
-                    "INSERT INTO stable_movers (side, rank, ticker, pct, price, theme, as_of) VALUES %s",
+                    "INSERT INTO stable_movers (side, rank, ticker, pct, price, theme, as_of, quote_at) VALUES %s",
                     rows,
                 )
     return len(rows)

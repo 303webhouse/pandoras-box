@@ -72,7 +72,8 @@ def test_past_the_calendar_horizon_it_does_not_guess():
 
 def test_the_envelope_calls_overnight_closed_for_regular_hours_feeds():
     f = sessions.envelope_session_fields(et(2026, 12, 9, 23, 0))
-    assert f == {"market_session": "overnight", "session": "closed"}
+    # Build 20 added the close's date and the next open beside these two (R-IV.1611(e)2).
+    assert {k: f[k] for k in ("market_session", "session")} == {"market_session": "overnight", "session": "closed"}
 
 
 # ------------------------------------------- 2. the three old clocks read the one function

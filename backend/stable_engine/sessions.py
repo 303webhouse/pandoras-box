@@ -198,8 +198,40 @@ def envelope_session_fields(instant: Optional[datetime] = None) -> dict:
     so both read 'closed' there. None stays None -- an unreadable calendar is not
     a closed market, and the screen falls through to its age test on it.
     """
-    s = session_at(instant or datetime.now(timezone.utc))
-    return {
+    now = instant or datetime.now(timezone.utc)
+    s = session_at(now)
+    out = {
         "market_session": s,
         "session": None if s is None else ("open" if s == REGULAR else "closed"),
     }
+    # R-IV.1611(e)2 (build 20): outside the regular session the pages name the DATE of the close
+    # they are showing and of the next open, from the calendar -- never "today", never their own
+    # clock. Additive; None when the calendar cannot answer.
+    if s is not None and s != REGULAR:
+        out["last_close_date"] = _iso_or_none(_last_close_date, now)
+        out["next_regular_open"] = _iso_or_none(next_regular_open, now)
+    return out
+
+
+def _iso_or_none(fn, now):
+    try:
+        v = fn(now)
+    except Exception:  # noqa: BLE001 -- past the calendar's horizon: no date, said by None
+        return None
+    return v.isoformat() if v is not None else None
+
+
+def _last_close_date(instant: datetime) -> Optional[date]:
+    """The trading date of the last regular close at or before `instant`."""
+    from .market_calendar import last_settled_session
+    return last_settled_session(instant)
+
+
+def next_regular_open(instant: datetime) -> Optional[datetime]:
+    """The next 09:30 ET regular open strictly after `instant` (a half day still opens 09:30)."""
+    from .market_calendar import is_trading_day, next_trading_day
+    et = to_et(instant)
+    d = et.date()
+    if is_trading_day(d) and et.time() < REGULAR_OPEN:
+        return datetime.combine(d, REGULAR_OPEN, tzinfo=ET)
+    return datetime.combine(next_trading_day(d), REGULAR_OPEN, tzinfo=ET)
