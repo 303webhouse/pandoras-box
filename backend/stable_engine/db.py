@@ -208,6 +208,25 @@ CREATE TABLE IF NOT EXISTS stable_ext_quote_reads (
 );
 CREATE INDEX IF NOT EXISTS idx_stable_ext_reads_symbol_read ON stable_ext_quote_reads(symbol, read_at DESC);
 
+-- Off-hours SPY alerts (stable_engine/offhours_alerts.py, build 24): one row per FIRED alert.
+-- The unique key is the rule: one alert per direction per whole percent per night (night = the
+-- regular close the move is measured from). Written before the push; the push outcome after.
+CREATE TABLE IF NOT EXISTS stable_offhours_alerts (
+    id          BIGSERIAL PRIMARY KEY,
+    symbol      TEXT NOT NULL,
+    base_date   DATE NOT NULL,            -- the regular close the move is measured from
+    direction   TEXT NOT NULL,            -- 'up' | 'down'
+    level       INTEGER NOT NULL,         -- whole percent: 1, 2, 3 ...
+    pct         DOUBLE PRECISION NOT NULL,
+    session     TEXT NOT NULL,            -- pre_market | after_hours | overnight
+    price_at    TIMESTAMPTZ NOT NULL,     -- the price's own time
+    fired_at    TIMESTAMPTZ NOT NULL,
+    text        TEXT NOT NULL,            -- exactly what was pushed
+    push_sent   BOOLEAN,
+    push_reason TEXT,
+    UNIQUE (symbol, base_date, direction, level)
+);
+
 CREATE TABLE IF NOT EXISTS stable_intraday_points (
     symbol  TEXT NOT NULL,
     ts      TIMESTAMPTZ NOT NULL,

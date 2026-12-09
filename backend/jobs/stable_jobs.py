@@ -383,6 +383,18 @@ async def stable_ext_hours_loop():
 
 # Build 23 (R-IV.1613(c)): the overnight line. One UW /stock-state read per name (SPY, QQQ,
 # IWM) every 5 minutes, ONLY in pre-market, after hours and overnight (THE calendar). Display only.
+async def _overnight_tick() -> dict:
+    """One read of the line, stored, then build 24's SPY rule over the same reads (no second
+    vendor call). The alert check can never stop the read from being stored."""
+    from stable_engine import offhours_alerts, overnight_line
+
+    now = datetime.now(timezone.utc)
+    rows = await overnight_line.read_all(now)
+    n = await asyncio.to_thread(overnight_line.store, rows)
+    fired = await offhours_alerts.check(rows, now)
+    return {"read": n, "alerts": [f"{a['direction']} {a['level']}%" for a in fired]}
+
+
 async def stable_overnight_line_loop():
     from stable_engine import overnight_line
 
@@ -390,7 +402,7 @@ async def stable_overnight_line_loop():
     while True:
         try:
             if overnight_line.should_read(datetime.now(timezone.utc)):
-                await _record("overnight_line", overnight_line.run_once)
+                await _record("overnight_line", _overnight_tick)
         except Exception as e:
             logger.warning("[stable_jobs] overnight-line loop error: %s", e)
         await asyncio.sleep(overnight_line.READ_EVERY_SECONDS)
