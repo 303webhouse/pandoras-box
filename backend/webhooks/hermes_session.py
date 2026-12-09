@@ -137,10 +137,11 @@ def in_rth(when: datetime) -> bool:
     """
     if when.tzinfo is None:
         return False
-    et = when.astimezone(ET)
-    if et.weekday() >= 5:
-        return False
-    return RTH_OPEN <= et.time() <= RTH_CLOSE
+    # R-IV.1611(c)3: THE calendar answers, so a holiday and a half day are known here too. The
+    # edges are this function's own: 09:30:00 in, the instant of the close in, a second later out.
+    from stable_engine.sessions import in_regular_minutes
+
+    return in_regular_minutes(when, close_minute=False)
 
 
 def should_alert(ticker: Optional[str], move_pct: Optional[float],

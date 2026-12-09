@@ -199,11 +199,14 @@ def _strip_work() -> dict:
 
 
 def is_rth(dt: datetime) -> bool:
-    """Roughly regular trading hours 09:30-16:00 ET on weekdays (holidays best-effort)."""
-    if not is_weekday(dt):
-        return False
-    mins = dt.hour * 60 + dt.minute
-    return 9 * 60 + 30 <= mins <= 16 * 60
+    """Regular trading hours, by THE calendar (R-IV.1611(c)3): holidays and half days included.
+
+    It used to keep its own weekday clock and ran the strip on Thanksgiving. The edges are
+    unchanged: 09:30 in, and the whole 16:00 minute in (13:00 on a half day).
+    """
+    from stable_engine.sessions import in_regular_minutes
+
+    return in_regular_minutes(dt)
 
 
 # ── Flatline detection: record every run on the async pool (never psycopg2) ──────

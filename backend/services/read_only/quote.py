@@ -51,8 +51,10 @@ def _to_int(value: Any) -> Optional[int]:
 def _normalize_market_state(uw_market_time: Optional[str]) -> str:
     """Map UW's market_time to the canonical hub_get_quote market_state enum.
 
-    UW values seen: "premarket", "regular", "postmarket", and sometimes
-    "closed". We surface them as: pre_market | open | post_market | closed.
+    UW values seen: "premarket", "regular", "postmarket", "overnight", and sometimes
+    "closed". We surface them as: pre_market | open | post_market | overnight | closed.
+    UW's "overnight" is MAPPED like the others (R-IV.1611(c)4), not passed through as a raw
+    lower-cased value outside the documented set.
     """
     if not uw_market_time:
         return "closed"
@@ -60,6 +62,7 @@ def _normalize_market_state(uw_market_time: Optional[str]) -> str:
         "premarket": "pre_market",
         "regular": "open",
         "postmarket": "post_market",
+        "overnight": "overnight",
         "closed": "closed",
         "halted": "halted",
     }
@@ -137,10 +140,6 @@ DEPRECATED_FIELDS = {
                    "extended_change_pct (last price vs the regular close)"),
 }
 
-_PRE_OPEN_ET = (4, 0)
-_POST_CLOSE_ET = (20, 0)
-
-
 def _et(dt: datetime) -> datetime:
     from stable_engine.market_calendar import MARKET_TZ
     return dt.astimezone(MARKET_TZ)
@@ -149,27 +148,22 @@ def _et(dt: datetime) -> datetime:
 def calendar_market_state(now: Optional[datetime] = None) -> Dict[str, Any]:
     """`market_state` from the hub's OWN calendar, with `next_open` when not open.
 
+    THE session calendar (`sessions.session_at`, R-IV.1611(c)) in this tool's words:
     pre_market 04:00-09:30 ET, open 09:30 to the close (13:00 on a half day), post_market the
-    close to 20:00, closed otherwise -- and closed all day on weekends and holidays, which UW's
-    own market_time does not say (it read "postmarket" on a Saturday)."""
-    from datetime import time as _time, timedelta as _td
+    close to 20:00, overnight 21:00-04:00 ET when the date it leads into trades, closed
+    otherwise -- 20:00-21:00, weekends and holidays, which UW's own market_time does not say
+    (it read "postmarket" on a Saturday)."""
+    from datetime import time as _time
     from stable_engine import market_calendar as cal
+    from stable_engine import sessions
 
-    n = _et(now or datetime.now(timezone.utc))
+    instant = now or datetime.now(timezone.utc)
+    n = _et(instant)
     d, t = n.date(), n.time().replace(tzinfo=None)
     close = cal.session_close(d)
-    if close is None:
-        state = "closed"
-    elif t < _time(*_PRE_OPEN_ET):
-        state = "closed"
-    elif t < _time(9, 30):
-        state = "pre_market"
-    elif t < close:
-        state = "open"
-    elif t < _time(*_POST_CLOSE_ET):
-        state = "post_market"
-    else:
-        state = "closed"
+    # Past the calendar's horizon session_at answers None; this tool has no "unknown" state,
+    # so it reads closed there (calendar_health warns 60 days before that can happen).
+    state = _STATE_OF_SESSION.get(sessions.session_at(instant), "closed")
 
     next_open = None
     if state != "open":
@@ -178,23 +172,22 @@ def calendar_market_state(now: Optional[datetime] = None) -> Dict[str, Any]:
     return {"market_state": state, "next_open": next_open}
 
 
+_STATE_OF_SESSION = {"regular": "open", "pre_market": "pre_market",
+                     "after_hours": "post_market", "overnight": "overnight", "closed": "closed"}
+_TRADE_SESSION = {"regular": "regular", "pre_market": "pre", "after_hours": "post",
+                  "overnight": "overnight", "closed": "closed"}
+
+
 def _session_of(ts: Optional[datetime]) -> Optional[str]:
-    """pre / regular / post for a trade at `ts`, by the ET clock on its own date."""
+    """pre / regular / post / overnight / closed for a trade at `ts`, by THE session calendar.
+
+    It used to read the ET clock on the trade's own date, so a 22:00 trade was "post" and a
+    02:00 trade "pre" (R-IV.1611(c)4). None only when there is no trade time."""
     if ts is None:
         return None
-    from datetime import time as _time
-    from stable_engine import market_calendar as cal
+    from stable_engine import sessions
 
-    e = _et(ts)
-    close = cal.session_close(e.date())
-    t = e.time().replace(tzinfo=None)
-    if close is None:
-        return "closed"
-    if t < _time(9, 30):
-        return "pre"
-    if t < close:
-        return "regular"
-    return "post"
+    return _TRADE_SESSION.get(sessions.session_at(ts), "closed")
 
 
 async def _regular_closes(tkr: str, now: Optional[datetime] = None) -> Dict[str, Any]:

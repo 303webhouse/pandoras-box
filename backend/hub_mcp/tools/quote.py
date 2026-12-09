@@ -25,7 +25,7 @@ DESCRIPTION = (
     "from the Pandora's Box hub via Unusual Whales: spot price, intraday "
     "OHLCV, prior-session close, percent change, 30-day average volume, "
     "52-week high/low, market state (pre_market / open / post_market / "
-    "closed), and — critically — the UW server timestamp for the data. "
+    "overnight / closed), and — critically — the UW server timestamp for the data. "
     "Use this MANDATORILY before any output that cites a specific spot "
     "price, today's intraday level, or anchors analysis to 'today's "
     "tape.' Every Olympus agent (TORO, URSA, PYTHAGORAS, PYTHIA, THALES, "
@@ -36,13 +36,18 @@ DESCRIPTION = (
     "for an equity or ETF.\n\n"
     "AFTER THE CLOSE, READ THE LABELLED FIELDS (build 11). `last_price` is the "
     "last trade in ANY session, with `last_price_session` (pre / regular / "
-    "post) and `last_trade_at`. `regular_close` + `regular_close_date` is the "
+    "post / overnight) and `last_trade_at`. `regular_close` + `regular_close_date` is the "
     "most recent COMPLETED regular session, `previous_regular_close` + its "
     "date the one before. `day_change_pct` compares those two closes; "
     "`extended_change_pct` compares the last price with the regular close "
     "(null during the regular session). `market_state` comes from the hub's "
     "own calendar (closed on weekends and holidays, with `next_open`); UW's "
-    "own reading is `uw_market_state`. `spot`, `prior_close` and "
+    "own reading is `uw_market_state`, mapped into the same words. "
+    "OVERNIGHT is 21:00-04:00 ET: US stocks and ETFs trade then, and the night "
+    "belongs to the trading date it leads into (Sunday night when Monday "
+    "trades; never Friday night or a holiday eve). Overnight, "
+    "`extended_change_pct` is measured from the last regular close, and "
+    "OPTIONS DO NOT TRADE until 09:30 ET. 20:00-21:00 ET is closed. `spot`, `prior_close` and "
     "`pct_change` are DEPRECATED (see `deprecated`): after 16:00 ET UW rolls "
     "prior_close to that day's close, so pct_change is the post-market move, "
     "not the day's change.\n\n"
@@ -67,7 +72,7 @@ DESCRIPTION = (
 
 _DOW = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _SESSION_WORDS = {"pre": "pre-market", "regular": "regular session", "post": "post-market",
-                  "closed": "outside any session"}
+                  "overnight": "overnight session", "closed": "outside any session"}
 
 
 def _day(d: Optional[str]) -> str:
@@ -84,7 +89,11 @@ def _session_summary(data: Dict[str, Any]) -> str:
     """Build 11: a line that cannot be misread after the close, e.g.
 
     IBIT 24.90 post-market (Fri 12-04 19:59 ET); regular close Fri 12-04 27.55 (-3.20% on the
-    day); previous close Thu 12-03 28.46. Market closed, opens Mon 12-07 09:30 ET.
+    day); previous close Thu 12-03 28.46. Regular session closed, opens Mon 12-07 09:30 ET.
+
+    R-IV.1611(c)4: no line says a session name beside "Market closed" (a night when stocks
+    trade overnight used to read "post-market ... Market closed"). Overnight, the tail names the
+    regular close the move is measured from and that options are shut until 09:30 ET.
     """
     from datetime import datetime as _dt
     from stable_engine.market_calendar import MARKET_TZ
@@ -117,8 +126,15 @@ def _session_summary(data: Dict[str, Any]) -> str:
     if ms == "open":
         line += " Market open."
     elif ms:
-        words = {"closed": "closed", "pre_market": "in pre-market", "post_market": "in post-market"}
-        line += f" Market {words.get(ms, ms)}"
+        if ms == "overnight":
+            line += (" Overnight session, measured from the "
+                     + (f"{_day(rd)} regular close" if rd else "last regular close")
+                     + "; options closed until 09:30 ET")
+        elif ms == "closed":
+            line += " Regular session closed"
+        else:
+            words = {"pre_market": "in pre-market", "post_market": "in post-market"}
+            line += f" Market {words.get(ms, ms)}"
         nxt = data.get("next_open")
         if nxt:
             try:

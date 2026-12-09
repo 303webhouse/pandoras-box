@@ -35,11 +35,12 @@ def _utc(y, mo, d, h, mi=0):
 # --------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("now,state,next_open", [
     (_utc(2026, 12, 5, 6, 25), "closed", "2026-12-07T09:30:00-05:00"),       # Sat 01:25 ET
-    (_utc(2026, 12, 7, 8, 0), "closed", "2026-12-07T09:30:00-05:00"),        # Mon 03:00 ET
+    (_utc(2026, 12, 7, 8, 0), "overnight", "2026-12-07T09:30:00-05:00"),     # Mon 03:00 ET (R-IV.1611)
     (_utc(2026, 12, 7, 12, 0), "pre_market", "2026-12-07T09:30:00-05:00"),   # Mon 07:00 ET
     (_utc(2026, 12, 7, 15, 0), "open", None),                                # Mon 10:00 ET
     (_utc(2026, 12, 7, 22, 0), "post_market", "2026-12-08T09:30:00-05:00"),  # Mon 17:00 ET
-    (_utc(2026, 12, 8, 2, 0), "closed", "2026-12-08T09:30:00-05:00"),        # Mon 21:00 ET
+    (_utc(2026, 12, 8, 2, 0), "overnight", "2026-12-08T09:30:00-05:00"),     # Mon 21:00 ET (R-IV.1611)
+    (_utc(2026, 12, 8, 1, 30), "closed", "2026-12-08T09:30:00-05:00"),       # Mon 20:30 ET
     (_utc(2026, 12, 25, 15, 0), "closed", "2026-12-28T09:30:00-05:00"),      # Christmas, Fri
     (_utc(2026, 12, 24, 19, 0), "post_market", "2026-12-28T09:30:00-05:00"), # half day, 14:00 ET
 ])
@@ -225,7 +226,7 @@ def test_the_summary_line():
                   "next_open": "2026-12-07T09:30:00-05:00"})
     assert s == ("IBIT 24.90 post-market (Fri 12-04 19:59 ET); regular close Fri 12-04 27.55 "
                  "(-3.20% on the day); previous close Thu 12-03 28.46. "
-                 "Market closed, opens Mon 12-07 09:30 ET."), s
+                 "Regular session closed, opens Mon 12-07 09:30 ET."), s
 
 
 def test_the_summary_while_open():

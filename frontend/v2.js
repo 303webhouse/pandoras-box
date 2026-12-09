@@ -22,7 +22,7 @@
 
   // ── Central glossary (single source of truth for tooltips) ─────────────────
   const GLOSSARY = {
-    HEALTH: 'Global data health — lime fresh, amber cannot confirm (unreadable or stale), grey market closed, vermilion source error, pulsing = dead feed',
+    HEALTH: 'Global data health — lime fresh, amber cannot confirm (unreadable or stale), grey regular session closed (pre-market, after hours, overnight or no session), vermilion source error, pulsing = dead feed',
     MOVERS: 'Top gainers/losers screener (Yahoo), filtered: last >= $2, avg vol >= 500k',
     REGIME: 'Two unrelated regime reads that share no inputs: Market mix (20 market-wide factors, every 15 min) and Theme breadth (one nightly number from your themed watchlist). Click for the detail.',
     COMPOSITE: 'Market mix — 20 market-wide factors (volatility, breadth, credit, trend, macro), recomputed every 15 min. Dial 0–100: under 20 URSA MAJOR · 20–39 URSA MINOR · 40–59 NEUTRAL · 60–79 TORO MINOR · 80+ TORO MAJOR. ▲/▼ = points to the next call.',
@@ -31,7 +31,7 @@
     DOM: 'Dominant theme — score >= 75',
     EMG: 'Emerging / improving theme',
     FAD: 'Fading / deteriorating theme',
-    TIDE: 'Market tide — whole-market options flow since the open (UW, every 5 min in market hours). BULL FLOW = calls bought, puts sold · BEAR FLOW = the reverse · PREMIUM SELLING = both sides sold · TWO-WAY = mixed or light. A side counts at $25M+; the ± number is call minus put premium. Thresholds are provisional.',
+    TIDE: 'Market tide — whole-market options flow since the open (UW, every 5 min in the regular session; options do not trade outside it). BULL FLOW = calls bought, puts sold · BEAR FLOW = the reverse · PREMIUM SELLING = both sides sold · TWO-WAY = mixed or light. A side counts at $25M+; the ± number is call minus put premium. Thresholds are provisional.',
     VOLCURVE: 'VIX ÷ VIX3M — near-term fear vs 3-month. Under 0.90 CALM · 0.90–0.99 FIRMING · 1.00+ STRESS (curve inverted). Calm is not a bullish call. Updates with the composite every 15 min.',
     BREADTH50: 'Percent of the scored universe above its 50-day moving average',
     BREADTH: 'Participation: % of universe above 20/50/200DMA, new highs/lows, ±3% movers',
@@ -39,7 +39,7 @@
     THEMES: 'Ranked theme board: score, 1-day delta, and status (dominant/emerging/fading)',
     DIVERGENCE: 'Sectors vs SPY — each sector ETF’s 1-day % minus SPY’s, ranked. Leaders on top. The 1D/5D chart button opens the raw line chart.',
     INDEX: 'Major index 1-day % and ATR extension (how stretched vs typical range)',
-    FUTURES: 'Overnight futures, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). ES = S&P 500 · NQ = Nasdaq 100 · RTY = Russell 2000 · YM = Dow · plus crude oil and the 10-year note. Each % is measured from the futures price at the last 4 PM ET stock close (not the exchange settlement). The small line under each is the matching ETF in pre-market or after-hours. Yahoo data, about 10 minutes delayed: context for the open, not an entry trigger.',
+    FUTURES: 'Overnight futures, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). ES = S&P 500 · NQ = Nasdaq 100 · RTY = Russell 2000 · YM = Dow · plus crude oil and the 10-year note. Each % is measured from the futures price at the last 4 PM ET stock close (not the exchange settlement). The small line under each is the matching ETF in pre-market or after-hours. ETFs also trade in the overnight session (9 PM–4 AM ET); this line has not been checked against overnight trades. Yahoo data, about 10 minutes delayed: context for the open, not an entry trigger.',
     CURVE: 'Treasury yield curve with a 5-day-ago ghost line; bp = basis-point day change',
     USD: 'Dollar carry check — DXY and USD/JPY level and day change',
     BOOK: 'Open book: balance, day P&L, net Greeks, theme-concentration guardrail, and positions',
@@ -136,10 +136,17 @@
   // `unknownLabel`/`unknownTitle` let a caller say WHY it's unknown ("scope unknown", "balance
   // vintage not recorded") instead of the spec's generic "as of --" -- the two existing
   // callers keep their more specific text by passing it through here.
+  // R-IV.1611(c)5: times on tags are EASTERN, the exchange's clock -- never UTC ("21:47Z").
+  function etClock(ms) {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', hour12: true })
+        .format(new Date(ms)).replace(/[\u202f\u00a0]/g, ' ') + ' ET';
+    } catch (_) { return null; }
+  }
   function vintageChip({ iso, freshBoundSec, session, unknownLabel, unknownTitle } = {}) {
     if (session === 'closed') {
-      const abs = iso && Number.isFinite(Date.parse(iso)) ? new Date(iso).toISOString().slice(11, 16) + 'Z' : null;
-      return `<span class="vintage-chip" data-state="closed"${abs ? ` title="session closed ${esc(abs)}"` : ''}>closed${abs ? ' · ' + esc(abs) : ''}</span>`;
+      const abs = iso && Number.isFinite(Date.parse(iso)) ? etClock(Date.parse(iso)) : null;
+      return `<span class="vintage-chip" data-state="closed" title="Regular session closed${abs ? ' · last reading ' + esc(abs) : ''}">regular session closed${abs ? ' · ' + esc(abs) : ''}</span>`;
     }
     const t = iso ? Date.parse(iso) : NaN;
     if (!Number.isFinite(t)) {
@@ -148,7 +155,7 @@
     const ageSec = Math.max(0, (Date.now() - t) / 1000);
     const bound = freshBoundSec || 900;
     const state = ageSec <= bound ? 'fresh' : 'stale';
-    const abs = new Date(t).toISOString().slice(11, 16) + 'Z';
+    const abs = etClock(t);
     const rel = ageLabel(ageSec);
     const title = state === 'fresh' ? `read ${rel} ago` : `${rel} old`;
     return `<span class="vintage-chip" data-state="${state}" data-fresh-s="${bound}" title="${esc(title)}">as of ${esc(abs)}</span>`;
@@ -495,7 +502,7 @@
     if (!t || t.net_call_premium == null || t.net_put_premium == null) {
       // The session is the server's answer (serverSession, R-IV.416(c)). Only when that is
       // unknown is "closed" inferred, from the market feeds having ALSO gone quiet.
-      if (closed) return { word: 'NO READING', cls: 'val-muted', lean: '', line2: 'market closed · flow resumes at the open', chip: 'closed' };
+      if (closed) return { word: 'NO READING', cls: 'val-muted', lean: '', line2: 'Options closed · reopen 9:30 ET', chip: 'closed' };
       if (quietSince) return { word: 'NO READING', cls: 'val-muted', lean: '', line2: 'feeds quiet since ' + quietSince + ' (likely closed)', chip: 'closed?' };
       return { word: '—', cls: 'val-muted', lean: '', line2: 'no flow reading', chip: 'unknown' };
     }
@@ -756,7 +763,7 @@
       r.degraded_reason ? 'degraded: ' + r.degraded_reason : (lag > 0 ? lag + ' session(s) behind' : null));
     const chipTh = r.degraded ? `<span class="vintage-chip" data-state="stale" title="theme snapshot reported degraded">snapshot degraded</span>` : vintageChip({ iso: isoUtc(r.as_of), freshBoundSec: 8 * 3600 });
     const chipTide = tv.chip === 'closed?' ? `<span class="vintage-chip" data-state="closed" title="Inferred: the market feeds have also gone quiet. The server's session answer did not arrive.">closed?</span>`
-      : tv.chip === 'closed' ? `<span class="vintage-chip" data-state="closed" title="Market closed (server calendar). Flow resumes at the open.">closed</span>`
+      : tv.chip === 'closed' ? `<span class="vintage-chip" data-state="closed" title="Regular session closed (server calendar). Options closed · reopen 9:30 ET.">options closed</span>`
       : tv.chip === 'unknown' ? vintageChip({ unknownLabel: 'no reading' }) : vintageChip({ iso: isoUtc(tide.as_of), freshBoundSec: 900, session: tide.session || (shut ? 'closed' : null) });
     const chipVc = vc.iso == null ? vintageChip({ unknownLabel: 'no reading' })
       : vc.stale ? `<span class="vintage-chip" data-state="stale" title="vix_term factor is stale or excluded">stale</span>` : vintageChip({ iso: vc.iso, freshBoundSec: 1200 });
@@ -889,7 +896,7 @@
     const flat = !!(data && data.flatline);
     const session = data && data.session;
     setHealth($('moversHealthDot'), age, degraded, flat, session);
-    $('moversAge').textContent = flat ? 'DEAD · pipe stalled' : degraded === true ? 'degraded · ' + ageLabel(age) : degraded == null ? 'no data' : session === 'closed' ? 'closed' + (age != null ? ' · ' + ageLabel(age) + ' old' : '') : ageLabel(age) + ' old';
+    $('moversAge').textContent = flat ? 'DEAD · pipe stalled' : degraded === true ? 'degraded · ' + ageLabel(age) : degraded == null ? 'no data' : session === 'closed' ? 'regular session closed' + (age != null ? ' · ' + ageLabel(age) + ' old' : '') : ageLabel(age) + ' old';
     $('moversAge').className = flat ? 'val-down' : '';
     _health.movers = healthState(age, degraded, flat, session);
     noteFlatline('movers', flat, 'Movers');
@@ -4174,11 +4181,15 @@
   // receiving news; the Book is out of scope. R-IV.527: no opacity dimming (it fails AA) —
   // a greyscale body, a dashed neutral border and a full-strength tag.
   const CLOSED_TILES = ['movers-tape', 'divergence', 'curve', 'usd', 'kairos'];
-  const CLOSED_WORD = { pre_market: 'PRE-MARKET', after_hours: 'AFTER HOURS', closed: 'CLOSED' };
+  // R-IV.1611(c)5: the tag names the session; its words match the phone's. OVERNIGHT is a real
+  // session (stocks trade 9 PM-4 AM ET), so it is never called CLOSED; CLOSED is kept for the
+  // hours when nothing trades (8-9 PM ET, weekends, holidays).
+  const CLOSED_WORD = { pre_market: 'PRE-MARKET', after_hours: 'AFTER HOURS', overnight: 'OVERNIGHT', closed: 'CLOSED' };
   function applyClosedTiles() {
     const s = serverSession();
     const shut = s != null && s !== 'regular';
-    const since = _ixData && _ixData.as_of ? fmtMT(_ixData.as_of) : '';
+    const sinceMs = _ixData && _ixData.as_of ? apiTime(_ixData.as_of) : null;
+    const since = sinceMs != null ? (etClock(sinceMs) || '') : '';
     CLOSED_TILES.forEach((id) => {
       const it = document.querySelector(`#v2Grid > .grid-stack-item[gs-id="${id}"]`);
       if (!it) return;
@@ -4193,8 +4204,8 @@
       }
       tag.textContent = CLOSED_WORD[s] || 'CLOSED';
       tag.title = id === 'kairos'
-        ? 'Outside the regular session (server calendar). New setups are held until the open.'
-        : 'Outside the regular session (server calendar). This feed updates only in market hours; it shows the last reading'
+        ? 'Regular session closed (server calendar) · Options closed · reopen 9:30 ET. A swing setup that fires now is held to the 9:30 ET open; an intraday setup fired outside the regular session is dropped.'
+        : 'Regular session closed (server calendar) · Options closed · reopen 9:30 ET. This feed updates only in the regular session; it shows the last reading'
           + (since ? ' (market feeds last wrote ' + since + ')' : '') + '. The Futures bar is live.';
     });
   }
@@ -4322,9 +4333,9 @@
     if (closed && flag) {
       // The CLOSED chip replaces the UN-INVERTED flag's slot rather than crowding it: both
       // are single chips in the header, and the session fact outranks the flag outside hours.
-      flag.textContent = 'CLOSED · as of ' + (d.as_of || '—');
-      flag.title = 'outside the regular session (server calendar); these are the last '
-        + 'available FRED values, as of ' + (d.as_of || 'an unknown date');
+      flag.textContent = 'Regular session closed · FRED as of ' + (d.as_of || '—');
+      flag.title = 'The regular stock session is closed (server calendar). Treasuries can still trade; '
+        + 'these are the last available FRED values, as of ' + (d.as_of || 'an unknown date');
       flag.style.display = '';
       flag.className = 'yc-flag yc-flag-closed';
     }
@@ -6293,8 +6304,9 @@
   // (a held signal that fired in the regular session was held for some other reason, and the
   // label must not imply one); a null — or any spelling this page does not know — gets NO LABEL,
   // because "the market was shut" and "nobody knows" are different claims.
+  // R-IV.1611(c)5: 21:00-04:00 ET is the overnight session, not "while the market was closed".
   const SESSION_PHRASE = { after_hours: 'after the close', pre_market: 'before the open',
-    closed: 'while the market was closed', regular: '' };
+    overnight: 'in the overnight session', closed: 'while the market was closed', regular: '' };
   // R-IV.585(b)/591(b): ONE formatter. riverTime() verbatim, never a second time format.
   function heldLabel(s) {
     if (heldRelease(s) == null) return '';

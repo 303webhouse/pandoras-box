@@ -192,7 +192,10 @@ class TestRV5SessionAtFireTime:
         (datetime(2026, 9, 24, 20, 0), sessions.AFTER_HOURS),   # 16:00 ET, the close
         (datetime(2026, 9, 24, 23, 59), sessions.AFTER_HOURS),  # 19:59 ET
         (datetime(2026, 9, 25, 0, 0), sessions.CLOSED),         # 20:00 ET
-        (datetime(2026, 9, 24, 7, 59), sessions.CLOSED),        # 03:59 ET
+        (datetime(2026, 9, 25, 0, 59), sessions.CLOSED),        # 20:59 ET
+        (datetime(2026, 9, 25, 1, 0), sessions.OVERNIGHT),      # 21:00 ET, Fri trades (R-IV.1611)
+        (datetime(2026, 9, 24, 7, 59), sessions.OVERNIGHT),     # 03:59 ET (R-IV.1611; was closed)
+        (datetime(2026, 9, 26, 1, 0), sessions.CLOSED),         # Fri 21:00 ET, Sat does not trade
         (datetime(2026, 9, 26, 17, 0), sessions.CLOSED),        # a Saturday
     ])
     def test_the_boundaries(self, utc, expected):
@@ -233,7 +236,8 @@ class TestRV5SessionAtFireTime:
         row = {"timestamp": datetime(2026, 9, 24, 19, 45),
                "created_at": datetime(2026, 9, 25, 3, 0)}
         assert session_of(row) == sessions.REGULAR
-        assert session_of({"created_at": row["created_at"]}) == sessions.CLOSED
+        # 23:00 ET Thursday: the overnight session leading into Friday (R-IV.1611(c)).
+        assert session_of({"created_at": row["created_at"]}) == sessions.OVERNIGHT
 
     def test_is_rth_is_tri_state(self):
         """A caller that needs a boolean must say which way an unreadable calendar

@@ -1,11 +1,19 @@
 """THE session calendar — which session an instant falls in. R-IV.566(e)3.
 
-Four answers, and they are a vocabulary rather than a boolean:
+Five answers, and they are a vocabulary rather than a boolean:
 
-    regular       09:30-16:00 ET on a session
+    regular       09:30-16:00 ET on a session (09:30-13:00 on a listed half day)
     pre_market    04:00-09:30 ET on a session
-    after_hours   16:00-20:00 ET on a session
-    closed        everything else, and every minute of a non-session day
+    after_hours   16:00-20:00 ET on a session (13:00-20:00 on a half day)
+    overnight     21:00-04:00 ET, belonging to the trading date it LEADS INTO (R-IV.1611(c))
+    closed        20:00-21:00 ET, and every minute not named above
+
+OVERNIGHT (R-IV.1611(c)1-2). US stocks now trade through the night, so "closed" from 20:00 to
+04:00 was telling the River and every agent that nothing trades while it does. The night belongs
+to the next trading date: 21:00 Sunday is overnight when Monday trades, 21:00 Friday is closed
+(Saturday does not trade), and the night before a holiday is closed. The 00:00-04:00 half of a
+night is overnight exactly when that same date trades. Built as ruled; whether every venue
+follows the holiday-eve rule is not modelled.
 
 WHY THIS MODULE EXISTS. There were already two `is_rth` implementations that did not
 agree. `jobs/stable_jobs.is_rth` reads `dt.hour` straight off whatever it is handed
@@ -26,14 +34,14 @@ says what that means: the governor fails OPEN (gating a live caller on a calenda
 error turns a data problem into an outage), while a signal tagger should fail to
 `closed`-or-unknown rather than silently claim a session.
 
-NOT MODELLED, deliberately: early closes. `market_calendar` says so too. A half day
-reads as a regular session until 16:00, which is wrong by three hours twice a year,
-and is stated here rather than discovered.
+HALF DAYS (R-IV.1611(c)3): the regular session ends at `market_calendar.session_close`, 13:00
+on a listed half day. After-hours still runs to 20:00 on those days -- whether the venues end
+their late session earlier is not modelled.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
@@ -42,9 +50,10 @@ ET = ZoneInfo("America/New_York")
 REGULAR = "regular"
 PRE_MARKET = "pre_market"
 AFTER_HOURS = "after_hours"
+OVERNIGHT = "overnight"
 CLOSED = "closed"
 
-SESSIONS = (REGULAR, PRE_MARKET, AFTER_HOURS, CLOSED)
+SESSIONS = (REGULAR, PRE_MARKET, AFTER_HOURS, OVERNIGHT, CLOSED)
 
 # The boundaries, in ET. Inclusive of the open, exclusive of the close, so 16:00:00
 # is the first instant of after-hours and never both.
@@ -52,6 +61,7 @@ PRE_MARKET_OPEN = time(4, 0)
 REGULAR_OPEN = time(9, 30)
 REGULAR_CLOSE = time(16, 0)
 AFTER_HOURS_CLOSE = time(20, 0)
+OVERNIGHT_OPEN = time(21, 0)       # 20:00-21:00 ET is closed; 21:00 opens the next date's night
 
 
 def to_et(instant: datetime) -> datetime:
@@ -80,23 +90,86 @@ def session_at(instant: Optional[datetime]) -> Optional[str]:
         return None
     try:
         et = to_et(instant)
-        from stable_engine.market_calendar import is_trading_day_or_none
+        from stable_engine.market_calendar import is_trading_day_or_none, session_close
 
+        t = et.time()
+        if t >= OVERNIGHT_OPEN:
+            # The evening half of a night belongs to TOMORROW's trading date.
+            lead = is_trading_day_or_none(et.date() + timedelta(days=1))
+            if lead is None:
+                return None
+            return OVERNIGHT if lead else CLOSED
         trading = is_trading_day_or_none(et.date())
+        if trading is None:
+            return None
+        if not trading:
+            return CLOSED
+        if t < PRE_MARKET_OPEN:
+            return OVERNIGHT                   # the morning half of tonight's (= today's) night
+        close = session_close(et.date()) or REGULAR_CLOSE
     except Exception:  # noqa: BLE001
         return None
-    if trading is None:
-        return None
-    if not trading:
-        return CLOSED
-    t = et.time()
-    if REGULAR_OPEN <= t < REGULAR_CLOSE:
+    if REGULAR_OPEN <= t < close:
         return REGULAR
-    if PRE_MARKET_OPEN <= t < REGULAR_OPEN:
+    if t < REGULAR_OPEN:
         return PRE_MARKET
-    if REGULAR_CLOSE <= t < AFTER_HOURS_CLOSE:
+    if t < AFTER_HOURS_CLOSE:
         return AFTER_HOURS
-    return CLOSED
+    return CLOSED                              # 20:00-21:00 ET
+
+
+def trade_date_of(instant: Optional[datetime]) -> Optional[date]:
+    """The trading date a session instant belongs to, or None when it is in no session.
+
+    Overnight after 21:00 ET carries the NEXT day's date (R-IV.1611(c)2); every other session
+    carries its own ET date. Closed and unanswerable instants have none.
+    """
+    s = session_at(instant)
+    if s is None or s == CLOSED:
+        return None
+    d = to_et(instant).date()
+    if s == OVERNIGHT and to_et(instant).time() >= OVERNIGHT_OPEN:
+        return d + timedelta(days=1)
+    return d
+
+
+def in_regular_minutes(instant: datetime, *, close_minute: bool = True) -> bool:
+    """THE regular-hours test for the jobs that used to keep their own weekday clocks.
+
+    R-IV.1611(c)3: `stable_jobs.is_rth`, `hermes_session.in_rth` and
+    `job_status.is_market_hours` all read this, so they gain the holiday calendar and the half
+    days and stop disagreeing with `session_at`. Their DECISIONS keep their old edges:
+
+      * the open is inclusive (09:30:00 is in);
+      * the CLOSE MINUTE is in -- all three compared `hour*60+minute <= 16*60` (or the time
+        `<= 16:00`), so a tick at 16:00:xx still counts. `close_minute=False` keeps only the
+        instant 16:00:00 itself, which is what `hermes_session.in_rth`'s `time <= 16:00` meant.
+
+    A naive datetime is read as ET wall-clock time here, because that is what these three
+    callers were handed (`now_et()`); the UTC reading belongs to `session_at`'s stored rows.
+    Returns a plain bool. When the calendar cannot answer (past its horizon), it falls back to
+    the weekday 09:30-16:00 window the three callers used before -- `calendar_health` already
+    warns 60 days ahead, and a job that silently stopped running in 2028 would be worse.
+    """
+    et = instant.replace(tzinfo=ET) if instant.tzinfo is None else instant.astimezone(ET)
+    t = et.time().replace(tzinfo=None)
+    try:
+        from stable_engine.market_calendar import is_trading_day_or_none, session_close
+
+        trading = is_trading_day_or_none(et.date())
+        close = session_close(et.date()) if trading else None
+    except Exception:  # noqa: BLE001
+        trading = None
+        close = None
+    if trading is None:                       # unanswerable: the old weekday clock
+        trading, close = et.weekday() < 5, REGULAR_CLOSE
+    if not trading or close is None:
+        return False
+    if REGULAR_OPEN <= t < close:
+        return True
+    if close_minute:
+        return (t.hour, t.minute) == (close.hour, close.minute)
+    return t == close
 
 
 def is_rth(instant: Optional[datetime]) -> Optional[bool]:
@@ -119,7 +192,7 @@ def is_outside_regular_hours(instant: Optional[datetime]) -> Optional[bool]:
 def envelope_session_fields(instant: Optional[datetime] = None) -> dict:
     """The current session, as a market-hours feed's read envelope carries it.
 
-    `market_session` is the four-word vocabulary above. `session` is the two-word
+    `market_session` is the five-word vocabulary above. `session` is the two-word
     one the Agora health dot already reads ('open' | 'closed'): a feed that only
     runs in regular hours is correctly quiet in pre-market and after-hours alike,
     so both read 'closed' there. None stays None -- an unreadable calendar is not

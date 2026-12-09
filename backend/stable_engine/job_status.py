@@ -59,11 +59,11 @@ def now_et() -> datetime:
 
 
 def is_market_hours(dt_et: datetime | None = None) -> bool:
-    dt = dt_et or now_et()
-    if dt.weekday() >= 5:
-        return False
-    mins = dt.hour * 60 + dt.minute
-    return 9 * 60 + 30 <= mins <= 16 * 60
+    """Regular hours by THE calendar (R-IV.1611(c)3), so a holiday is not "market hours" and a
+    half day ends at 13:00. Edges unchanged: 09:30 in, the whole close minute in."""
+    from stable_engine.sessions import in_regular_minutes
+
+    return in_regular_minutes(dt_et or now_et())
 
 
 # Build 17 (R-IV.1604(c)2, with the bound corrected in report 20261207-1525Z): a feed whose
