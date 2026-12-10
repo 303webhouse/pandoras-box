@@ -189,7 +189,7 @@
                             <span class="health-dot" id="indexHealthDot"></span>
                             <span class="tile-grip" data-gloss="GRIP">⠿</span>
                         </div>
-                        <div class="tile-body pad-0"><div class="index-strip" id="indexStrip"></div><div class="ol-line" id="overnightLine" hidden></div></div>
+                        <div class="tile-body pad-0"><div class="index-strip" id="indexStrip"></div><div class="ol-line" id="overnightLine" hidden></div><div class="ol-line" id="worldLine" hidden></div></div>
                     </div>
                 </div>
             </div>
@@ -384,7 +384,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
     <script src="/assets/agora-quotes.js?v=3"></script>
-    <script src="/v2.js?v=129"></script>
+    <script src="/v2.js?v=130"></script>
     <script src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
@@ -452,7 +452,7 @@
           if (got() === 'classic') drop();
           var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=18';
+            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=19';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

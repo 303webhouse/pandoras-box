@@ -312,6 +312,24 @@ async def get_overnight_line():
                 "error": "the stored reads could not be read"}
 
 
+@router.get("/world-indexes")
+async def get_world_indexes():
+    """Five foreign cash indexes (build 27, R-IV.1614(c)3): Nikkei 225, Hang Seng, DAX, FTSE 100,
+    Euro Stoxx 50 from Yahoo, each against its OWN previous close, in its own exchange's calendar,
+    with the measured lateness. `text` is the line as drawn; `state` is ok, stale, closed or
+    no_reading. `sharp_pct` is the alert line, served for reading; the alerts are OFF (`alerts_on`).
+    """
+    import asyncio
+    from stable_engine import world_indexes
+
+    try:
+        return await asyncio.to_thread(world_indexes.payload)
+    except Exception as exc:  # noqa: BLE001 -- the pages say NO READING, never a 500
+        logger.warning("[stable] world-indexes read failed: %s", type(exc).__name__)
+        return {"as_of": datetime.now(timezone.utc).isoformat(), "display_only": True, "alerts_on": False,
+                "lines": [], "error": "the stored reads could not be read"}
+
+
 @router.get("/rates")
 async def get_rates():
     """Latest Treasury yields (percent + bp day change) and the 10y-3m spread."""

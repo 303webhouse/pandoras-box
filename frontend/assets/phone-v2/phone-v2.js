@@ -432,8 +432,23 @@
         + '"' + (l.reason ? ' title="' + esc(l.reason) + '"' : '') + '>' + esc(l.text) + '</div>';
     }).join('');
   }
+  /* Build 27 (R-IV.1614(c)3): other markets, under the overnight lines on the Market screen, in
+     every session, as the server WRITES each line. A failed read says NO READING with its reason. */
+  function wlBlock(wl) {
+    if (!wl) return '';
+    var failed = wl.failed ? wl.failed : (wl.error && !(wl.lines || []).length ? String(wl.error) : null);
+    /* As olFailure: a failed READ is drawn only when the hub's index read answered. With every
+       read failing the card already says why, and R-IV.1566's no-data view carries no figure. */
+    if (wl.failed && !(live.ix && live.ix.market_session != null)) return '';
+    if (failed) return '<div class="pv2-wl pv2-mono pv2-age" data-pv2-wl="no_reading" title="' + esc(failed) + '">'
+      + esc('Other markets: NO READING · ' + failed) + '</div>';
+    return (wl.lines || []).map(function (l) {
+      return '<div class="pv2-wl pv2-mono pv2-age' + (l.state === 'stale' ? ' pv2-dimmed' : '') + '" data-pv2-wl="' + esc(l.state)
+        + '"' + (l.reason ? ' title="' + esc(l.reason) + '"' : '') + '>' + esc(l.text) + '</div>';
+    }).join('');
+  }
   function withOl(card, ol) {
-    var b = olBlock(ol, false), i = card.lastIndexOf('</section>');
+    var b = olBlock(ol, false) + wlBlock(live.wl), i = card.lastIndexOf('</section>');
     return b && i >= 0 ? card.slice(0, i) + b + card.slice(i) : card;
   }
   function indexCard(v) {
@@ -1331,10 +1346,12 @@
     var R = function (u) { return settle(getJson(u)); };
     var ix = R('/api/stable/index-strip');
     Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d'),
-                 settleWhy(getJson('/api/stable/overnight-line'))]).then(function (r) {
+                 settleWhy(getJson('/api/stable/overnight-line')),
+                 settleWhy(getJson('/api/stable/world-indexes'))]).then(function (r) {
       live.strat = r[0]; live.ix = r[1]; live.div = r[2];
       /* build 25: a failed read keeps why, so the line can say NO READING instead of vanishing */
       live.ol = r[3].data || { failed: r[3].status ? 'the hub answered ' + r[3].status : 'the hub did not answer' };
+      live.wl = r[4].data || { failed: r[4].status ? 'the hub answered ' + r[4].status : 'the hub did not answer' };
       paintMarket();
       if (live.levels) paintLevels();       // the prices move every minute; the levels do not
     });

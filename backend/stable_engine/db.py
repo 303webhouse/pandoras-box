@@ -227,6 +227,47 @@ CREATE TABLE IF NOT EXISTS stable_offhours_alerts (
     UNIQUE (symbol, base_date, direction, level)
 );
 
+-- Other markets (stable_engine/world_indexes.py, build 27): five foreign cash indexes from Yahoo.
+-- The latest read per index (upserted), every read (appended: the measured lateness lives here),
+-- and the per-index "sharp" figure with the date it was computed.
+CREATE TABLE IF NOT EXISTS stable_world_indexes (
+    symbol       TEXT PRIMARY KEY,
+    label        TEXT NOT NULL,
+    last         DOUBLE PRECISION,
+    prev_close   DOUBLE PRECISION,
+    prev_date    DATE,                     -- the index's OWN previous session (local date)
+    pct          DOUBLE PRECISION,         -- last / prev_close - 1, percent
+    bar_ts       TIMESTAMPTZ,              -- the newest 5-minute bar's start
+    session_date DATE,                     -- that bar's local date
+    lateness_s   INTEGER,                  -- fetch time minus the bar's end, measured while open
+    status       TEXT,                     -- open | break | closed | holiday | unknown, at fetch
+    reason       TEXT,
+    fetched_at   TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stable_world_index_reads (
+    id           BIGSERIAL PRIMARY KEY,
+    symbol       TEXT NOT NULL,
+    fetched_at   TIMESTAMPTZ NOT NULL,
+    status       TEXT,
+    last         DOUBLE PRECISION,
+    prev_close   DOUBLE PRECISION,
+    prev_date    DATE,
+    pct          DOUBLE PRECISION,
+    bar_ts       TIMESTAMPTZ,
+    session_date DATE,
+    lateness_s   INTEGER,
+    reason       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_stable_world_reads_symbol ON stable_world_index_reads(symbol, fetched_at DESC);
+CREATE TABLE IF NOT EXISTS stable_world_sharp (
+    symbol      TEXT NOT NULL,
+    computed_on DATE NOT NULL,
+    sharp_pct   DOUBLE PRECISION NOT NULL,  -- max(1.5, p95_pct)
+    p95_pct     DOUBLE PRECISION NOT NULL,  -- 95th pct of |close-to-close %|, last 500 sessions
+    n_moves     INTEGER NOT NULL,
+    PRIMARY KEY (symbol, computed_on)
+);
+
 CREATE TABLE IF NOT EXISTS stable_intraday_points (
     symbol  TEXT NOT NULL,
     ts      TIMESTAMPTZ NOT NULL,

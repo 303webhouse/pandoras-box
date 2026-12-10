@@ -4091,14 +4091,15 @@
       try { const r = await apiFetch(u); return r.ok ? await r.json() : { failed: 'the hub answered ' + r.status }; }
       catch (_) { return { failed: 'the hub did not answer' }; }
     };
-    let ol = null;
-    [data, ext, ol] = await Promise.all([getJson('/api/stable/index-strip'), getJson('/api/stable/futures'),
-      getOl('/api/stable/overnight-line')]);
+    let ol = null, wl = null;
+    [data, ext, ol, wl] = await Promise.all([getJson('/api/stable/index-strip'), getJson('/api/stable/futures'),
+      getOl('/api/stable/overnight-line'), getOl('/api/stable/world-indexes')]);
     // The Sectors-vs-SPY bars and the Tide cell's closed inference both read this strip.
     _ixData = data;
     _ext = ext;
     _ol = ol;
     renderOvernightLine(ol);   // after _ixData/_ext: a failed read asks serverSession() whether to draw
+    renderWorldLine(wl);
     renderSectorBars();
     if (_lastRegime.composite || _lastRegime.regime) renderRegimeBand(_lastRegime.composite, _lastRegime.regime, _lastRegime.tide, _lastRegime.kill);
     applyClosedTiles();
@@ -4171,6 +4172,23 @@
     el.innerHTML = failed ? cell(OL_NO_READING + ' · ' + failed, 'no_reading', failed)
       : ol.closed_text ? cell(ol.closed_text, 'closed', null)
       : (ol.lines || []).map((l) => cell(l.text, l.state, l.reason)).join('');
+  }
+  // ── Build 27 (R-IV.1614(c)3): other markets, under the overnight line, in EVERY session ──
+  // Nikkei 225, Hang Seng, DAX, FTSE 100, Euro Stoxx 50 as the server WRITES each line: the index
+  // against its OWN previous close, in its own exchange's calendar, with the feed's measured
+  // lateness. A stale price is dimmed; a failed read says NO READING with the reason. Display only.
+  function renderWorldLine(wl) {
+    const el = $('worldLine'); if (!el) return;
+    const failed = wl && wl.failed ? wl.failed
+      : (wl && wl.error && !(wl.lines || []).length ? String(wl.error) : null);
+    if (!failed && (!wl || !(wl.lines || []).length)) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.style.cssText = 'padding:0 10px 6px;';
+    const cell = (txt, state, why) => `<span class="wl-cell" data-wl="${esc(state)}"${why ? ` title="${esc(why)}"` : ''}`
+      + ` style="display:inline-block;margin:2px 14px 2px 0;font-family:var(--mono);font-size:11px;color:var(--text-2)`
+      + `${state === 'stale' ? ';opacity:.55' : ''}">${esc(txt)}</span>`;
+    el.innerHTML = failed ? cell('Other markets: NO READING · ' + failed, 'no_reading', failed)
+      : wl.lines.map((l) => cell(l.text, l.state, l.reason || (l.exchange ? l.exchange + ' calendar · Yahoo, measured from its own previous close' : ''))).join('');
   }
   // Build 25 (R-IV.1614(c)1, the (j)2 finding): Yahoo's ETF bars stop at 20:00 ET, so in the
   // overnight session (21:00-04:00 ET, the server's word) the futures tile's sub-line for SPY, QQQ

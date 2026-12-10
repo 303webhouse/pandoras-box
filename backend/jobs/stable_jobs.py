@@ -357,6 +357,16 @@ async def run_ext_hours() -> dict:
     return await asyncio.to_thread(_ext_hours_work)
 
 
+async def run_world_indexes() -> dict:
+    """Build 27: read the five indexes, store them, then the alert check (OFF: it returns at once)."""
+    from stable_engine import world_indexes
+
+    res = await asyncio.to_thread(world_indexes.run_world_indexes)
+    lines = (await asyncio.to_thread(world_indexes.payload))["lines"]
+    res["alerts"] = len(await world_indexes.check(lines))
+    return res
+
+
 # Overnight futures + pre/after-hours ETFs. Two batched yfinance requests per tick,
 # zero UW. Runs only OUTSIDE the regular session (THE calendar, sessions.session_at,
 # not this file's weekday is_rth): inside it the regular strip is the live read.
@@ -378,6 +388,14 @@ async def stable_ext_hours_loop():
                 await _record("ext_hours", run_ext_hours)
         except Exception as e:
             logger.warning("[stable_jobs] ext-hours loop error: %s", e)
+        # Build 27 (R-IV.1614(c)3): other markets ride the same loop on their OWN clock -- the
+        # five exchanges' calendars, not the US session -- so Europe's morning is read in RTH too.
+        try:
+            from stable_engine import world_indexes
+            if world_indexes.fetch_due(datetime.now(timezone.utc), world_indexes._last_fetch):
+                await _record("world_indexes", run_world_indexes)
+        except Exception as e:
+            logger.warning("[stable_jobs] world-indexes error: %s", type(e).__name__)
         await asyncio.sleep(EXT_HOURS_REFRESH_SECONDS)
 
 

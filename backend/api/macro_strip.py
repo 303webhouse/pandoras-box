@@ -34,12 +34,14 @@ MACRO_TICKERS = {
     "TLT":  {"label": "20Y",  "name": "20Y Treasury"},
     "UUP":  {"label": "DXY",  "name": "US Dollar"},
     "HYG":  {"label": "HY",   "name": "High Yield"},
-    "EWG":  {"label": "DE",   "name": "Germany (DAX)"},
-    "EWU":  {"label": "UK",   "name": "United Kingdom (FTSE)"},
-    "FXI":  {"label": "CN",   "name": "China Large-Cap"},
-    "EWY":  {"label": "KR",   "name": "South Korea (KOSPI)"},
-    "EWJ":  {"label": "JP",   "name": "Japan (Nikkei)"},
-    "INDA": {"label": "IN",   "name": "India (Nifty)"},
+    # Build 27 (R-IV.1614(c)3): these six are US-listed ETFs trading in US hours, so they are
+    # named as what they are, never as the foreign index (which they do not show at night).
+    "EWG":  {"label": "EWG",  "name": "Germany ETF (EWG)"},
+    "EWU":  {"label": "EWU",  "name": "UK ETF (EWU)"},
+    "FXI":  {"label": "FXI",  "name": "China large-cap ETF (FXI)"},
+    "EWY":  {"label": "EWY",  "name": "South Korea ETF (EWY)"},
+    "EWJ":  {"label": "EWJ",  "name": "Japan ETF (EWJ)"},
+    "INDA": {"label": "INDA", "name": "India ETF (INDA)"},
 }
 
 MACRO_CACHE_KEY = "macro:strip"
