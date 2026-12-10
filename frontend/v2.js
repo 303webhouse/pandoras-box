@@ -588,6 +588,7 @@
   // only when the server's session answer is missing.
   let _ixData = null;
   let _ext = null;   // /api/stable/futures — overnight futures + pre/after-hours ETFs
+  let _ol = null;    // /api/stable/overnight-line (build 23), or { failed: why } (build 25)
   // THE session, as the server's calendar answers it (stable_engine/sessions.py). This page
   // never works it out from a clock (R-IV.416(c)); null = unknown, and unknown is not closed.
   function serverSession() {
@@ -4085,13 +4086,19 @@
   async function loadIndexStrip() {
     let data = null, ext = null;
     const getJson = async (u) => { try { const r = await apiFetch(u); return r.ok ? await r.json() : null; } catch (_) { return null; } };
+    // Build 25 (R-IV.1614(c)1): a failed overnight-line read keeps WHY, so the line can say so.
+    const getOl = async (u) => {
+      try { const r = await apiFetch(u); return r.ok ? await r.json() : { failed: 'the hub answered ' + r.status }; }
+      catch (_) { return { failed: 'the hub did not answer' }; }
+    };
     let ol = null;
     [data, ext, ol] = await Promise.all([getJson('/api/stable/index-strip'), getJson('/api/stable/futures'),
-      getJson('/api/stable/overnight-line')]);
-    renderOvernightLine(ol);
+      getOl('/api/stable/overnight-line')]);
     // The Sectors-vs-SPY bars and the Tide cell's closed inference both read this strip.
     _ixData = data;
     _ext = ext;
+    _ol = ol;
+    renderOvernightLine(ol);   // after _ixData/_ext: a failed read asks serverSession() whether to draw
     renderSectorBars();
     if (_lastRegime.composite || _lastRegime.regime) renderRegimeBand(_lastRegime.composite, _lastRegime.regime, _lastRegime.tide, _lastRegime.kill);
     applyClosedTiles();
@@ -4143,16 +4150,45 @@
   // the line ("Overnight · SPY 100.00 · −0.4% vs Wed close · 2:14 AM ET"). Stale (over 15 min)
   // is dimmed with its age; a failed read says NO READING; closed names the next session.
   // Hidden in the regular session. Display only (#42).
+  // Build 25 (R-IV.1614(c)1): when the ROUTE fails -- its own error answer, or no answer at all --
+  // the line says "Overnight line: NO READING" with the reason instead of drawing nothing. A
+  // failed read with no session to go by draws nothing: in the regular session there is no line.
+  const OL_NO_READING = 'Overnight line: NO READING';
+  function olFailure(ol) {
+    if (ol && ol.failed) { const s = serverSession(); return s != null && s !== 'regular' ? ol.failed : null; }
+    if (ol && ol.drawn && ol.error && !ol.closed_text && !(ol.lines || []).length) return String(ol.error);
+    return null;
+  }
   function renderOvernightLine(ol) {
     const el = $('overnightLine'); if (!el) return;
-    if (!ol || !ol.drawn) { el.hidden = true; el.innerHTML = ''; return; }
+    const failed = olFailure(ol);
+    if (!failed && (!ol || !ol.drawn)) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
     const cell = (txt, state, why) => `<span class="ol-cell" data-ol="${esc(state)}"${why ? ` title="${esc(why)}"` : ''}`
       + ` style="display:inline-block;margin:2px 14px 2px 0;font-family:var(--mono);font-size:11px;color:var(--text-2)`
       + `${state === 'stale' ? ';opacity:.55' : ''}">${esc(txt)}</span>`;
     el.style.cssText = 'padding:4px 10px 6px;';
-    el.innerHTML = ol.closed_text ? cell(ol.closed_text, 'closed', null)
+    el.innerHTML = failed ? cell(OL_NO_READING + ' · ' + failed, 'no_reading', failed)
+      : ol.closed_text ? cell(ol.closed_text, 'closed', null)
       : (ol.lines || []).map((l) => cell(l.text, l.state, l.reason)).join('');
+  }
+  // Build 25 (R-IV.1614(c)1, the (j)2 finding): Yahoo's ETF bars stop at 20:00 ET, so in the
+  // overnight session (21:00-04:00 ET, the server's word) the futures tile's sub-line for SPY, QQQ
+  // and IWM takes build 23's read instead, with its session and time. DIA is not read overnight and
+  // keeps Yahoo's bar. Any other session, or no overnight answer: the Yahoo bar, as before.
+  const OL_NAMES = ['SPY', 'QQQ', 'IWM'];
+  function olSubFor(sym) {
+    const ol = _ol;
+    if (!ol || ol.failed || ol.session !== 'overnight' || OL_NAMES.indexOf(sym) < 0) return null;
+    const l = (ol.lines || []).find((x) => x.symbol === sym);
+    if (!l || l.pct == null || (l.state !== 'ok' && l.state !== 'stale')) {
+      const why = (l && l.reason) || (olFailure(ol) || 'no overnight read for ' + sym);
+      return { html: `${esc(sym)} overnight <span class="ix-unavail">NO READING</span>`, title: `${sym} overnight: no reading (${why})` };
+    }
+    const at = l.price_at ? etClock(Date.parse(isoUtc(l.price_at))) : null;
+    const age = l.state === 'stale' && l.age_seconds != null ? ' · ' + Math.round(l.age_seconds / 60) + ' min old' : '';
+    return { html: `${esc(sym)} overnight ${fmtPct(l.pct)}${at ? ' · ' + esc(at.replace(' ET', '')) : ''}${esc(age)}`,
+      title: `${sym} overnight ${l.last} vs ${l.base} at the ${l.base_date || 'last'} regular close${at ? ', price of ' + at : ''}${age}` };
   }
 
   // ── R-IV.1461(g)3: NARROW / BROAD chip ────────────────────────────────────────
@@ -4228,14 +4264,17 @@
       // R-IV.1611(e)3 (build 20): the ETF sub-line says WHEN its bar is from (Yahoo's ETF bars
       // stop at 20:00 ET, so at night this is the 7:55 PM bar, and now it says so).
       const eAt = e && e.bar_ts ? etClock(Date.parse(isoUtc(e.bar_ts))) : null;
-      const sub = e && e.pct != null ? `${esc(e.symbol)} ${EXT_WORD[e.ext_session] || 'ext'} ${fmtPct(e.pct)}${eAt ? ' · ' + esc(eAt.replace(' ET', '')) : ''}` : esc(f.label || '');
+      const olSub = f.leads ? olSubFor(f.leads) : null;
+      const sub = olSub ? olSub.html
+        : e && e.pct != null ? `${esc(e.symbol)} ${EXT_WORD[e.ext_session] || 'ext'} ${fmtPct(e.pct)}${eAt ? ' · ' + esc(eAt.replace(' ET', '')) : ''}` : esc(f.label || '');
       const path = sparkPath((f.spark || []).map((v) => ({ value: v })), 100, 14);
       const col = pct > 0 ? 'var(--up)' : pct < 0 ? 'var(--down)' : 'var(--text-3)';
       const title = `${f.label} futures${f.last != null ? ' ' + f.last : ''}`
         + (f.base != null ? ` vs ${f.base} at the ${f.base_session} 4 PM ET close` : '')
         + (f.bar_ts ? ` · last bar ${etClock(Date.parse(isoUtc(f.bar_ts))) || fmtMT(f.bar_ts)}` : '')
         + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 5 min` : '')
-        + (e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close${eAt ? ', bar of ' + eAt : ''}` : '');
+        + (olSub ? ' · ' + olSub.title
+          : e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close${eAt ? ', bar of ' + eAt : ''}` : '');
       return `<div class="ix-cell fut-cell" data-chart="${esc(FUT_CHART[f.symbol] || '')}" tabindex="0" role="button" title="${esc(title)}">`
         + `<div class="fut-txt"><span class="sym">${esc(FUT_SHORT[f.symbol] || f.symbol)}</span>${chg}<span class="ext">${sub}</span></div>`
         + (path ? `<svg class="fut-spark" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>` : '')

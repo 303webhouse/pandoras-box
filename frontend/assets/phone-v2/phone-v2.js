@@ -410,7 +410,21 @@
   /* Build 23 (R-IV.1613(c)): the overnight line, SERVED as text by /api/stable/overnight-line --
      the page never works out a session, a close or an age. Stale (over 15 min) is dimmed;
      a failed read says NO READING with its reason; closed names the next session. Display only. */
+  /* Build 25 (R-IV.1614(c)1): when the ROUTE fails -- its own error answer, or no answer at all --
+     the line says "Overnight line: NO READING" with the reason, as the desktop does. A failed read
+     with no session to go by (the index strip unread) draws nothing: in session there is no line. */
+  function olFailure(ol) {
+    if (ol && ol.failed) {
+      var s = live.ix && live.ix.market_session;
+      return s != null && s !== 'regular' ? ol.failed : null;
+    }
+    if (ol && ol.drawn && ol.error && !ol.closed_text && !(ol.lines || []).length) return String(ol.error);
+    return null;
+  }
   function olBlock(ol, onlySpy) {
+    var failed = olFailure(ol);
+    if (failed) return '<div class="pv2-ol pv2-mono pv2-age" data-pv2-ol="no_reading" title="' + esc(failed) + '">'
+      + esc('Overnight line: NO READING · ' + failed) + '</div>';
     if (!ol || !ol.drawn) return '';
     if (ol.closed_text) return '<div class="pv2-ol pv2-mono pv2-age" data-pv2-ol="closed">' + esc(ol.closed_text) + '</div>';
     return (ol.lines || []).filter(function (l) { return !onlySpy || l.symbol === 'SPY'; }).map(function (l) {
@@ -1317,8 +1331,10 @@
     var R = function (u) { return settle(getJson(u)); };
     var ix = R('/api/stable/index-strip');
     Promise.all([R('/api/stable/regime-strategy'), ix, R('/api/stable/sector-divergence?window=1d'),
-                 R('/api/stable/overnight-line')]).then(function (r) {
-      live.strat = r[0]; live.ix = r[1]; live.div = r[2]; live.ol = r[3];
+                 settleWhy(getJson('/api/stable/overnight-line'))]).then(function (r) {
+      live.strat = r[0]; live.ix = r[1]; live.div = r[2];
+      /* build 25: a failed read keeps why, so the line can say NO READING instead of vanishing */
+      live.ol = r[3].data || { failed: r[3].status ? 'the hub answered ' + r[3].status : 'the hub did not answer' };
       paintMarket();
       if (live.levels) paintLevels();       // the prices move every minute; the levels do not
     });
