@@ -447,6 +447,8 @@ async def fetch_expiry(ticker: str, expiry: date,
     """
     from integrations.uw_api import _uw_request
 
+    global _last_refusal
+    _last_refusal = None
     params = {"expiry": expiry.isoformat()}
     if option_type:
         params["option_type"] = option_type
@@ -458,9 +460,60 @@ async def fetch_expiry(ticker: str, expiry: date,
     if _never_sent(data):
         return data, 0
     if not data or not isinstance(data, dict) or "data" not in data:
+        # Build 28: WHY it is None (a 429 still comes back as None and counts as a call).
+        _last_refusal = refusal_word(data) if _is_sentinel(data) else "no_payload"
         return None, 0
     raw = data["data"] or []
     return raw, len(raw)
+
+
+# ── Build 28 (R-IV.1614(c)4): WHY a pair was refused, recorded on the slot's job_runs row ──
+# The governor already names its refusal on the sentinel; until now the job kept only the count
+# ("unavailable"), so on 12-08 whether the close was lost to this job's own quota or to the
+# account shed could be read only from Railway's log lines. The words:
+#   own_quota       the job's own daily UW quota (uw_governor QUOTAS, QUOTA_EXCEEDED)
+#   account_shed    the account shed: STANDARD tier stops near the account's day (ACCOUNT_NEAR_LIMIT)
+#   account_limit   the account's daily limit breaker (ACCOUNT_DAILY_LIMIT)
+#   rate_limited    UW answered 429 (the call counted)
+#   circuit_open / no_api_key   the client's own blocks
+#   slot_allowance  this job's own per-slot budgeting ("shed" in the summary)
+#   no_payload      a call that returned nothing usable, no sentinel
+#   exception:<T>   the fetch raised
+# No quota and no shed changes here: this only records.
+_REFUSAL_WORDS = {
+    "QUOTA_EXCEEDED": "own_quota",
+    "ACCOUNT_NEAR_LIMIT": "account_shed",
+    "ACCOUNT_DAILY_LIMIT": "account_limit",
+    "RATE_LIMITED": "rate_limited",
+    "CIRCUIT_OPEN": "circuit_open",
+    "NO_API_KEY": "no_api_key",
+}
+_last_refusal: Optional[str] = None
+
+
+def _is_sentinel(obj) -> bool:
+    try:
+        from integrations.uw_governor import is_unavailable
+        return is_unavailable(obj)
+    except Exception:                                               # noqa: BLE001
+        return False
+
+
+def refusal_word(obj) -> str:
+    reason = getattr(obj, "reason", None)
+    return _REFUSAL_WORDS.get(reason, "other:%s" % (reason or "unknown"))
+
+
+def _count(refusals: Dict[str, int], word: str) -> None:
+    refusals[word] = refusals.get(word, 0) + 1
+
+
+def refusal_text(refusals: Dict[str, int]) -> str:
+    """'; refused: account_shed 22' -- largest first; '' when nothing was refused."""
+    if not refusals:
+        return ""
+    parts = sorted(refusals.items(), key=lambda kv: (-kv[1], kv[0]))
+    return "; refused: " + ", ".join("%s %d" % kv for kv in parts)
 
 
 def _never_sent(obj) -> bool:
@@ -597,6 +650,7 @@ async def capture_slot(now: Optional[datetime] = None,
         "planned": len(pairs), "allowance": allowance,
         "captured": 0, "rows": 0, "absent": 0, "unavailable": 0, "shed": 0,
         "truncated": [], "calls": 0, "atm_methods": {}, "refused": 0, "split": {},
+        "refusals": {},
     }
 
     pool = None
@@ -635,6 +689,7 @@ async def capture_slot(now: Optional[datetime] = None,
     for i, (ticker, expiry, dte) in enumerate(pairs):
         if used_here >= allowance:
             summary["shed"] += 1
+            _count(summary["refusals"], "slot_allowance")
             lost_tickers.add(ticker)
             continue
         try:
@@ -642,6 +697,7 @@ async def capture_slot(now: Optional[datetime] = None,
         except Exception as exc:                                    # noqa: BLE001
             logger.warning("[oqc] %s %s fetch failed: %s", ticker, expiry, type(exc).__name__)
             summary["unavailable"] += 1
+            _count(summary["refusals"], "exception:%s" % type(exc).__name__)
             lost_tickers.add(ticker)
             continue
         if _never_sent(raw):
@@ -649,6 +705,7 @@ async def capture_slot(now: Optional[datetime] = None,
             # not a spent call.
             summary["unavailable"] += 1
             summary["refused"] += 1
+            _count(summary["refusals"], refusal_word(raw))
             lost_tickers.add(ticker)
             continue
         used_here += 1
@@ -657,6 +714,7 @@ async def capture_slot(now: Optional[datetime] = None,
 
         if raw is None:
             summary["unavailable"] += 1
+            _count(summary["refusals"], _last_refusal or "no_payload")
             lost_tickers.add(ticker)
             continue
         if n_raw >= UW_CONTRACT_CAP:
@@ -816,30 +874,37 @@ async def _finish(run_id, summary: dict, pool) -> None:
                                    finish_run)
         rows = int(summary.get("rows") or 0)
         missing = list(summary.get("tickers_missing") or [])
+        refusals = dict(summary.get("refusals") or {})
+        why = refusal_text(refusals)
+        # Build 28: the reasons ride on EVERY closed row (an ok slot carries {} -- "nothing was
+        # refused" is a reading too), in job_runs.detail, and in the error text when there are any.
+        detail = {"refusals": refusals, "planned": summary.get("planned") or 0,
+                  "unavailable": summary.get("unavailable") or 0, "shed": summary.get("shed") or 0}
         again = summary.get("stays_due_until")
         again_txt = ("; stays due until %s ET" % again) if again else ""
         if pool is None:
             await finish_run(run_id, STATUS_ERROR, rows_touched=rows,
-                             error=("no database pool: slot %s stored nothing%s"
-                                    % (summary.get("slot"), again_txt)) if again else
-                                   ("no database pool: slot %s is LOST and cannot be recaptured"
-                                    % summary.get("slot")))
+                             error=(("no database pool: slot %s stored nothing%s"
+                                     % (summary.get("slot"), again_txt)) if again else
+                                    ("no database pool: slot %s is LOST and cannot be recaptured"
+                                     % summary.get("slot"))) + why, detail=detail)
         elif rows > 0 and missing:
             saved = len(summary.get("tickers_saved") or [])
             await finish_run(
                 run_id, STATUS_COMPLETED_DEFECTIVE, rows_touched=rows,
-                error="saved %d of %d tickers; missing %s (%d unavailable, %d shed of %d planned)"
+                error="saved %d of %d tickers; missing %s (%d unavailable, %d shed of %d planned)%s"
                       % (saved, saved + len(missing), ",".join(missing),
                          summary.get("unavailable") or 0, summary.get("shed") or 0,
-                         summary.get("planned") or 0))
+                         summary.get("planned") or 0, why), detail=detail)
         elif rows > 0:
-            await finish_run(run_id, STATUS_OK, rows_touched=rows)
+            await finish_run(run_id, STATUS_OK, rows_touched=rows, detail=detail)
         else:
             await finish_run(
                 run_id, STATUS_COMPLETED_DEFECTIVE, rows_touched=0,
-                error="stored no rows (%d absent, %d unavailable, %d shed of %d planned)%s"
+                error="stored no rows (%d absent, %d unavailable, %d shed of %d planned)%s%s"
                       % (summary.get("absent") or 0, summary.get("unavailable") or 0,
-                         summary.get("shed") or 0, summary.get("planned") or 0, again_txt))
+                         summary.get("shed") or 0, summary.get("planned") or 0, again_txt, why),
+                detail=detail)
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[oqc] could not close the job_runs record: %s", type(exc).__name__)
 
