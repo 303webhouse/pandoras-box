@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from datetime import datetime, timezone
 
 # Captured at IMPORT, which for this app is process start. This is the restart
@@ -96,6 +97,15 @@ def _read(names: tuple[str, ...], pattern: re.Pattern) -> tuple[str | None, str]
     return None, "unavailable"
 
 
+def _local_tz() -> dict:
+    """The process's local zone: its names (time.tzname) and its offset now, in seconds."""
+    try:
+        return {"tzname": list(time.tzname),
+                "utc_offset_seconds": int(datetime.now().astimezone().utcoffset().total_seconds())}
+    except Exception as exc:  # noqa: BLE001 -- the health block never raises
+        return {"tzname": None, "utc_offset_seconds": None, "error": type(exc).__name__}
+
+
 def build_identity() -> dict:
     """The /health `build` block. Never raises."""
     try:
@@ -119,6 +129,9 @@ def build_identity() -> dict:
             "identity_readable": readable,
             "process_started_at": PROCESS_STARTED_AT.isoformat(),
             "uptime_seconds": int((now - PROCESS_STARTED_AT).total_seconds()),
+            # Build 26 (R-IV.1614(c)2): the PROCESS's own zone, so a naive datetime.now() in any
+            # job can be read correctly. Every served stamp carries +00:00 already.
+            "local_tz": _local_tz(),
         }
         if identity_kind == "declared":
             block["note"] = (

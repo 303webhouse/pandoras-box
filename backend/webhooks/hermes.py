@@ -292,25 +292,11 @@ async def hermes_webhook(request: Request):
                         pool, t, card_direction
                     )
 
-                    # Get current price for post-mortem tracking
+                    # Build 26 (R-IV.1614(c)2): the card's price stays EMPTY, as it always has been.
+                    # The Polygon snapshot read that used to sit here swallowed every error and never
+                    # stored a price (lightning_cards held 1 row, price_at_generation NULL, measured
+                    # 2026-12-10), so it is removed rather than repointed.
                     current_price = None
-                    try:
-                        import httpx
-                        poly_key = os.getenv("POLYGON_API_KEY", "")
-                        if poly_key:
-                            async with httpx.AsyncClient(timeout=5.0) as hc:
-                                snap = await hc.get(
-                                    f"https://api.polygon.io/v2/snapshot/locale/us/markets/stocks/tickers/{t}",
-                                    params={"apiKey": poly_key},
-                                )
-                                if snap.status_code == 200:
-                                    sd = snap.json().get("ticker", {})
-                                    current_price = (
-                                        sd.get("day", {}).get("c")
-                                        or sd.get("prevDay", {}).get("c")
-                                    )
-                    except Exception:
-                        pass
 
                     async with pool.acquire() as conn:
                         await conn.execute("""

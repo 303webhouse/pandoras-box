@@ -39,7 +39,8 @@ DECORRELATED_THRESHOLD = 0.30
 
 
 async def fetch_close_series(ticker: str, days: int = LOOKBACK_DAYS) -> Optional[List[float]]:
-    """Fetch daily close prices from Polygon."""
+    """Fetch daily close prices from integrations.uw_api.get_bars (Unusual Whales), not Polygon
+    (build 26, R-IV.1614(c)2: the old wording was stale)."""
     try:
         from integrations.uw_api import get_bars
     except ModuleNotFoundError:

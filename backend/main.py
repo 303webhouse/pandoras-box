@@ -1595,26 +1595,11 @@ async def lifespan(app: FastAPI):
     # reading the empty table, as ruled. The scheduler's copy was already off
     # (ENABLE_PRICE_HISTORY_COLLECTION is unset, default False).
 
-    # Watchlist price alert: check every 30 min during market hours
-    async def watchlist_price_alert_loop():
-        import pytz
-        from datetime import datetime as dt_cls
-
-        await asyncio.sleep(120)  # 2 min startup delay
-
-        while True:
-            try:
-                et = dt_cls.now(pytz.timezone("America/New_York"))
-                if et.weekday() < 5 and 9 <= et.hour < 16:
-                    from api.trade_watchlist import check_watchlist_price_alerts
-                    await check_watchlist_price_alerts()
-                else:
-                    logger.debug("Watchlist alerts: outside market hours, skipping")
-            except Exception as e:
-                logger.warning("Watchlist price alert error: %s", e)
-            await asyncio.sleep(1800)  # 30 minutes
-
-    watchlist_alert_task = asyncio.create_task(watchlist_price_alert_loop())
+    # Build 26 (R-IV.1614(c)2): the watchlist price-alert loop is STOPPED. It woke every 30 min in
+    # market hours and priced each entry with trade_watchlist._fetch_polygon_price, a live Polygon
+    # snapshot with no fallback; after the Polygon plan ended it priced nothing. Measured
+    # 2026-12-10: trade_watchlist last updated 2026-04-24, its last alert 2026-04-01. The check
+    # itself (api/trade_watchlist.check_watchlist_price_alerts) is left in place, unscheduled.
 
     # Chronos: the earnings calendar (R-IV.1461(f)1) -- once on deploy, then nightly at
     # 20:15 ET Sunday-Thursday, every page of the last session and the next 10.
@@ -1803,7 +1788,6 @@ async def lifespan(app: FastAPI):
     wh_accumulation_task.cancel()
     wh_reversal_task.cancel()
     oracle_task.cancel()
-    watchlist_alert_task.cancel()
     chronos_task.cancel()
     outcome_resolver_task.cancel()
     crypto_outcome_resolver_task.cancel()

@@ -715,8 +715,9 @@ async def _fetch_rvol() -> Optional[float]:
     """
     Fetch relative volume for SPY.
     RVOL = current session volume / average volume (20-day).
-    Uses Polygon snapshot for current volume, bars for history.
-    Falls back to yfinance if Polygon unavailable.
+    Uses integrations.uw_api (Unusual Whales) for the snapshot's session volume and the daily bars
+    for history, NOT Polygon (build 26, R-IV.1614(c)2: the old wording was stale).
+    Falls back to yfinance (bias_engine.factor_utils.get_price_history) if that read fails.
     """
     try:
         # Try Polygon first
