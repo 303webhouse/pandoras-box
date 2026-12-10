@@ -139,7 +139,8 @@ def world(tmp_path):
     })
     _tree(frozen, {"bars-r1603/SHA256SUMS": b"abc  x\n", "bars-r1603/x.parquet": b"frozen"})
     (src / "empty_dir").mkdir()
-    rlist = pm.routes(f_data=str(src), frozen=[(str(frozen), r"frozen\pandora-archive")])
+    rlist = pm.routes(f_data=str(src), frozen=[(str(frozen), r"frozen\pandora-archive")],
+                      db_archive=None)
     last = tmp_path / "last.json"
     return src, frozen, drive, rlist, last
 

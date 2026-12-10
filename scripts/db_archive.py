@@ -1,0 +1,671 @@
+"""db_archive.py -- build 29 (R-IV.1614(d)7): the database archive, one Parquet per table per day.
+
+  F:\\pandora-db-archive\\<table>\\<yyyy>\\<yyyy-mm-dd>.parquet   the rows of that day
+  F:\\pandora-db-archive\\ledger.tsv                           one line per file written or refused
+  F:\\pandora-db-archive\\rechecks.tsv                         one line per re-check (>= 7 days later)
+  F:\\pandora-db-archive\\plan.json                            the tables, fastest-growing first
+
+The mirror (pandora_mirror.py) carries the folder to D:\\pandora\\db-archive.
+
+WHAT IT MAY DO TO PRODUCTION: READ, on ONE connection, in a read-only session
+(default_transaction_read_only, and the session itself set readonly). NO ROW IS DELETED FROM
+RAILWAY (R-IV.1614(d)8) -- this script has no statement that could. It never runs between 09:30
+and 16:00 ET, on any day: it refuses to start inside that window and stops before the next chunk
+if the window opens while it runs.
+
+THE DOUBLE HASH. Every value is archived as Postgres's own text form of it (`col::text`), so the
+file holds exactly what the database holds, and the database can hash the same thing:
+    row text = the column values in table order, NULL as \\x1d, joined by \\x1f
+    row hash = md5(row text)
+    day hash = md5(the row hashes, in primary-key order, concatenated)
+Postgres computes the day hash in SQL; this script computes it again FROM THE FILE, read back off
+the disk after the write. A day is VERIFIED only when the two agree and the row counts agree. The
+column types are kept in the file's metadata, so the values can be read back as their types.
+Hash of hashes rather than one md5 over the whole day: a day of dark-pool pages is hundreds of
+megabytes of text, and one string that size is past what Postgres will build.
+
+THE RE-CHECK (--recheck), at least 7 days after a day was written: the file's SHA-256 against the
+ledger (the file is unchanged), its day hash read again, Postgres's day hash again (the rows are
+unchanged), and the copy on D: against the same SHA-256. A row Postgres has changed since is
+DB_CHANGED -- the archive is a true copy of the day as it was, and the day is re-archived.
+
+ACCOUNT NUMBERS. Every cell of every row is run through the commit hook's account guard
+(C:\\lane-state\\purge-tools\\acct_guard.py) before a file is written. A hit leaves that COLUMN out of
+the table's archive from then on, names it in guard_exclusions.json and in the ledger, and never
+prints the value. The guard fails closed: if it cannot load, nothing is archived.
+position_sync_audit is HELD until SPINE rules on the 2042Z report; csv_paths is left out of it.
+
+  python scripts/db_archive.py --plan                 measure growth, write plan.json
+  python scripts/db_archive.py --run [--minutes 60]   archive pending days, oldest first
+  python scripts/db_archive.py --recheck              re-check days written >= 7 days ago
+Exit: 0 done, 1 a mismatch, 2 an error, 3 F: not found, 4 guard unavailable,
+      5 inside 09:30-16:00 ET, 6 F: write lock held.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time as _time
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+ROOT = r"F:\pandora-db-archive"
+GUARD_DIR = r"C:\lane-state\purge-tools"
+LAST_RUN = r"C:\lane-state\db_archive_last.json"
+MCP_JSON = os.environ.get("PANDORA_MCP_JSON") or r"C:\trading-hub\.mcp.json"
+ET = ZoneInfo("America/New_York")
+UTC = timezone.utc
+
+NULL = "\x1d"
+SEP = "\x1f"
+#: A day is archived once it is at least this many days old (UTC), so its rows have settled.
+SETTLE_DAYS = 2
+RECHECK_AFTER_DAYS = 7
+#: A chunk is at most this many consecutive days, read in one snapshot.
+CHUNK_DAYS = 31
+FETCH_ROWS = 2000
+
+EXIT_OK, EXIT_MISMATCH, EXIT_ERROR, EXIT_NO_F, EXIT_GUARD, EXIT_WINDOW, EXIT_LOCKED = range(7)
+
+#: The 15 largest tables (catalog, 2026-12-10), each with the column its days are cut on. Every
+#: one is a column the table has an index on, or a table whose heap is small enough to scan.
+#: price_history (0 live rows) is replaced by option_quote_grid, the 16th.
+TABLES: Dict[str, str] = {
+    "stable_metrics": "date",
+    "darkpool_backfill_pages": "session_date",
+    "signals": "created_at",
+    "position_sync_audit": "executed_at",
+    "darkpool_pages": "session_date",
+    "factor_readings": "timestamp",
+    "stable_daily_bars": "date",
+    "pythia_events": "timestamp",
+    "option_quote_grid_band": "session_date",
+    "option_quote_capture": "session_date",
+    "bias_composite_history": "created_at",
+    "shadow_grades": "anchor_session",
+    "flow_events": "captured_at",
+    "crypto_cycle_log": "computed_at",
+    "option_quote_grid": "session_date",
+}
+#: Tables not archived until SPINE says so.
+HELD: Dict[str, str] = {
+    "position_sync_audit": "book rows: columns listed in report 20261210-2042Z; waits for SPINE",
+}
+#: Columns left out by rule (the guard adds its own to guard_exclusions.json).
+EXCLUDE: Dict[str, Dict[str, str]] = {
+    "position_sync_audit": {"csv_paths": "file paths may carry an account number (report 2042Z)"},
+}
+
+LEDGER_COLS = ("archived_utc", "run", "table", "day", "rows", "pg_md5", "file_md5", "sha256",
+               "bytes", "columns", "excluded", "status", "path")
+RECHECK_COLS = ("checked_utc", "run", "table", "day", "archived_utc", "file", "db", "drive",
+                "status", "path")
+
+
+class WindowOpen(Exception):
+    """09:30-16:00 ET: no read of production."""
+
+
+class GuardHit(Exception):
+    def __init__(self, column: str):
+        super().__init__(column)
+        self.column = column
+
+
+# ── clock ────────────────────────────────────────────────────────────────────────────────────
+
+def in_market_window(now: Optional[datetime] = None) -> bool:
+    et = (now or datetime.now(UTC)).astimezone(ET)
+    return time(9, 30) <= et.time() < time(16, 0)
+
+
+def last_archivable_day(now: Optional[datetime] = None) -> date:
+    return (now or datetime.now(UTC)).astimezone(UTC).date() - timedelta(days=SETTLE_DAYS)
+
+
+def _utc() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ── the canonical form, both sides ────────────────────────────────────────────────────────────
+
+def row_md5(values: Sequence[Optional[str]]) -> str:
+    return hashlib.md5(SEP.join(NULL if v is None else v for v in values).encode("utf-8")).hexdigest()
+
+
+def day_md5(rows: Iterable[Sequence[Optional[str]]]) -> str:
+    h = hashlib.md5()
+    for r in rows:
+        h.update(row_md5(r).encode("ascii"))
+    return h.hexdigest()
+
+
+def _q(name: str) -> str:
+    """A quoted identifier. Names come from the catalog, never from input, but quote anyway."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def row_text_sql(columns: Sequence[str]) -> str:
+    items = ", ".join("coalesce(%s::text, E'\\x1d')" % _q(c) for c in columns)
+    return "array_to_string(ARRAY[%s], E'\\x1f')" % items
+
+
+def _order(table: str, pk: Sequence[str]) -> str:
+    """The primary key QUALIFIED by the table. A bare name in ORDER BY means the OUTPUT column of
+    that name first, and in rows_sql the output column "id" is `"id"::text` -- so `ORDER BY "id"`
+    sorted 1, 10, 11 ... 2, 20 while the hash's string_agg sorted 1, 2, 3. The first proof run's
+    double hash caught it on 2026-02-20 (24 rows, every value equal, order not)."""
+    return ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
+
+
+def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
+    order = _order(table, pk)
+    return ("SELECT (%s)::date AS d, count(*) AS n, md5(string_agg(md5(%s), '' ORDER BY %s)) AS h "
+            "FROM %s WHERE %s >= %%s AND %s < %%s GROUP BY 1 ORDER BY 1"
+            % (_q(part), row_text_sql(columns), order, _q(table), _q(part), _q(part)))
+
+
+def rows_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
+    cols = ", ".join("%s::text" % _q(c) for c in columns)
+    order = _order(table, pk)
+    return ("SELECT (%s)::date AS d, %s FROM %s WHERE %s >= %%s AND %s < %%s ORDER BY 1, %s"
+            % (_q(part), cols, _q(table), _q(part), _q(part), order))
+
+
+# ── days ──────────────────────────────────────────────────────────────────────────────────────
+
+def chunks(days: Iterable[date], max_days: int = CHUNK_DAYS) -> List[Tuple[date, date]]:
+    """Consecutive runs of the given days as [start, end) ranges, each at most max_days long."""
+    out: List[Tuple[date, date]] = []
+    for d in sorted(set(days)):
+        if out and out[-1][1] == d and (d - out[-1][0]).days < max_days:
+            out[-1] = (out[-1][0], d + timedelta(days=1))
+        else:
+            out.append((d, d + timedelta(days=1)))
+    return out
+
+
+def pending_days(first: Optional[date], last: date, done: Iterable[date]) -> List[date]:
+    if first is None or first > last:
+        return []
+    have = set(done)
+    n = (last - first).days + 1
+    return [first + timedelta(days=i) for i in range(n) if first + timedelta(days=i) not in have]
+
+
+def file_path(root: str, table: str, day: date) -> str:
+    return os.path.join(root, table, "%04d" % day.year, day.isoformat() + ".parquet")
+
+
+# ── ledger ────────────────────────────────────────────────────────────────────────────────────
+
+def _append(path: str, cols: Sequence[str], row: dict) -> None:
+    new = not os.path.exists(path)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        if new:
+            f.write("\t".join(cols) + "\n")
+        f.write("\t".join(str(row.get(c, "")) for c in cols) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def read_tsv(path: str) -> List[dict]:
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    if not lines:
+        return []
+    cols = lines[0].split("\t")
+    return [dict(zip(cols, ln.split("\t"))) for ln in lines[1:] if ln]
+
+
+def verified(root: str, table: str) -> Dict[date, dict]:
+    """The latest VERIFIED ledger line per day, for one table."""
+    out: Dict[date, dict] = {}
+    for r in read_tsv(os.path.join(root, "ledger.tsv")):
+        if r.get("table") == table and r.get("status") == "VERIFIED":
+            out[date.fromisoformat(r["day"])] = r
+    return out
+
+
+def _write_json(path: str, obj) -> None:
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(obj, f, indent=2, default=str)
+    os.replace(path + ".tmp", path)
+
+
+def guard_exclusions(root: str) -> Dict[str, Dict[str, str]]:
+    p = os.path.join(root, "guard_exclusions.json")
+    if not os.path.exists(p):
+        return {}
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def add_guard_exclusion(root: str, table: str, column: str) -> None:
+    g = guard_exclusions(root)
+    g.setdefault(table, {})[column] = "account guard matched a full account number on %s" % _utc()
+    _write_json(os.path.join(root, "guard_exclusions.json"), g)
+
+
+def excluded_for(root: str, table: str) -> Dict[str, str]:
+    out = dict(EXCLUDE.get(table, {}))
+    out.update(guard_exclusions(root).get(table, {}))
+    return out
+
+
+# ── the guard ─────────────────────────────────────────────────────────────────────────────────
+
+def load_guard(guard_dir: str = GUARD_DIR):
+    """The account guard's matcher. Raises when it cannot load (the caller refuses)."""
+    if guard_dir not in sys.path:
+        sys.path.insert(0, guard_dir)
+    from acct_guard import Matcher  # noqa: E402
+    return Matcher()
+
+
+def guard_rows(matcher, columns: Sequence[str], rows: Sequence[Sequence[Optional[str]]]) -> None:
+    """Raise GuardHit(column) on the first cell holding a full account number. Prints nothing.
+
+    A row is scanned whole first (one pass of the guard's digit-run scan); only a row that hits is
+    scanned cell by cell, to name the column. A digit run cannot cross the \\x1f separator."""
+    for r in rows:
+        text = SEP.join("" if v is None else v for v in r)
+        if not matcher.find(text):
+            continue
+        for c, v in zip(columns, r):
+            if v is not None and matcher.find(v):
+                raise GuardHit(c)
+        raise GuardHit(columns[0])          # unreachable in practice: fail closed on the table
+
+
+# ── parquet ───────────────────────────────────────────────────────────────────────────────────
+
+def write_day(path: str, columns: Sequence[str], types: Dict[str, str],
+              rows: Sequence[Sequence[Optional[str]]], meta: dict) -> Tuple[str, str, int]:
+    """mkstemp -> write -> READ BACK -> day hash from the file -> os.replace.
+    Returns (file day hash, sha256, bytes). The file only takes its name once it has been read
+    back; the caller compares the hash with Postgres's before trusting it."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cols = {c: [r[i] for r in rows] for i, c in enumerate(columns)}
+    schema = pa.schema([pa.field(c, pa.string()) for c in columns],
+                       metadata={b"pandora": json.dumps(dict(meta, pg_types=types)).encode()})
+    table = pa.table(cols, schema=schema)
+    fd, tmp = tempfile.mkstemp(suffix=".parquet.tmp", dir=os.path.dirname(path))
+    os.close(fd)
+    try:
+        pq.write_table(table, tmp, compression="zstd")
+        back = pq.read_table(tmp)
+        got = list(zip(*[back.column(c).to_pylist() for c in columns])) if columns else []
+        fmd5 = day_md5(got)
+        sha, size = sha256_file(tmp), os.path.getsize(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    return fmd5, sha, size
+
+
+def read_day(path: str) -> Tuple[List[str], List[tuple]]:
+    import pyarrow.parquet as pq
+    t = pq.read_table(path)
+    cols = list(t.column_names)
+    return cols, list(zip(*[t.column(c).to_pylist() for c in cols])) if cols else []
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+# ── database ──────────────────────────────────────────────────────────────────────────────────
+
+def _pg_dsn(path: str = MCP_JSON) -> str:
+    """The URL from the gitignored .mcp.json. NEVER printed."""
+    raw = open(path, encoding="utf-8").read()
+    for m in re.finditer(r"postgres(?:ql)?://[^\"\s]+", raw):
+        if "railway.internal" not in m.group(0):
+            return m.group(0)
+    raise RuntimeError("no usable postgres URL in the MCP config")
+
+
+def scrub(exc) -> str:
+    """The first line of an error, with anything that could be a URL, a password or a host taken
+    out, so a failed night says why without the log ever holding a credential."""
+    m = (str(exc).splitlines() or [""])[0]
+    m = re.sub(r"postgres(?:ql)?://\S+", "<url>", m)
+    m = re.sub(r"(?i)password\S*", "<password>", m)
+    m = re.sub(r'"[^"]*"', "<quoted>", m)
+    return m[:200]
+
+
+SESSION_OPTIONS = ("-c default_transaction_read_only=on -c TimeZone=UTC "
+                   "-c statement_timeout=900000 -c idle_in_transaction_session_timeout=1200000")
+
+
+def connect(dsn: Optional[str] = None):
+    """ONE read-only connection. Every transaction on it is REPEATABLE READ and READ ONLY."""
+    import psycopg2
+    conn = psycopg2.connect(dsn or _pg_dsn(), options=SESSION_OPTIONS,
+                            application_name="db_archive", connect_timeout=30)
+    conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
+    return conn
+
+
+CATALOG_COLS_SQL = ("SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a "
+                    "WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped "
+                    "ORDER BY a.attnum")
+CATALOG_PK_SQL = ("SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid "
+                  "AND a.attnum = ANY(i.indkey) WHERE i.indrelid = %s::regclass AND i.indisprimary "
+                  "ORDER BY array_position(i.indkey, a.attnum)")
+
+
+def table_shape(cur, table: str, excluded: Dict[str, str]):
+    cur.execute(CATALOG_COLS_SQL, ("public." + table,))
+    all_cols = [(r[0], r[1]) for r in cur.fetchall()]
+    cur.execute(CATALOG_PK_SQL, ("public." + table,))
+    pk = [r[0] for r in cur.fetchall()]
+    cols = [c for c, _t in all_cols if c not in excluded]
+    types = {c: t for c, t in all_cols if c not in excluded}
+    if not pk:
+        pk = cols                       # no primary key: order by every archived column
+    return cols, types, pk
+
+
+def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date,
+                  matcher, run: str, say=print, now=None) -> Dict[str, int]:
+    """One snapshot: Postgres's day hashes, then the rows, day by day, each file verified."""
+    if in_market_window(now() if now else None):
+        raise WindowOpen()
+    excluded = excluded_for(root, table)
+    tally = {"VERIFIED": 0, "MISMATCH": 0, "EMPTY": 0}
+    with conn:                                    # one transaction, one snapshot
+        cur = conn.cursor()
+        cols, types, pk = table_shape(cur, table, excluded)
+        cur.execute(day_hash_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
+        want = {r[0]: (int(r[1]), r[2]) for r in cur.fetchall()}
+        named = conn.cursor(name="db_archive_rows")
+        named.itersize = FETCH_ROWS
+        named.execute(rows_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
+        day, buf = None, []
+
+        def flush(d, rows):
+            if in_market_window(now() if now else None):
+                raise WindowOpen()          # the days already written stay VERIFIED
+            n_pg, h_pg = want.get(d, (0, None))
+            guard_rows(matcher, cols, rows)
+            path = file_path(root, table, d)
+            meta = {"table": table, "day": d.isoformat(), "partition": part, "pk": pk,
+                    "excluded": excluded, "run": run}
+            fmd5, sha, size = write_day(path, cols, types, rows, meta)
+            ok = (fmd5 == h_pg and len(rows) == n_pg)
+            status = "VERIFIED" if ok else "MISMATCH"
+            if not ok:
+                os.replace(path, path + ".mismatch")
+            _append(os.path.join(root, "ledger.tsv"), LEDGER_COLS, {
+                "archived_utc": _utc(), "run": run, "table": table, "day": d.isoformat(),
+                "rows": len(rows), "pg_md5": h_pg, "file_md5": fmd5, "sha256": sha, "bytes": size,
+                "columns": len(cols), "excluded": ",".join(sorted(excluded)) or "-",
+                "status": status, "path": os.path.relpath(path, root)})
+            tally[status] += 1
+            if not ok:
+                say("  MISMATCH %s %s: pg %d rows %s, file %d rows %s"
+                    % (table, d, n_pg, h_pg, len(rows), fmd5))
+
+        for rec in named:
+            d = rec[0]
+            if d != day:
+                if day is not None:
+                    flush(day, buf)
+                day, buf = d, []
+            buf.append(tuple(rec[1:]))
+        if day is not None:
+            flush(day, buf)
+        named.close()
+        # Days with no rows at all: recorded once, so they are not asked for again.
+        d = start
+        while d < end:
+            if d not in want:
+                _append(os.path.join(root, "ledger.tsv"), LEDGER_COLS, {
+                    "archived_utc": _utc(), "run": run, "table": table, "day": d.isoformat(),
+                    "rows": 0, "pg_md5": "-", "file_md5": "-", "sha256": "-", "bytes": 0,
+                    "columns": len(cols), "excluded": ",".join(sorted(excluded)) or "-",
+                    "status": "VERIFIED", "path": "-"})
+                tally["EMPTY"] += 1
+            d += timedelta(days=1)
+    return tally
+
+
+def first_day(cur, table: str, part: str) -> Optional[date]:
+    cur.execute("SELECT min(%s)::date FROM %s" % (_q(part), _q(table)))
+    r = cur.fetchone()
+    return r[0] if r else None
+
+
+def measure(conn, now=None) -> List[dict]:
+    """Rows and bytes per day over the last 7 settled days, per table; fastest-growing first."""
+    last = last_archivable_day(now)
+    lo = last - timedelta(days=6)
+    out = []
+    with conn:
+        cur = conn.cursor()
+        for table, part in TABLES.items():
+            cur.execute("SELECT pg_total_relation_size(%s::regclass), "
+                        "greatest(c.reltuples, 1)::bigint FROM pg_class c "
+                        "WHERE c.oid = %s::regclass", ("public." + table, "public." + table))
+            size, tuples = cur.fetchone()
+            cur.execute("SELECT count(*) FROM %s WHERE %s >= %%s AND %s < %%s"
+                        % (_q(table), _q(part), _q(part)),
+                        (lo.isoformat(), (last + timedelta(days=1)).isoformat()))
+            n7 = int(cur.fetchone()[0])
+            cur.execute("SELECT count(*) FROM %s WHERE %s IS NULL" % (_q(table), _q(part)))
+            nulls = int(cur.fetchone()[0])
+            per_day = n7 / 7.0
+            out.append({"table": table, "partition": part, "rows_per_day": round(per_day, 1),
+                        "bytes_per_day": int(per_day * size / max(tuples, 1)),
+                        "total_bytes": int(size), "rows_without_a_day": nulls,
+                        "first_day": first_day(cur, table, part),
+                        "held": HELD.get(table)})
+    out.sort(key=lambda r: (-r["bytes_per_day"], -r["total_bytes"]))
+    return out
+
+
+# ── runs ──────────────────────────────────────────────────────────────────────────────────────
+
+def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run: str,
+                say=print, now=None, clock=_time.monotonic) -> Tuple[int, dict]:
+    t0 = clock()
+    totals = {"VERIFIED": 0, "MISMATCH": 0, "EMPTY": 0, "guard_columns": [], "held": [],
+              "stopped": None}
+    last = last_archivable_day(now() if now else None)
+    for p in plan:
+        table, part = p["table"], p["partition"]
+        if table in HELD:
+            totals["held"].append(table)
+            continue
+        first = p.get("first_day")
+        first = date.fromisoformat(first) if isinstance(first, str) else first
+        stop = min(last, date.fromisoformat(p["_last"])) if p.get("_last") else last
+        todo = pending_days(first, stop, verified(root, table))
+        for start, end in chunks(todo):
+            if clock() - t0 > minutes * 60:
+                totals["stopped"] = "time budget"
+                return _verdict(totals), totals
+            for attempt in (1, 2):
+                try:
+                    t = archive_chunk(conn, root, table, part, start, end, matcher, run,
+                                      say=say, now=now)
+                    for k in ("VERIFIED", "MISMATCH", "EMPTY"):
+                        totals[k] += t[k]
+                    break
+                except GuardHit as hit:
+                    # The column is left out from now on; the chunk is read again without it.
+                    add_guard_exclusion(root, table, hit.column)
+                    totals["guard_columns"].append("%s.%s" % (table, hit.column))
+                    say("  GUARD: %s.%s holds a full account number; the column is left out"
+                        % (table, hit.column))
+                    if attempt == 2:
+                        raise
+            say("  %s %s..%s done" % (table, start, end - timedelta(days=1)))
+    return _verdict(totals), totals
+
+
+def _verdict(totals: dict) -> int:
+    return EXIT_MISMATCH if totals["MISMATCH"] else EXIT_OK
+
+
+def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
+            say=print) -> Tuple[int, dict]:
+    """Re-check every VERIFIED day written at least RECHECK_AFTER_DAYS ago and not yet re-checked
+    since it was written."""
+    cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
+    done = {(r["table"], r["day"], r["archived_utc"])
+            for r in read_tsv(os.path.join(root, "rechecks.tsv"))}
+    tally = {"MATCH": 0, "FILE_CHANGED": 0, "DB_CHANGED": 0, "DRIVE_MISSING": 0,
+             "DRIVE_DIFFERS": 0}
+    latest: Dict[Tuple[str, str], dict] = {}
+    for r in read_tsv(os.path.join(root, "ledger.tsv")):
+        if r.get("status") == "VERIFIED" and r.get("path") not in ("-", None):
+            latest[(r["table"], r["day"])] = r
+    with conn:
+        cur = conn.cursor()
+        for (table, day), r in sorted(latest.items()):
+            stamp = datetime.strptime(r["archived_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+            if stamp > cutoff or (table, day, r["archived_utc"]) in done:
+                continue
+            if in_market_window(now() if now else None):
+                raise WindowOpen()
+            path = os.path.join(root, r["path"])
+            res = {"file": "ok", "db": "ok", "drive": "-"}
+            if not os.path.exists(path) or sha256_file(path) != r["sha256"]:
+                res["file"] = "changed"
+            else:
+                cols, rows = read_day(path)
+                if day_md5(rows) != r["file_md5"]:
+                    res["file"] = "changed"
+                excl = excluded_for(root, table)
+                _c, _t, pk = table_shape(cur, table, excl)
+                d = date.fromisoformat(day)
+                cur.execute(day_hash_sql(table, TABLES[table], cols, pk),
+                            (d.isoformat(), (d + timedelta(days=1)).isoformat()))
+                got = {x[0]: (int(x[1]), x[2]) for x in cur.fetchall()}.get(d, (0, None))
+                if got != (int(r["rows"]), r["pg_md5"]):
+                    res["db"] = "changed"
+            if drive_root:
+                dp = os.path.join(drive_root, "db-archive", r["path"])
+                res["drive"] = ("missing" if not os.path.exists(dp) else
+                                "ok" if sha256_file(dp) == r["sha256"] else "differs")
+            status = ("FILE_CHANGED" if res["file"] != "ok" else
+                      "DB_CHANGED" if res["db"] != "ok" else
+                      "DRIVE_MISSING" if res["drive"] == "missing" else
+                      "DRIVE_DIFFERS" if res["drive"] == "differs" else "MATCH")
+            tally[status] += 1
+            _append(os.path.join(root, "rechecks.tsv"), RECHECK_COLS, {
+                "checked_utc": _utc(), "run": run, "table": table, "day": day,
+                "archived_utc": r["archived_utc"], "file": res["file"], "db": res["db"],
+                "drive": res["drive"], "status": status, "path": r["path"]})
+    bad = tally["FILE_CHANGED"] + tally["DRIVE_DIFFERS"]
+    return (EXIT_MISMATCH if bad else EXIT_OK), tally
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--plan", action="store_true")
+    g.add_argument("--run", action="store_true")
+    g.add_argument("--recheck", action="store_true")
+    ap.add_argument("--minutes", type=float, default=60.0)
+    ap.add_argument("--only", help="one table (a proof run)")
+    ap.add_argument("--max-days", type=int, default=0, help="at most this many days per table")
+    a = ap.parse_args(argv)
+
+    run = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    if in_market_window():
+        print("REFUSED: 09:30-16:00 ET -- no read of production now")
+        return EXIT_WINDOW
+    if not os.path.isdir(os.path.dirname(ROOT.rstrip("\\")) + os.sep):
+        print("F_NOT_FOUND: F: is not mounted")
+        return EXIT_NO_F
+    os.makedirs(ROOT, exist_ok=True)
+    try:
+        matcher = load_guard()
+    except Exception as exc:                                        # noqa: BLE001
+        print("GUARD_UNAVAILABLE: %s -- nothing archived (fail closed)" % type(exc).__name__)
+        return EXIT_GUARD
+    import f_lock
+    try:
+        token = f_lock.acquire("db_archive", wait_s=60, say=print)
+    except f_lock.LockBusy:
+        print("F_LOCKED: another F: writer holds the lock")
+        return EXIT_LOCKED
+    code, info = EXIT_ERROR, {}
+    try:
+        conn = connect()
+        try:
+            plan_path = os.path.join(ROOT, "plan.json")
+            if a.plan or not os.path.exists(plan_path):
+                plan = measure(conn)
+                _write_json(plan_path, {"measured_utc": _utc(), "tables": plan})
+                for p in plan:
+                    print("  %-26s %10.1f rows/day %12d B/day  first %s%s"
+                          % (p["table"], p["rows_per_day"], p["bytes_per_day"], p["first_day"],
+                             "  HELD" if p["held"] else ""))
+                if a.plan:
+                    code, info = EXIT_OK, {"plan": plan}
+            if a.run:
+                with open(plan_path, encoding="utf-8") as f:
+                    plan = json.load(f)["tables"]
+                if a.only:
+                    plan = [p for p in plan if p["table"] == a.only]
+                if a.max_days:
+                    for p in plan:
+                        fd = p.get("first_day")
+                        if fd:
+                            lim = date.fromisoformat(str(fd)) + timedelta(days=a.max_days - 1)
+                            p["_last"] = lim.isoformat()
+                code, info = run_archive(conn, ROOT, plan, matcher, a.minutes, run)
+            if a.recheck:
+                drive = None
+                try:
+                    import pandora_drive
+                    drive = pandora_drive.find_root()
+                except Exception:                                   # noqa: BLE001
+                    drive = None
+                code, info = recheck(conn, ROOT, run, drive)
+        finally:
+            conn.close()
+    except WindowOpen:
+        code, info = EXIT_WINDOW, {"stopped": "09:30 ET reached"}
+        print("STOPPED: 09:30 ET reached")
+    except Exception as exc:                                        # noqa: BLE001
+        code, info = EXIT_ERROR, {"error": type(exc).__name__, "why": scrub(exc)}
+        print("ERROR: %s: %s" % (type(exc).__name__, scrub(exc)))
+    finally:
+        f_lock.release(token, say=print)
+    try:
+        _write_json(LAST_RUN, {"run": run, "exit": code, "info": info, "ended_utc": _utc()})
+    except OSError:
+        pass
+    print("exit %d %s" % (code, json.dumps(info, default=str)[:400]))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

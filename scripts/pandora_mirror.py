@@ -73,6 +73,8 @@ FROZEN = (
     (r"C:\temp\cc-query-handoff", r"frozen\cc-query-handoff"),
     (r"C:\lane-state\query-instruments", r"frozen\query-instruments"),
 )
+#: Build 29's database archive (R-IV.1614(d)7), carried to db-archive\ once it exists.
+DB_ARCHIVE = r"F:\pandora-db-archive"
 LAST_RUN = r"C:\lane-state\pandora_mirror_last.json"
 TMP_SUFFIX = ".mirror-tmp"
 CHUNK = 1 << 20
@@ -90,8 +92,11 @@ class Route:
         return "Route(%r -> %r)" % (self.src, self.dest)
 
 
-def routes(f_data: str = F_DATA, frozen: Iterable[Tuple[str, str]] = FROZEN) -> List[Route]:
-    """The routes for this run. Reserve sets are discovered by name, so a new one routes itself."""
+def routes(f_data: str = F_DATA, frozen: Iterable[Tuple[str, str]] = FROZEN,
+           db_archive: Optional[str] = DB_ARCHIVE) -> List[Route]:
+    """The routes for this run. Reserve sets are discovered by name, so a new one routes itself.
+    The database archive is routed once its folder exists (before its first night there is
+    nothing to carry, and a missing route would make every run INCOMPLETE)."""
     out = [Route(f_data, "exports", RESERVE_RE)]
     try:
         tops = sorted(os.listdir(f_data))
@@ -101,6 +106,8 @@ def routes(f_data: str = F_DATA, frozen: Iterable[Tuple[str, str]] = FROZEN) -> 
         if RESERVE_RE.match(name) and os.path.isdir(os.path.join(f_data, name)):
             out.append(Route(os.path.join(f_data, name), "reserves\\" + name))
     out += [Route(s, d) for s, d in frozen]
+    if db_archive and os.path.isdir(db_archive):
+        out.append(Route(db_archive, "db-archive"))
     return out
 
 

@@ -1,0 +1,413 @@
+"""Build 29 (R-IV.1614(d)7) -- scripts/db_archive.py.
+
+The REAL archive_chunk / run_archive / recheck / write_day, over a fake read-only connection that
+answers the script's own SQL from in-memory rows (it computes the day hash the way the SQL does,
+from the rows' text). The SQL itself is proven against Railway by the first proof run, whose
+double hash compares Postgres's md5 with the file's. Made-up rows only; nothing touches F: or the
+database.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import sys
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+import db_archive as da  # noqa: E402
+import pandora_mirror as pm  # noqa: E402
+
+UTC = timezone.utc
+NIGHT = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)          # 22:00 ET: outside the window
+
+
+def _night():
+    return NIGHT
+
+
+# ── the fake connection ────────────────────────────────────────────────────────────────────────
+
+class FakeDB:
+    def __init__(self, tables):
+        self.tables = tables            # name -> {"cols": [(name, type)], "pk": [...], "part": c, "rows": [dict]}
+        self.corrupt_hash = set()       # (table, day) whose Postgres hash is answered wrong
+        self.statements = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def cursor(self, name=None):
+        return FakeCur(self)
+
+    def close(self):
+        pass
+
+
+def _day(v):
+    return date.fromisoformat(v[:10])
+
+
+class FakeCur:
+    itersize = 0
+
+    def __init__(self, db):
+        self.db, self.out = db, []
+
+    def execute(self, sql, params=()):
+        self.db.statements.append(sql)
+        if sql == da.CATALOG_COLS_SQL:
+            t = self.db.tables[params[0].split(".", 1)[1]]
+            self.out = list(t["cols"])
+            return
+        if sql == da.CATALOG_PK_SQL:
+            t = self.db.tables[params[0].split(".", 1)[1]]
+            self.out = [(c,) for c in t["pk"]]
+            return
+        name = re.search(r'FROM "([^"]+)"', sql).group(1)
+        t = self.db.tables[name]
+        part = re.search(r'SELECT \("([^"]+)"\)::date', sql).group(1)
+        lo, hi = date.fromisoformat(params[0]), date.fromisoformat(params[1])
+        rows = [r for r in t["rows"] if r[part] is not None and lo <= _day(r[part]) < hi]
+        rows.sort(key=lambda r: tuple(r[c] for c in t["pk"]))
+        if "md5(string_agg" in sql:
+            cols = re.findall(r'coalesce\("([^"]+)"::text', sql)
+            by = {}
+            for r in rows:
+                by.setdefault(_day(r[part]), []).append(tuple(r[c] for c in cols))
+            self.out = []
+            for d in sorted(by):
+                h = da.day_md5(by[d])
+                if (name, d) in self.db.corrupt_hash:
+                    h = "0" * 32
+                self.out.append((d, len(by[d]), h))
+            return
+        cols = re.findall(r'"([^"]+)"::text', sql)
+        rows.sort(key=lambda r: (_day(r[part]),) + tuple(r[c] for c in t["pk"]))
+        self.out = [(_day(r[part]),) + tuple(r[c] for c in cols) for r in rows]
+
+    def fetchall(self):
+        return list(self.out)
+
+    def fetchone(self):
+        return self.out[0] if self.out else None
+
+    def __iter__(self):
+        return iter(list(self.out))
+
+    def close(self):
+        pass
+
+
+class NoGuard:
+    def find(self, text):
+        return []
+
+
+class PlantedGuard:
+    """Stands in for the real matcher: 'matches' one invented digit string. Never a real number."""
+    PLANT = "000111222333"
+
+    def find(self, text):
+        return [(1, "2333")] if self.PLANT in text else []
+
+
+def _table(n_days=3, per_day=2, start=date(2026, 11, 2), extra=None):
+    rows, i = [], 0
+    for k in range(n_days):
+        d = start + timedelta(days=k)
+        for j in range(per_day):
+            i += 1
+            r = {"id": str(i), "ts": "%s 1%d:00:00+00" % (d.isoformat(), j), "val": "%d.5" % i,
+                 "note": None if j else "n%d" % i, "blob": '{"k": %d}' % i}
+            if extra:
+                extra(r, d, j)
+            rows.append(r)
+    return {"cols": [("id", "integer"), ("ts", "timestamp with time zone"), ("val", "numeric"),
+                     ("note", "text"), ("blob", "jsonb")], "pk": ["id"], "part": "ts", "rows": rows}
+
+
+@pytest.fixture
+def root(tmp_path):
+    return str(tmp_path / "pandora-db-archive")
+
+
+@pytest.fixture(autouse=True)
+def _tables(monkeypatch):
+    monkeypatch.setitem(da.TABLES, "t_test", "ts")
+
+
+# ── the clock ──────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("et,inside", [((9, 29, 59), False), ((9, 30, 0), True),
+                                       ((15, 59, 59), True), ((16, 0, 0), False),
+                                       ((3, 0, 0), False)])
+def test_the_market_window_every_day(et, inside):
+    from zoneinfo import ZoneInfo
+    for day in (date(2026, 12, 10), date(2026, 12, 12)):      # a Thursday and a Saturday
+        t = datetime(day.year, day.month, day.day, *et, tzinfo=ZoneInfo("America/New_York"))
+        assert da.in_market_window(t) is inside
+
+
+def test_a_day_is_archived_only_once_settled():
+    assert da.last_archivable_day(NIGHT) == date(2026, 12, 9)
+
+
+def test_chunks_are_consecutive_and_capped():
+    days = [date(2026, 1, 1) + timedelta(days=i) for i in range(40)] + [date(2026, 3, 1)]
+    c = da.chunks(days, max_days=31)
+    assert c == [(date(2026, 1, 1), date(2026, 2, 1)), (date(2026, 2, 1), date(2026, 2, 10)),
+                 (date(2026, 3, 1), date(2026, 3, 2))]
+    assert da.pending_days(date(2026, 1, 1), date(2026, 1, 3), [date(2026, 1, 2)]) == \
+        [date(2026, 1, 1), date(2026, 1, 3)]
+
+
+# ── the canonical form ─────────────────────────────────────────────────────────────────────────
+
+def test_the_hash_form_by_hand():
+    r1, r2 = ("1", None, "x"), ("2", "a\tb", None)
+    want = hashlib.md5((hashlib.md5("1\x1f\x1d\x1fx".encode()).hexdigest()
+                        + hashlib.md5("2\x1fa\tb\x1f\x1d".encode()).hexdigest()).encode()).hexdigest()
+    assert da.day_md5([r1, r2]) == want
+
+
+def test_the_sql_hashes_and_reads_the_same_columns_in_the_same_order():
+    cols, pk = ["id", "ts", "note"], ["id"]
+    h = da.day_hash_sql("t", "ts", cols, pk)
+    r = da.rows_sql("t", "ts", cols, pk)
+    assert re.findall(r"coalesce\(\"([^\"]+)\"::text, E'\\x1d'\)", h) == cols
+    assert "E'\\x1f'" in h and "md5(string_agg(md5(" in h and 'ORDER BY "t"."id")' in h
+    assert re.findall(r'"([^"]+)"::text', r) == cols
+    # QUALIFIED: a bare "id" would sort by the OUTPUT column "id"::text (1, 10, 2 ...), which
+    # is what the first proof run's double hash caught on 2026-02-20.
+    assert r.endswith('ORDER BY 1, "t"."id"')
+
+
+def test_the_script_holds_no_statement_that_writes_to_the_database():
+    """R-IV.1614(d)8. Every string literal in the module, docstrings stripped."""
+    src = open(da.__file__, encoding="utf-8").read()
+    tree = ast.parse(src)
+    docs = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef)) and ast.get_docstring(node):
+            docs.add(node.body[0].value.value)
+    lits = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)
+            and isinstance(n.value, str) and n.value not in docs]
+    bad = [s for s in lits if re.search(r"\b(DELETE|UPDATE|INSERT|DROP|TRUNCATE|ALTER|CREATE|"
+                                        r"GRANT|VACUUM|COPY)\b", s, re.I)]
+    assert bad == []
+
+
+def test_the_session_is_read_only_twice(monkeypatch):
+    seen = {}
+
+    class C:
+        def set_session(self, **kw):
+            seen["session"] = kw
+
+    class P:
+        @staticmethod
+        def connect(dsn, **kw):
+            seen["kw"] = kw
+            return C()
+
+    monkeypatch.setitem(sys.modules, "psycopg2", P)
+    da.connect("postgresql://invented")
+    assert "default_transaction_read_only=on" in seen["kw"]["options"]
+    assert "TimeZone=UTC" in seen["kw"]["options"]
+    assert seen["session"]["readonly"] is True
+
+
+# ── a chunk ────────────────────────────────────────────────────────────────────────────────────
+
+def _plan(first="2026-11-02"):
+    return [{"table": "t_test", "partition": "ts", "first_day": first}]
+
+
+def test_days_are_written_read_back_and_verified(root):
+    db = FakeDB({"t_test": _table()})
+    code, tot = da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    assert code == da.EXIT_OK
+    led = da.read_tsv(os.path.join(root, "ledger.tsv"))
+    real = [r for r in led if r["path"] != "-"]
+    assert [r["day"] for r in real] == ["2026-11-02", "2026-11-03", "2026-11-04"]
+    assert all(r["status"] == "VERIFIED" and r["pg_md5"] == r["file_md5"] for r in real)
+    cols, rows = da.read_day(os.path.join(root, real[0]["path"]))
+    assert cols == ["id", "ts", "val", "note", "blob"]
+    assert rows == [("1", "2026-11-02 10:00:00+00", "1.5", "n1", '{"k": 1}'),
+                    ("2", "2026-11-02 11:00:00+00", "2.5", None, '{"k": 2}')]
+    assert real[0]["path"] == os.path.join("t_test", "2026", "2026-11-02.parquet")
+    # the days after the data up to the settled day are recorded empty, once
+    empty = [r["day"] for r in led if r["path"] == "-"]
+    assert empty[0] == "2026-11-05" and empty[-1] == "2026-12-09"
+    # a second night asks for nothing
+    n = len(db.statements)
+    da.run_archive(db, root, _plan(), NoGuard(), 60, "r2", say=lambda *a: None, now=_night)
+    assert len(db.statements) == n
+
+
+def test_a_hash_that_disagrees_is_a_mismatch_and_the_day_stays_pending(root):
+    db = FakeDB({"t_test": _table()})
+    db.corrupt_hash.add(("t_test", date(2026, 11, 3)))
+    code, tot = da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    assert code == da.EXIT_MISMATCH and tot["MISMATCH"] == 1
+    p = da.file_path(root, "t_test", date(2026, 11, 3))
+    assert not os.path.exists(p) and os.path.exists(p + ".mismatch")
+    assert date(2026, 11, 3) not in da.verified(root, "t_test")
+    db.corrupt_hash.clear()
+    code, _ = da.run_archive(db, root, _plan(), NoGuard(), 60, "r2", say=lambda *a: None, now=_night)
+    assert code == da.EXIT_OK and date(2026, 11, 3) in da.verified(root, "t_test")
+
+
+def test_an_account_number_leaves_its_column_out_and_is_never_printed(root):
+    def plant(r, d, j):
+        if d == date(2026, 11, 3) and j == 1:
+            r["note"] = "statement " + PlantedGuard.PLANT
+    db = FakeDB({"t_test": _table(extra=plant)})
+    said = []
+    code, tot = da.run_archive(db, root, _plan(), PlantedGuard(), 60, "r1",
+                               say=lambda *a: said.append(" ".join(map(str, a))), now=_night)
+    assert code == da.EXIT_OK
+    assert tot["guard_columns"] == ["t_test.note"]
+    assert "note" in da.guard_exclusions(root)["t_test"]
+    for d in ("2026-11-03", "2026-11-04"):
+        cols, rows = da.read_day(da.file_path(root, "t_test", date.fromisoformat(d)))
+        assert "note" not in cols
+        assert all(PlantedGuard.PLANT not in (v or "") for r in rows for v in r)
+    blob = open(os.path.join(root, "ledger.tsv"), encoding="utf-8").read() + "\n".join(said)
+    assert PlantedGuard.PLANT not in blob
+
+
+def test_a_held_table_is_not_read(root, monkeypatch):
+    monkeypatch.setitem(da.HELD, "t_test", "waits")
+    db = FakeDB({"t_test": _table()})
+    code, tot = da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    assert tot["held"] == ["t_test"] and db.statements == []
+
+
+def test_a_ruled_exclusion_never_reaches_the_file(root, monkeypatch):
+    monkeypatch.setitem(da.EXCLUDE, "t_test", {"blob": "ruled out"})
+    db = FakeDB({"t_test": _table()})
+    da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    cols, _rows = da.read_day(da.file_path(root, "t_test", date(2026, 11, 2)))
+    assert "blob" not in cols
+    assert all(r["excluded"] == "blob" for r in da.read_tsv(os.path.join(root, "ledger.tsv")))
+    assert all('"blob"' not in s for s in db.statements if "SELECT (" in s)
+
+
+def test_the_window_opening_stops_the_run(root):
+    from zoneinfo import ZoneInfo
+    db = FakeDB({"t_test": _table()})
+    at = datetime(2026, 12, 10, 9, 30, tzinfo=ZoneInfo("America/New_York"))
+    with pytest.raises(da.WindowOpen):
+        da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=lambda: at)
+    assert db.statements == []
+
+
+def test_the_time_budget_stops_between_chunks(root):
+    db = FakeDB({"t_test": _table(n_days=40, per_day=1)})
+    ticks = iter([0, 0, 10_000, 10_000, 10_000])
+    code, tot = da.run_archive(db, root, _plan(), NoGuard(), 1, "r1", say=lambda *a: None,
+                               now=_night, clock=lambda: next(ticks))
+    assert tot["stopped"] == "time budget"
+    assert len(da.verified(root, "t_test")) == 31
+
+
+def test_max_days_caps_a_proof_run(root):
+    db = FakeDB({"t_test": _table(n_days=10, per_day=1)})
+    plan = _plan()
+    plan[0]["_last"] = "2026-11-04"
+    da.run_archive(db, root, plan, NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    assert sorted(da.verified(root, "t_test")) == [date(2026, 11, 2), date(2026, 11, 3),
+                                                  date(2026, 11, 4)]
+
+
+# ── the re-check ───────────────────────────────────────────────────────────────────────────────
+
+def _archived(root, monkeypatch):
+    db = FakeDB({"t_test": _table()})
+    monkeypatch.setattr(da, "_utc", lambda: "2026-11-20T03:00:00Z")
+    da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    monkeypatch.undo()
+    monkeypatch.setitem(da.TABLES, "t_test", "ts")
+    return db
+
+
+def test_a_recheck_a_week_later_matches(root, monkeypatch, tmp_path):
+    db = _archived(root, monkeypatch)
+    drive = tmp_path / "D"
+    for r in da.read_tsv(os.path.join(root, "ledger.tsv")):
+        if r["path"] != "-":
+            dst = drive / "db-archive" / r["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(open(os.path.join(root, r["path"]), "rb").read())
+    code, tally = da.recheck(db, root, "rc", str(drive), now=_night, say=lambda *a: None)
+    assert code == da.EXIT_OK and tally["MATCH"] == 3
+    code, tally = da.recheck(db, root, "rc2", str(drive), now=_night, say=lambda *a: None)
+    assert sum(tally.values()) == 0, "a day is re-checked once per archive"
+
+
+def test_a_recheck_before_seven_days_does_nothing(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    early = datetime(2026, 11, 26, 3, 0, tzinfo=UTC)
+    _code, tally = da.recheck(db, root, "rc", None, now=lambda: early, say=lambda *a: None)
+    assert sum(tally.values()) == 0
+
+
+def test_a_recheck_names_what_changed(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    p = da.file_path(root, "t_test", date(2026, 11, 2))
+    with open(p, "ab") as f:
+        f.write(b"x")
+    db.tables["t_test"]["rows"][2]["val"] = "99"         # a 11-03 row changed in Postgres
+    code, tally = da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
+    rows = {r["day"]: r["status"] for r in da.read_tsv(os.path.join(root, "rechecks.tsv"))}
+    assert rows == {"2026-11-02": "FILE_CHANGED", "2026-11-03": "DB_CHANGED", "2026-11-04": "MATCH"}
+    assert code == da.EXIT_MISMATCH
+
+
+# ── main's refusals ────────────────────────────────────────────────────────────────────────────
+
+def test_main_refuses_inside_the_window(monkeypatch):
+    monkeypatch.setattr(da, "in_market_window", lambda now=None: True)
+    assert da.main(["--plan"]) == da.EXIT_WINDOW
+
+
+def test_main_fails_closed_without_the_guard(monkeypatch, tmp_path):
+    monkeypatch.setattr(da, "in_market_window", lambda now=None: False)
+    monkeypatch.setattr(da, "ROOT", str(tmp_path / "pandora-db-archive"))
+
+    def no_guard(*a, **k):
+        raise RuntimeError("config missing")
+    monkeypatch.setattr(da, "load_guard", no_guard)
+    monkeypatch.setattr(da, "connect", lambda *a, **k: pytest.fail("connected without a guard"))
+    assert da.main(["--run"]) == da.EXIT_GUARD
+
+
+# ── the mirror carries it ──────────────────────────────────────────────────────────────────────
+
+def test_the_mirror_routes_the_archive_to_db_archive(tmp_path):
+    src, arc = tmp_path / "data", tmp_path / "arc"
+    src.mkdir()
+    arc.mkdir()
+    rl = pm.routes(f_data=str(src), frozen=[], db_archive=str(arc))
+    assert [(r.src, r.dest) for r in rl if r.dest == "db-archive"] == [(str(arc), "db-archive")]
+    assert not [r for r in pm.routes(f_data=str(src), frozen=[], db_archive=None)
+                if r.dest == "db-archive"]
+
+
+def test_an_error_says_why_without_a_credential():
+    e = RuntimeError('connection to server at "x.proxy.invented" failed: password authentication '
+                     'failed for postgresql://u:secretpw@h:5432/db\nmore')  # secret-scan: allow invented URL; the test proves scrub() removes it
+    w = da.scrub(e)
+    assert "secretpw" not in w and "invented" not in w and "more" not in w
+    assert w.startswith("connection to server at <quoted> failed")
