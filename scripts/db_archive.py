@@ -77,7 +77,12 @@ SETTLE_DAYS = 2
 RECHECK_AFTER_DAYS = 7
 #: A chunk is at most this many consecutive days, read in one snapshot.
 CHUNK_DAYS = 31
-FETCH_ROWS = 2000
+#: Rows asked for by primary key in one statement (a darkpool page is ~200 KB as text).
+BATCH_ROWS = 100
+#: Postgres's temp files for any one statement of ours stop here, on Railway's own volume: a query
+#: that would spill more fails cleanly instead of filling the disk (2026-12-11 21:43Z: a 31-day
+#: ORDER BY over darkpool_backfill_pages filled it and failed DiskFull).
+TEMP_FILE_LIMIT = "200MB"
 
 EXIT_OK, EXIT_MISMATCH, EXIT_ERROR, EXIT_NO_F, EXIT_GUARD, EXIT_WINDOW, EXIT_LOCKED = range(7)
 
@@ -178,24 +183,39 @@ def row_text_sql(columns: Sequence[str]) -> str:
 
 def _order(table: str, pk: Sequence[str]) -> str:
     """The primary key QUALIFIED by the table. A bare name in ORDER BY means the OUTPUT column of
-    that name first, and in rows_sql the output column "id" is `"id"::text` -- so `ORDER BY "id"`
+    that name first, and in the old row fetch the output column "id" was `"id"::text` -- so `ORDER BY "id"`
     sorted 1, 10, 11 ... 2, 20 while the hash's string_agg sorted 1, 2, 3. The first proof run's
     double hash caught it on 2026-02-20 (24 rows, every value equal, order not)."""
     return ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
 
 
 def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
-    order = _order(table, pk)
-    return ("SELECT (%s)::date AS d, count(*) AS n, md5(string_agg(md5(%s), '' ORDER BY %s)) AS h "
-            "FROM %s WHERE %s >= %%s AND %s < %%s GROUP BY 1 ORDER BY 1"
-            % (_q(part), row_text_sql(columns), order, _q(table), _q(part), _q(part)))
+    """Each row's md5 is computed in the scan (OFFSET 0 keeps the subquery from being flattened),
+    so the sort under string_agg carries a day, a 32-character hash and the key -- never the row.
+    The key is ordered as its own type (k0, k1 ...), never as text."""
+    keys = ", ".join("%s.%s AS k%d" % (_q(table), _q(c), i) for i, c in enumerate(pk))
+    order = ", ".join("s.k%d" % i for i in range(len(pk)))
+    return ("SELECT d, count(*) AS n, md5(string_agg(h, '' ORDER BY %s)) AS h FROM ("
+            "SELECT (%s)::date AS d, md5(%s) AS h, %s FROM %s WHERE %s >= %%s AND %s < %%s "
+            "OFFSET 0) s GROUP BY 1 ORDER BY 1"
+            % (order, _q(part), row_text_sql(columns), keys, _q(table), _q(part), _q(part)))
 
 
-def rows_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
+def keys_sql(table: str, part: str, pk: Sequence[str]) -> str:
+    """One day's primary keys in Postgres's order. Only the keys are sorted."""
+    keys = ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
+    return ("/* keys */ SELECT %s FROM %s WHERE %s >= %%s AND %s < %%s ORDER BY %s"
+            % (keys, _q(table), _q(part), _q(part), _order(table, pk)))
+
+
+def batch_sql(table: str, columns: Sequence[str], pk: Sequence[str], n: int) -> str:
+    """n rows by primary key, with NO ORDER BY: Postgres sorts nothing; the caller puts the rows
+    back in the keys' order. The key comes back first, as its own type, to match on."""
+    keys = ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
     cols = ", ".join("%s::text" % _q(c) for c in columns)
-    order = _order(table, pk)
-    return ("SELECT (%s)::date AS d, %s FROM %s WHERE %s >= %%s AND %s < %%s ORDER BY 1, %s"
-            % (_q(part), cols, _q(table), _q(part), _q(part), order))
+    one = "(" + ", ".join(["%s"] * len(pk)) + ")"
+    return ("/* rows */ SELECT %s, %s FROM %s WHERE (%s) IN (%s)"
+            % (keys, cols, _q(table), keys, ", ".join([one] * n)))
 
 
 # ── days ──────────────────────────────────────────────────────────────────────────────────────
@@ -374,7 +394,8 @@ def scrub(exc) -> str:
 
 
 SESSION_OPTIONS = ("-c default_transaction_read_only=on -c TimeZone=UTC "
-                   "-c statement_timeout=900000 -c idle_in_transaction_session_timeout=1200000")
+                   "-c statement_timeout=900000 -c idle_in_transaction_session_timeout=1200000 "
+                   "-c temp_file_limit=" + TEMP_FILE_LIMIT)
 
 
 def connect(dsn: Optional[str] = None):
@@ -418,10 +439,6 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
         cols, types, pk = table_shape(cur, table, excluded)
         cur.execute(day_hash_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
         want = {r[0]: (int(r[1]), r[2]) for r in cur.fetchall()}
-        named = conn.cursor(name="db_archive_rows")
-        named.itersize = FETCH_ROWS
-        named.execute(rows_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
-        day, buf = None, []
 
         def flush(d, rows):
             if in_market_window(now() if now else None):
@@ -446,16 +463,18 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
                 say("  MISMATCH %s %s: pg %d rows %s, file %d rows %s"
                     % (table, d, n_pg, h_pg, len(rows), fmd5))
 
-        for rec in named:
-            d = rec[0]
-            if d != day:
-                if day is not None:
-                    flush(day, buf)
-                day, buf = d, []
-            buf.append(tuple(rec[1:]))
-        if day is not None:
-            flush(day, buf)
-        named.close()
+        k = len(pk)
+        for d in sorted(want):              # one day at a time, rows asked for by key
+            cur.execute(keys_sql(table, part, pk),
+                        (d.isoformat(), (d + timedelta(days=1)).isoformat()))
+            keys = [tuple(r) for r in cur.fetchall()]
+            rows = []
+            for i in range(0, len(keys), BATCH_ROWS):
+                batch = keys[i:i + BATCH_ROWS]
+                cur.execute(batch_sql(table, cols, pk, len(batch)), [v for key in batch for v in key])
+                got = {tuple(r[:k]): tuple(r[k:]) for r in cur.fetchall()}
+                rows.extend(got[key] for key in batch if key in got)   # a gap is a MISMATCH
+            flush(d, rows)
         # Days with no rows at all: recorded once, so they are not asked for again.
         d = start
         while d < end:

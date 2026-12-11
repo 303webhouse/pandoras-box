@@ -75,6 +75,23 @@ class FakeCur:
             return
         name = re.search(r'FROM "([^"]+)"', sql).group(1)
         t = self.db.tables[name]
+        pk = t["pk"]
+        if sql.startswith("/* keys */"):
+            part = re.search(r'WHERE "([^"]+)" >=', sql).group(1)
+            lo, hi = date.fromisoformat(params[0]), date.fromisoformat(params[1])
+            rows = [r for r in t["rows"] if r[part] is not None and lo <= _day(r[part]) < hi]
+            rows.sort(key=lambda r: tuple(r[c] for c in pk))
+            self.out = [tuple(r[c] for c in pk) for r in rows]
+            return
+        if sql.startswith("/* rows */"):
+            assert "ORDER BY" not in sql
+            cols = re.findall(r'"([^"]+)"::text', sql)
+            want = {tuple(params[i:i + len(pk)]) for i in range(0, len(params), len(pk))}
+            hit = [r for r in t["rows"] if tuple(r[c] for c in pk) in want]
+            # answered in REVERSE key order: the caller must put them back itself
+            hit.sort(key=lambda r: tuple(r[c] for c in pk), reverse=True)
+            self.out = [tuple(r[c] for c in pk) + tuple(r[c] for c in cols) for r in hit]
+            return
         part = re.search(r'SELECT \("([^"]+)"\)::date', sql).group(1)
         lo, hi = date.fromisoformat(params[0]), date.fromisoformat(params[1])
         rows = [r for r in t["rows"] if r[part] is not None and lo <= _day(r[part]) < hi]
@@ -183,13 +200,16 @@ def test_the_hash_form_by_hand():
 def test_the_sql_hashes_and_reads_the_same_columns_in_the_same_order():
     cols, pk = ["id", "ts", "note"], ["id"]
     h = da.day_hash_sql("t", "ts", cols, pk)
-    r = da.rows_sql("t", "ts", cols, pk)
+    r = da.batch_sql("t", cols, pk, 2)
+    k = da.keys_sql("t", "ts", pk)
     assert re.findall(r"coalesce\(\"([^\"]+)\"::text, E'\\x1d'\)", h) == cols
-    assert "E'\\x1f'" in h and "md5(string_agg(md5(" in h and 'ORDER BY "t"."id")' in h
+    assert "E'\\x1f'" in h and "md5(string_agg(h, '' ORDER BY s.k0)" in h
+    assert '"t"."id" AS k0' in h and "OFFSET 0) s" in h
     assert re.findall(r'"([^"]+)"::text', r) == cols
-    # QUALIFIED: a bare "id" would sort by the OUTPUT column "id"::text (1, 10, 2 ...), which
+    # QUALIFIED: a bare "id" would sort by an OUTPUT column "id"::text (1, 10, 2 ...), which
     # is what the first proof run's double hash caught on 2026-02-20.
-    assert r.endswith('ORDER BY 1, "t"."id"')
+    assert k.endswith('ORDER BY "t"."id"')
+    assert r.endswith('WHERE ("t"."id") IN ((%s), (%s))')
 
 
 def test_the_script_holds_no_statement_that_writes_to_the_database():
@@ -301,7 +321,7 @@ def test_a_ruled_exclusion_never_reaches_the_file(root, monkeypatch):
     cols, _rows = da.read_day(da.file_path(root, "t_test", date(2026, 11, 2)))
     assert "blob" not in cols
     assert all(r["excluded"] == "blob" for r in da.read_tsv(os.path.join(root, "ledger.tsv")))
-    assert all('"blob"' not in s for s in db.statements if "SELECT (" in s)
+    assert all('"blob"' not in s for s in db.statements if "::text" in s)
 
 
 def test_the_window_opening_stops_the_run(root):
@@ -430,3 +450,27 @@ def test_position_sync_audit_is_released_with_csv_paths_left_out(root):
     assert "position_sync_audit" not in da.HELD
     assert "position_sync_audit" in da.TABLES
     assert "csv_paths" in da.excluded_for(root, "position_sync_audit")
+
+
+# ── 2026-12-11 21:43Z: a 31-day ORDER BY filled Railway's disk (DiskFull) ─────────────────────
+
+def test_no_statement_sorts_whole_rows_and_every_session_caps_its_temp_files():
+    cols, pk = ["page_no", "session_date", "ticker", "payload"], ["page_no", "session_date", "ticker"]
+    r = da.batch_sql("t", cols, pk, 3)
+    assert "ORDER BY" not in r and r.count("(%s, %s, %s)") == 3
+    h = da.day_hash_sql("t", "session_date", cols, pk)
+    inner = h.split("FROM (", 1)[1]
+    assert inner.startswith('SELECT ("session_date")::date AS d, md5(')   # hashed in the scan
+    assert "ORDER BY" not in inner.split(") s GROUP BY")[0]
+    assert "-c temp_file_limit=200MB" in da.SESSION_OPTIONS
+
+
+def test_rows_answered_out_of_order_are_put_back_in_key_order_and_verify(root, monkeypatch):
+    monkeypatch.setattr(da, "BATCH_ROWS", 3)          # several batches in one day
+    db = FakeDB({"t_test": _table(n_days=2, per_day=7)})
+    code, tot = da.run_archive(db, root, _plan(), NoGuard(), 60, "r1", say=lambda *a: None,
+                               now=_night)
+    assert tot["MISMATCH"] == 0 and tot["VERIFIED"] == 2
+    cols, rows = da.read_day(da.file_path(root, "t_test", date(2026, 11, 2)))
+    ids = [r[cols.index("id")] for r in rows]
+    assert ids == sorted(ids) and len(ids) == 7
