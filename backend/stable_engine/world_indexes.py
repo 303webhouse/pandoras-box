@@ -173,6 +173,16 @@ def status_at(sym: str, now: datetime) -> Tuple[str, Optional[datetime]]:
     return CLOSED, nxt
 
 
+def after_break_start(sym: str, now: datetime) -> Optional[datetime]:
+    """The start of the open span holding `now` when it is NOT the day's first span (the market
+    has come back from its lunch break); None otherwise."""
+    spans = sessions_on(sym, now.astimezone(zone(sym)).date())
+    for i, (a, b) in enumerate(spans):
+        if a <= now < b:
+            return a if i > 0 else None
+    return None
+
+
 def fetch_due(now: datetime, last_fetch: Optional[datetime]) -> bool:
     """Read while any market is open or in its lunch break, for FETCH_TAIL after any session ends
     (the late bars), and at least every REFETCH_IDLE (so a restart never leaves the lines blank)."""
@@ -263,13 +273,21 @@ def compute_rows(intra, daily, fetched_at: datetime) -> List[Dict[str, Any]]:
         last_ts = c.index[-1].to_pydatetime()
         bar_end = last_ts + timedelta(minutes=BAR_MINUTES)
         sdate = last_ts.astimezone(zone(sym)).date()
-        prev = [(d, v) for d, v in _daily(daily, sym) if d < sdate]
-        if not prev:
-            # The intraday frame's own last bar of an earlier local date, when the daily frame
-            # has nothing before today's.
-            earlier = c[[t.astimezone(zone(sym)).date() < sdate for t in c.index.to_pydatetime()]]
-            if not earlier.empty:
-                prev = [(earlier.index[-1].to_pydatetime().astimezone(zone(sym)).date(), float(earlier.iloc[-1]))]
+        # The previous close is the LATER of the daily frame's and the 5-minute frame's own last
+        # bar of an earlier local date; the daily (the official close) wins a tie. 12-11: Yahoo's
+        # daily frame had no Thursday bar for Tokyo or Hong Kong until 02:30Z, so for their first
+        # 2.5 hours both were measured against WEDNESDAY's close (Hang Seng -2.39% where the move
+        # on Thursday's close was about -2.3%, Nikkei off by about 0.8 points), while the 5-minute
+        # frame held Thursday's last bar all along (within 0.05% of the official close).
+        cands = []
+        dprev = [(d, v) for d, v in _daily(daily, sym) if d < sdate]
+        if dprev:
+            cands.append((dprev[-1][0], 1, dprev[-1][1]))
+        earlier = c[[t.astimezone(zone(sym)).date() < sdate for t in c.index.to_pydatetime()]]
+        if not earlier.empty:
+            cands.append((earlier.index[-1].to_pydatetime().astimezone(zone(sym)).date(), 0,
+                          float(earlier.iloc[-1])))
+        prev = [(max(cands)[0], max(cands)[2])] if cands else []
         last = float(c.iloc[-1])
         row.update(last=round(last, 2), bar_ts=last_ts, session_date=sdate)
         if prev:
@@ -282,7 +300,11 @@ def compute_rows(intra, daily, fetched_at: datetime) -> List[Dict[str, Any]]:
         # is old because nothing traded, not because the feed is late. And only once TODAY's
         # first bar is in: for the feed's ~15 minutes after the open the last bar is the
         # previous session's close, and 12-11 00:04-00:14Z measured that as 17.6 hours "late".
-        if row["status"] == OPEN and sdate == fetched_at.astimezone(zone(sym)).date():
+        # Likewise after a lunch break, until the afternoon's first bar: 12-11 03:30Z measured the
+        # break itself as an hour "late".
+        resumed = after_break_start(sym, fetched_at)
+        if (row["status"] == OPEN and sdate == fetched_at.astimezone(zone(sym)).date()
+                and not (resumed is not None and bar_end <= resumed)):
             row["lateness_s"] = int(max(0.0, (fetched_at - bar_end).total_seconds()))
         rows.append(row)
     return rows
@@ -335,6 +357,13 @@ def line_for(sym: str, row: Optional[Dict[str, Any]], now: datetime) -> Dict[str
         out.update(state="waiting", lateness_min=None)
         text = f"{label} · open · first bar not in yet · last {price} ({_DOW[sdate.weekday()]} close)"
         out["text"] = text
+        return out
+    resumed = after_break_start(sym, now) if st == OPEN else None
+    if resumed is not None and bar_end <= resumed:
+        # Back from the lunch break, the afternoon's first bar not in yet: the price is the
+        # morning's close. Not "ok", so no alert can read it, and no lateness is claimed.
+        out.update(state="waiting", lateness_min=None)
+        out["text"] = f"{label} · open · first bar after the lunch break not in yet · last {price}{vs}"
         return out
     if st == OPEN:
         age = (now - bar_end).total_seconds()
@@ -475,13 +504,17 @@ def decide(line: Dict[str, Any], fired: Dict[str, int], now: datetime) -> Option
     pct, sharp, pd_ = line.get("pct"), line.get("sharp_pct"), line.get("prev_date")
     if pct is None or sharp is None or pd_ is None or abs(pct) < sharp:
         return None
+    late = line.get("lateness_min")
+    if late is None:                    # R-IV.1616(b)3: the alert says how late it is, or is not sent
+        return None
     direction = "up" if pct > 0 else "down"
     if fired.get(direction):
         return None
     at = datetime.fromisoformat(line["price_at"])
     pdate = date.fromisoformat(pd_)
     text = (f"{line['label']} {signed_pct(pct)} vs {_DOW[pdate.weekday()]} close · "
-            f"{line['exchange']} session · {et_clock(at)} · sharp line {sharp:.1f}%")
+            f"{line['exchange']} session · {et_clock(at)} · about {late} min late · "
+            f"sharp line {sharp:.1f}%")
     return {"symbol": line["symbol"], "base_date": pdate, "direction": direction, "level": 1, "pct": pct,
             "session": "world:" + line["exchange"].lower().replace(" ", "_"), "price_at": at,
             "fired_at": now, "text": text}

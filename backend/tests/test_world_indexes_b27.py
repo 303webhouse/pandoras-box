@@ -198,7 +198,7 @@ def test_sharp_is_due_when_missing_or_a_month_old():
 # ------------------------------------------------------------------ 5. alerts: shipped OFF
 def _open_line(pct, sharp=2.0):
     return {"symbol": "^N225", "label": "Nikkei 225", "exchange": "Tokyo", "status": wi.OPEN, "state": "ok",
-            "pct": pct, "sharp_pct": sharp, "prev_date": "2026-12-09",
+            "pct": pct, "sharp_pct": sharp, "prev_date": "2026-12-09", "lateness_min": 15,
             "price_at": at(TOKYO, 2026, 12, 10, 10, 5).isoformat()}
 
 
@@ -220,7 +220,8 @@ def test_with_the_switch_forced_on_one_alert_per_direction():
     out = asyncio.run(wi.check([_open_line(-3.0)], NOW, on=True, fired=lambda s, d: {},
                                write=lambda a: rows.append(a) or True, push=push, note=lambda a, r: None))
     assert len(out) == 1 and out[0]["direction"] == "down" and out[0]["base_date"] == date(2026, 12, 9)
-    assert sent == ["Nikkei 225 −3.0% vs Wed close · Tokyo session · 8:05 PM ET · sharp line 2.0%"]
+    assert sent == ["Nikkei 225 −3.0% vs Wed close · Tokyo session · 8:05 PM ET · about 15 min late"
+                    " · sharp line 2.0%"]
     again = asyncio.run(wi.check([_open_line(-3.5)], NOW, on=True, fired=lambda s, d: {"down": 1},
                                  write=lambda a: True, push=push, note=lambda a, r: None))
     assert again == []
@@ -232,6 +233,7 @@ def test_decide_is_quiet_in_us_rth_below_the_line_and_when_not_open():
     assert wi.decide(_open_line(-1.9), {}, NOW) is None
     assert wi.decide(dict(_open_line(-3.0), status=wi.CLOSED), {}, NOW) is None
     assert wi.decide(dict(_open_line(-3.0), state="stale"), {}, NOW) is None
+    assert wi.decide(dict(_open_line(-3.0), lateness_min=None), {}, NOW) is None   # R-IV.1616(b)3
 
 
 # ------------------------------------------------------------------ 6 and 7
@@ -272,3 +274,45 @@ def test_open_without_todays_bar_says_so_and_cannot_alert():
     assert line["state"] == "waiting" and line["lateness_min"] is None
     line["sharp_pct"] = 0.1                       # far below Thursday's move: would fire if "ok"
     assert wi.decide(line, {}, at(TOKYO, 2026, 12, 11, 9, 5)) is None
+
+
+# ------------------------------------------------------------------ 12-11, first full night (R-IV.1616(b))
+def test_the_previous_close_is_the_later_of_the_daily_and_the_intraday_frame():
+    """12-11 01:49-02:30Z: Yahoo's daily frame had no Thursday bar for Hang Seng (or Nikkei), so
+    Friday was measured against WEDNESDAY's close; the 5-minute frame held Thursday's last bar."""
+    fetched = at(HK, 2026, 12, 11, 10, 0)
+    intra = _intra({"^HSI": [(at(HK, 2026, 12, 10, 15, 55), 22424.43), (at(HK, 2026, 12, 11, 9, 40), 21906.5)]})
+    daily = _daily({"^HSI": [(date(2026, 12, 8), 22300.0), (date(2026, 12, 9), 22443.29)]})
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, daily, fetched)}["^HSI"]
+    assert n["prev_date"] == date(2026, 12, 10) and n["prev_close"] == 22424.43
+    assert n["pct"] == pytest.approx((21906.5 / 22424.43 - 1) * 100, abs=1e-3)
+    # Once the daily frame has Thursday, ITS close (the official one) wins the tie.
+    daily = _daily({"^HSI": [(date(2026, 12, 9), 22443.29), (date(2026, 12, 10), 22420.0)]})
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, daily, fetched)}["^HSI"]
+    assert n["prev_date"] == date(2026, 12, 10) and n["prev_close"] == 22420.0
+
+
+def test_after_the_lunch_break_no_lateness_until_the_afternoons_first_bar():
+    """12-11 03:30Z: Tokyo back from lunch, the last bar the morning's, measured as 3,630 s."""
+    morning = at(TOKYO, 2026, 12, 11, 11, 25)
+    intra = _intra({"^N225": [(at(TOKYO, 2026, 12, 10, 15, 25), 59830.0), (morning, 57900.0)]})
+    fetched = at(TOKYO, 2026, 12, 11, 12, 35)
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, None, fetched)}["^N225"]
+    assert n["status"] == wi.OPEN and n["lateness_s"] is None
+    line = wi.line_for("^N225", n, fetched)
+    assert line["state"] == "waiting" and line["lateness_min"] is None
+    assert line["text"].startswith("Nikkei 225 · open · first bar after the lunch break not in yet · last 57,900.00")
+    line["sharp_pct"] = 0.1
+    assert wi.decide(line, {}, fetched) is None
+    # The afternoon's first bar arrives: lateness is measured again, the line is ok.
+    intra = _intra({"^N225": [(morning, 57900.0), (at(TOKYO, 2026, 12, 11, 12, 30), 57850.0)]})
+    fetched = at(TOKYO, 2026, 12, 11, 12, 46)
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, None, fetched)}["^N225"]
+    assert n["lateness_s"] == 11 * 60
+    assert wi.line_for("^N225", n, fetched)["state"] == "ok"
+
+
+def test_the_mornings_bars_are_not_after_a_break():
+    assert wi.after_break_start("^N225", at(TOKYO, 2026, 12, 11, 10, 0)) is None
+    assert wi.after_break_start("^N225", at(TOKYO, 2026, 12, 11, 13, 0)) == at(TOKYO, 2026, 12, 11, 12, 30)
+    assert wi.after_break_start("^GDAXI", at(BERLIN, 2026, 12, 11, 13, 0)) is None
