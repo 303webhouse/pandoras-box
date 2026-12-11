@@ -279,8 +279,10 @@ def compute_rows(intra, daily, fetched_at: datetime) -> List[Dict[str, Any]]:
         else:
             row["reason"] = "no previous close to measure from"
         # Lateness is only a measurement while the market is open: a closed market's last bar
-        # is old because nothing traded, not because the feed is late.
-        if row["status"] == OPEN:
+        # is old because nothing traded, not because the feed is late. And only once TODAY's
+        # first bar is in: for the feed's ~15 minutes after the open the last bar is the
+        # previous session's close, and 12-11 00:04-00:14Z measured that as 17.6 hours "late".
+        if row["status"] == OPEN and sdate == fetched_at.astimezone(zone(sym)).date():
             row["lateness_s"] = int(max(0.0, (fetched_at - bar_end).total_seconds()))
         rows.append(row)
     return rows
@@ -326,6 +328,14 @@ def line_for(sym: str, row: Optional[Dict[str, Any]], now: datetime) -> Dict[str
     out.update(last=row["last"], pct=row.get("pct"), prev_date=pd_.isoformat() if pd_ else None,
                price_at=bar_end.isoformat(),
                lateness_min=round(late / 60) if late is not None else None)
+    sdate = row.get("session_date")
+    if st == OPEN and sdate is not None and sdate < now.astimezone(zone(sym)).date():
+        # Open, but the feed has not delivered today's first bar: the price is the last close,
+        # and its move is that session's, not today's. Not "ok", so no alert can read it.
+        out.update(state="waiting", lateness_min=None)
+        text = f"{label} · open · first bar not in yet · last {price} ({_DOW[sdate.weekday()]} close)"
+        out["text"] = text
+        return out
     if st == OPEN:
         age = (now - bar_end).total_seconds()
         text = f"{label} · {price}{vs} · {et_clock(bar_end)}"

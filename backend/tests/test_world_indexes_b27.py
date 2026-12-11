@@ -249,3 +249,26 @@ def test_fetch_due_follows_the_exchanges_not_the_us_session():
     assert not wi.fetch_due(sat, sat - timedelta(minutes=5))
     assert wi.fetch_due(sat, sat - timedelta(hours=7))                         # but never idle past 6 h
     assert wi.fetch_due(at(LONDON, 2026, 12, 9, 16, 50), at(LONDON, 2026, 12, 9, 16, 45))  # the late tail
+
+
+# ------------------------------------------------------------------ 8. the first minutes of a session
+def test_before_todays_first_bar_no_lateness_is_measured():
+    """12-11 00:04-00:14Z: Tokyo open, the feed's last bar still Thursday's close, measured as
+    17.6 hours "late". Lateness waits for today's first bar."""
+    fetched = at(TOKYO, 2026, 12, 11, 9, 5)
+    intra = _intra({"^N225": [(at(TOKYO, 2026, 12, 10, 15, 25), 50250.0)]})
+    daily = _daily({"^N225": [(date(2026, 12, 9), 50000.0)]})
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, daily, fetched)}["^N225"]
+    assert n["status"] == wi.OPEN and n["lateness_s"] is None
+    intra = _intra({"^N225": [(at(TOKYO, 2026, 12, 10, 15, 25), 50250.0), (at(TOKYO, 2026, 12, 11, 9, 0), 50300.0)]})
+    n = {r["symbol"]: r for r in wi.compute_rows(intra, daily, at(TOKYO, 2026, 12, 11, 9, 20))}["^N225"]
+    assert n["lateness_s"] == 15 * 60
+
+
+def test_open_without_todays_bar_says_so_and_cannot_alert():
+    r = _row("^N225", 50250.0, 50000.0, date(2026, 12, 9), at(TOKYO, 2026, 12, 10, 15, 25), late=63291)
+    line = wi.line_for("^N225", r, at(TOKYO, 2026, 12, 11, 9, 5))
+    assert line["text"] == "Nikkei 225 · open · first bar not in yet · last 50,250.00 (Thu close)"
+    assert line["state"] == "waiting" and line["lateness_min"] is None
+    line["sharp_pct"] = 0.1                       # far below Thursday's move: would fire if "ok"
+    assert wi.decide(line, {}, at(TOKYO, 2026, 12, 11, 9, 5)) is None
