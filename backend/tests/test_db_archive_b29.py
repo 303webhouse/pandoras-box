@@ -411,3 +411,22 @@ def test_an_error_says_why_without_a_credential():
     w = da.scrub(e)
     assert "secretpw" not in w and "invented" not in w and "more" not in w
     assert w.startswith("connection to server at <quoted> failed")
+
+
+# ── R-IV.1616(c): the order and the release ──────────────────────────────────────────────────
+
+def test_the_grid_and_band_go_first_then_growth_order():
+    plan = [{"table": t, "bytes_per_day": b, "total_bytes": b}
+            for t, b in [("darkpool_pages", 900), ("option_quote_capture", 5),
+                         ("option_quote_grid_band", 1), ("signals", 50),
+                         ("option_quote_grid", 2), ("pythia_events", 3),
+                         ("darkpool_backfill_pages", 4)]]
+    assert [p["table"] for p in da.order_plan(plan)] == [
+        "option_quote_grid", "option_quote_grid_band", "pythia_events",
+        "darkpool_backfill_pages", "option_quote_capture", "darkpool_pages", "signals"]
+
+
+def test_position_sync_audit_is_released_with_csv_paths_left_out(root):
+    assert "position_sync_audit" not in da.HELD
+    assert "position_sync_audit" in da.TABLES
+    assert "csv_paths" in da.excluded_for(root, "position_sync_audit")

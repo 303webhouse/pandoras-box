@@ -619,7 +619,7 @@ async def compute_rvol_modifier(adjusted_score: float, confidence: str) -> tuple
     - 60-minute cache TTL
     - Confidence gate: force 1.0 when confidence is LOW
     - Dead zone: force 1.0 when |score| <= 0.10
-    - Data: Polygon snapshot + bars, yfinance fallback
+    - Data: Unusual Whales snapshot + daily bars (integrations.uw_api), yfinance fallback
     """
     import time
 
@@ -655,7 +655,7 @@ async def compute_rvol_modifier(adjusted_score: float, confidence: str) -> tuple
                     meta.update({"rvol": round(rvol, 3), "modifier": modifier, "reason": "cached", "cache_age_min": round(cache_age / 60, 1)})
                     return modifier, meta
 
-        # Fetch current SPY volume from Polygon snapshot
+        # Fetch current SPY relative volume (Unusual Whales, yfinance fallback)
         rvol = await _fetch_rvol()
         if rvol is None:
             meta["reason"] = "fetch_failed"
@@ -720,13 +720,13 @@ async def _fetch_rvol() -> Optional[float]:
     Falls back to yfinance (bias_engine.factor_utils.get_price_history) if that read fails.
     """
     try:
-        # Try Polygon first
+        # Try Unusual Whales first
         from integrations.uw_api import get_snapshot, get_bars
         from datetime import date
 
         snapshot = await get_snapshot("SPY")
         if snapshot:
-            # Polygon snapshot has day.volume for current session
+            # The snapshot carries day.volume for the current session
             day_data = snapshot.get("day", {})
             current_vol = day_data.get("v") or day_data.get("volume") or 0
 
@@ -747,7 +747,7 @@ async def _fetch_rvol() -> Optional[float]:
     except ImportError:
         pass
     except Exception as exc:
-        logger.debug("RVOL Polygon fetch failed, trying yfinance: %s", exc)
+        logger.debug("RVOL Unusual Whales fetch failed, trying yfinance: %s", exc)
 
     # yfinance fallback
     try:

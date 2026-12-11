@@ -3,7 +3,7 @@
   F:\\pandora-db-archive\\<table>\\<yyyy>\\<yyyy-mm-dd>.parquet   the rows of that day
   F:\\pandora-db-archive\\ledger.tsv                           one line per file written or refused
   F:\\pandora-db-archive\\rechecks.tsv                         one line per re-check (>= 7 days later)
-  F:\\pandora-db-archive\\plan.json                            the tables, fastest-growing first
+  F:\\pandora-db-archive\\plan.json                            the tables, in the order they are archived
 
 The mirror (pandora_mirror.py) carries the folder to D:\\pandora\\db-archive.
 
@@ -33,7 +33,12 @@ ACCOUNT NUMBERS. Every cell of every row is run through the commit hook's accoun
 (C:\\lane-state\\purge-tools\\acct_guard.py) before a file is written. A hit leaves that COLUMN out of
 the table's archive from then on, names it in guard_exclusions.json and in the ledger, and never
 prints the value. The guard fails closed: if it cannot load, nothing is archived.
-position_sync_audit is HELD until SPINE rules on the 2042Z report; csv_paths is left out of it.
+position_sync_audit is archived with csv_paths left out by rule (R-IV.1616(c)1); its other text
+and jsonb cells pass the guard like every table's.
+
+THE ORDER (R-IV.1616(c)3): option_quote_grid, option_quote_grid_band, pythia_events,
+darkpool_backfill_pages, option_quote_capture first, in that order; then the rest, fastest-growing
+first.
 
   python scripts/db_archive.py --plan                 measure growth, write plan.json
   python scripts/db_archive.py --run [--minutes 60]   archive pending days, oldest first
@@ -96,14 +101,26 @@ TABLES: Dict[str, str] = {
     "crypto_cycle_log": "computed_at",
     "option_quote_grid": "session_date",
 }
-#: Tables not archived until SPINE says so.
-HELD: Dict[str, str] = {
-    "position_sync_audit": "book rows: columns listed in report 20261210-2042Z; waits for SPINE",
-}
+#: Tables not archived until SPINE says so (none: position_sync_audit released, R-IV.1616(c)1).
+HELD: Dict[str, str] = {}
 #: Columns left out by rule (the guard adds its own to guard_exclusions.json).
 EXCLUDE: Dict[str, Dict[str, str]] = {
-    "position_sync_audit": {"csv_paths": "file paths may carry an account number (report 2042Z)"},
+    "position_sync_audit": {"csv_paths": "file paths may carry an account number "
+                                         "(report 20261210-2042Z; R-IV.1616(c)1)"},
 }
+#: Archived before every other table, in this order (R-IV.1616(c)3): the grid and band exist only
+#: in the table and R2's money gate needs them from 10-27.
+FIRST: Tuple[str, ...] = ("option_quote_grid", "option_quote_grid_band", "pythia_events",
+                          "darkpool_backfill_pages", "option_quote_capture")
+
+
+def order_plan(plan: List[dict]) -> List[dict]:
+    """FIRST in its own order, then the rest fastest-growing first."""
+    def key(r):
+        t = r["table"]
+        first = FIRST.index(t) if t in FIRST else len(FIRST)
+        return (first, -int(r.get("bytes_per_day") or 0), -int(r.get("total_bytes") or 0))
+    return sorted(plan, key=key)
 
 LEDGER_COLS = ("archived_utc", "run", "table", "day", "rows", "pg_md5", "file_md5", "sha256",
                "bytes", "columns", "excluded", "status", "path")
@@ -483,8 +500,7 @@ def measure(conn, now=None) -> List[dict]:
                         "total_bytes": int(size), "rows_without_a_day": nulls,
                         "first_day": first_day(cur, table, part),
                         "held": HELD.get(table)})
-    out.sort(key=lambda r: (-r["bytes_per_day"], -r["total_bytes"]))
-    return out
+    return order_plan(out)
 
 
 # ── runs ──────────────────────────────────────────────────────────────────────────────────────
@@ -631,7 +647,7 @@ def main(argv=None) -> int:
                     code, info = EXIT_OK, {"plan": plan}
             if a.run:
                 with open(plan_path, encoding="utf-8") as f:
-                    plan = json.load(f)["tables"]
+                    plan = order_plan(json.load(f)["tables"])
                 if a.only:
                     plan = [p for p in plan if p["table"] == a.only]
                 if a.max_days:
