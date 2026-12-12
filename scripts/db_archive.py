@@ -77,6 +77,9 @@ SETTLE_DAYS = 2
 RECHECK_AFTER_DAYS = 7
 #: A chunk is at most this many consecutive days, read in one snapshot.
 CHUNK_DAYS = 31
+#: A chunk is read again once per column the guard drops (2026-12-12: a second column's hit
+#: ended the run when the retry allowed one).
+MAX_GUARD_RETRIES = 32
 #: Rows asked for by primary key in one statement (a darkpool page is ~200 KB as text).
 BATCH_ROWS = 100
 #: Postgres's temp files for any one statement of ours stop here, on Railway's own volume: a query
@@ -272,6 +275,19 @@ def verified(root: str, table: str) -> Dict[date, dict]:
     for r in read_tsv(os.path.join(root, "ledger.tsv")):
         if r.get("table") == table and r.get("status") == "VERIFIED":
             out[date.fromisoformat(r["day"])] = r
+    return out
+
+
+def current_days(root: str, table: str) -> Dict[date, dict]:
+    """The VERIFIED days whose file left out every column now excluded for the table. A day
+    written before the guard (or a ruling) dropped a column still carries it, so it is archived
+    again without it, over the same path (2026-12-12: 13 position_sync_audit days)."""
+    excl = set(excluded_for(root, table))
+    out = {}
+    for d, r in verified(root, table).items():
+        had = {x for x in (r.get("excluded") or "").split(",") if x and x != "-"}
+        if r.get("path") == "-" or excl <= had:
+            out[d] = r
     return out
 
 
@@ -538,12 +554,12 @@ def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run:
         first = p.get("first_day")
         first = date.fromisoformat(first) if isinstance(first, str) else first
         stop = min(last, date.fromisoformat(p["_last"])) if p.get("_last") else last
-        todo = pending_days(first, stop, verified(root, table))
+        todo = pending_days(first, stop, current_days(root, table))
         for start, end in chunks(todo):
             if clock() - t0 > minutes * 60:
                 totals["stopped"] = "time budget"
                 return _verdict(totals), totals
-            for attempt in (1, 2):
+            for attempt in range(1, MAX_GUARD_RETRIES + 1):
                 try:
                     t = archive_chunk(conn, root, table, part, start, end, matcher, run,
                                       say=say, now=now)
@@ -556,7 +572,7 @@ def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run:
                     totals["guard_columns"].append("%s.%s" % (table, hit.column))
                     say("  GUARD: %s.%s holds a full account number; the column is left out"
                         % (table, hit.column))
-                    if attempt == 2:
+                    if attempt == MAX_GUARD_RETRIES:
                         raise
             say("  %s %s..%s done" % (table, start, end - timedelta(days=1)))
     return _verdict(totals), totals

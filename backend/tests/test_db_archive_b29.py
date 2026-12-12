@@ -474,3 +474,37 @@ def test_rows_answered_out_of_order_are_put_back_in_key_order_and_verify(root, m
     cols, rows = da.read_day(da.file_path(root, "t_test", date(2026, 11, 2)))
     ids = [r[cols.index("id")] for r in rows]
     assert ids == sorted(ids) and len(ids) == 7
+
+
+# ── 2026-12-12 00:14Z: position_sync_audit, two columns hit; 13 days written before the hits ──
+
+def test_two_columns_hit_in_one_chunk_both_are_left_out_and_the_run_finishes(root):
+    def plant(r, d, j):
+        if d == date(2026, 11, 3) and j == 1:
+            r["note"] = "statement " + PlantedGuard.PLANT
+            r["blob"] = '{"acct": "%s"}' % PlantedGuard.PLANT
+    db = FakeDB({"t_test": _table(extra=plant)})
+    code, tot = da.run_archive(db, root, _plan(), PlantedGuard(), 60, "r1", say=lambda *a: None,
+                               now=_night)
+    assert code == da.EXIT_OK and sorted(tot["guard_columns"]) == ["t_test.blob", "t_test.note"]
+    cols, _rows = da.read_day(da.file_path(root, "t_test", date(2026, 11, 3)))
+    assert "note" not in cols and "blob" not in cols
+
+
+def test_a_day_written_before_a_column_was_dropped_is_written_again_without_it(root, monkeypatch):
+    def plant(r, d, j):
+        if d == date(2026, 11, 4) and j == 1:
+            r["note"] = "statement " + PlantedGuard.PLANT
+    db = FakeDB({"t_test": _table(extra=plant)})
+    first = [dict(_plan()[0], _last="2026-11-03")]    # an earlier run's chunk: no hit in it
+    da.run_archive(db, root, first, PlantedGuard(), 60, "r0", say=lambda *a: None, now=_night)
+    da.run_archive(db, root, _plan(), PlantedGuard(), 60, "r1", say=lambda *a: None, now=_night)
+    early = date(2026, 11, 2)
+    assert "note" in da.read_day(da.file_path(root, "t_test", early))[0]     # written before the hit
+    assert early not in da.current_days(root, "t_test")
+    code, tot = da.run_archive(db, root, _plan(), PlantedGuard(), 60, "r2", say=lambda *a: None,
+                               now=_night)
+    assert code == da.EXIT_OK and tot["VERIFIED"] == 2                      # 11-02 and 11-03 again
+    for d in (early, date(2026, 11, 3), date(2026, 11, 4)):
+        assert "note" not in da.read_day(da.file_path(root, "t_test", d))[0]
+        assert d in da.current_days(root, "t_test")
