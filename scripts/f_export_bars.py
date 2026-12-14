@@ -84,7 +84,7 @@ def _say(msg: str) -> None:
 
 def _pg_dsn() -> str:
     """The write URL from the gitignored .mcp.json. NEVER printed."""
-    raw = open(os.path.join(REPO, ".mcp.json"), encoding="utf-8").read()
+    raw = open(os.environ.get("PANDORA_MCP_JSON") or os.path.join(REPO, ".mcp.json"), encoding="utf-8").read()
     for m in re.finditer(r"postgres(?:ql)?://[^\"\s]+", raw):
         if "railway.internal" not in m.group(0):
             return m.group(0)
