@@ -21,9 +21,13 @@ THE SHARP LINE. Per index: the 95th percentile of the absolute close-to-close mo
 500 sessions (about a 1-in-20-days move), never under 1.5%. Computed from Yahoo daily bars, stored
 with the date it was computed, recomputed after 30 days. Shown on the route, not on the line.
 
-ALERTS: THE CODE SHIPS, OFF (R-IV.1614(c)3). `ALERTS_ON` is False until SPINE says go. The form is
-build 24's: one alert per index per direction per local session, quiet in US regular hours, a
-row in stable_offhours_alerts written before the push, the push through ntfy_push.
+ALERTS: ON since 2026-12-14 (R-IV.1616(b)3). Shipped OFF under R-IV.1614(c)3; switched on once the
+first-bar fix was live and one full session each of Tokyo, Hong Kong and Europe had been read with it
+(12-14: every "ok" line measured from Friday's close, lateness 10-14 min, "waiting" before the first
+bar and after each lunch break). The form is build 24's (R-IV.1616(b)4): one alert per index per
+direction per local session, quiet in US regular hours and whenever the index is not open, never
+without a lateness in words, a row in stable_offhours_alerts written before the push (every firing
+logged), the push through ntfy_push.
 """
 from __future__ import annotations
 
@@ -38,7 +42,8 @@ from . import sessions
 logger = logging.getLogger(__name__)
 
 #: THE SWITCH. False: the alert code runs no check, writes nothing and sends nothing.
-ALERTS_ON = False
+#: True since 2026-12-14 under R-IV.1616(b)3; setting it back to False is the off switch.
+ALERTS_ON = True
 
 BAR_MINUTES = 5
 STALE_AFTER_SECONDS = 45 * 60      # the feed is ~15-20 min late by itself; past this it is stuck

@@ -167,10 +167,10 @@ def test_no_row_is_no_reading():
     assert line["text"] == "Euro Stoxx 50 · NO READING" and line["state"] == "no_reading"
 
 
-def test_payload_serves_five_lines_in_order_and_alerts_off():
+def test_payload_serves_five_lines_in_order_and_says_alerts_are_on():
     p = wi.payload(NOW, rows=[], sharp={})
     assert [l["symbol"] for l in p["lines"]] == list(wi.ORDER)
-    assert p["alerts_on"] is False and p["display_only"] is True
+    assert p["alerts_on"] is True and p["display_only"] is False      # R-IV.1616(b)3
 
 
 # ------------------------------------------------------------------ 4. sharp
@@ -195,20 +195,44 @@ def test_sharp_is_due_when_missing_or_a_month_old():
     assert wi.sharp_due({}, date(2026, 12, 10))
 
 
-# ------------------------------------------------------------------ 5. alerts: shipped OFF
+# ------------------------------------------------------------------ 5. alerts: ON (R-IV.1616(b)3)
 def _open_line(pct, sharp=2.0):
     return {"symbol": "^N225", "label": "Nikkei 225", "exchange": "Tokyo", "status": wi.OPEN, "state": "ok",
             "pct": pct, "sharp_pct": sharp, "prev_date": "2026-12-09", "lateness_min": 15,
             "price_at": at(TOKYO, 2026, 12, 10, 10, 5).isoformat()}
 
 
-def test_alerts_are_off_and_touch_nothing():
-    assert wi.ALERTS_ON is False
+def test_alerts_are_on_and_the_switch_reaches_check():
+    """R-IV.1616(b)3: switched on 2026-12-14. check() with no override follows ALERTS_ON."""
+    assert wi.ALERTS_ON is True
+    rows = []
+
+    async def push(a):
+        return {"sent": True}
+    out = asyncio.run(wi.check([_open_line(-3.0)], NOW, fired=lambda s, d: {},
+                               write=lambda a: rows.append(a) or True, push=push, note=lambda a, r: None))
+    assert len(out) == 1 and len(rows) == 1
+
+
+def test_the_off_switch_still_touches_nothing():
     called = []
-    out = asyncio.run(wi.check([_open_line(-3.0)], NOW, fired=lambda *a: called.append("fired") or {},
+    out = asyncio.run(wi.check([_open_line(-3.0)], NOW, on=False,
+                               fired=lambda *a: called.append("fired") or {},
                                write=lambda a: called.append("write") or True,
                                push=None, note=lambda *a: called.append("note")))
     assert out == [] and called == []
+
+
+def test_a_refused_write_sends_nothing():
+    """Every firing is logged before it is sent (R-IV.1616(b)4): no row, no push."""
+    sent = []
+
+    async def push(a):
+        sent.append(a)
+        return {"sent": True}
+    out = asyncio.run(wi.check([_open_line(-3.0)], NOW, on=True, fired=lambda s, d: {},
+                               write=lambda a: False, push=push, note=lambda a, r: None))
+    assert out == [] and sent == []
 
 
 def test_with_the_switch_forced_on_one_alert_per_direction():
