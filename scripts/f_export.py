@@ -1293,10 +1293,16 @@ def _completeness_map() -> dict:
     key = os.environ.get("PIVOT_API_KEY")
     if not key:
         cli = os.path.join(os.environ.get("APPDATA", ""), "npm", "railway.cmd")
+        # R-IV.1620(b)1: the CLI finds its project from the folder it runs in, and only the
+        # clone is linked -- from C:\th-nightly it found none and the map came back empty. Run
+        # it in the folder of PANDORA_MCP_JSON (the clone, set by the .cmd); unset or empty
+        # keeps today's working folder.
+        mcp = os.environ.get("PANDORA_MCP_JSON")
+        linked = os.path.dirname(os.path.abspath(mcp)) if mcp else None
         if os.path.isfile(cli):
             try:
                 out = subprocess.run([cli, "variables", "--service", "pandoras-box", "--kv"],
-                                     capture_output=True, text=True, timeout=120)
+                                     capture_output=True, text=True, timeout=120, cwd=linked)
                 for line in (out.stdout or "").splitlines():
                     if line.startswith("PIVOT_API_KEY="):
                         key = line.split("=", 1)[1].strip()
