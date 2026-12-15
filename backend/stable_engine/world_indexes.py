@@ -419,7 +419,10 @@ def payload(now: Optional[datetime] = None, rows: Optional[List[Dict[str, Any]]]
 
 # ------------------------------------------------------------------ storage
 def store(rows: List[Dict[str, Any]]) -> int:
-    """Upsert the latest row per index and append every read to the history table."""
+    """Upsert the latest row per index and append every read to the history table.
+
+    The lateness is the read's own, None included (R-IV.1618(b)5): a closed index has none, and
+    keeping the last measured one made every closed line show the lateness of its last open read."""
     from . import db
 
     good = [r for r in rows if r.get("last") is not None]
@@ -444,7 +447,7 @@ def store(rows: List[Dict[str, Any]]) -> int:
                          label=EXCLUDED.label, last=EXCLUDED.last, prev_close=EXCLUDED.prev_close,
                          prev_date=EXCLUDED.prev_date, pct=EXCLUDED.pct, bar_ts=EXCLUDED.bar_ts,
                          session_date=EXCLUDED.session_date,
-                         lateness_s=COALESCE(EXCLUDED.lateness_s, stable_world_indexes.lateness_s),
+                         lateness_s=EXCLUDED.lateness_s,
                          status=EXCLUDED.status, reason=EXCLUDED.reason, fetched_at=EXCLUDED.fetched_at""",
                     (r["symbol"], r["label"], r["last"], r["prev_close"], r["prev_date"], r["pct"],
                      r["bar_ts"], r["session_date"], r["lateness_s"], r["status"], r["reason"],
