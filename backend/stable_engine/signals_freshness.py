@@ -211,6 +211,34 @@ SESSION_JOB_DUE_HOUR_ET = 17
 NEXT_MORNING_CLASSES = frozenset({"lab_registered"})
 NEXT_MORNING_DUE_HOUR_ET = 9
 
+# R-IV.1620(b)3: a class whose pass starts AFTER 17:00 ET is due at its own start time plus 20
+# minutes, read from the job's own constant so the two cannot drift apart. shadow_grader starts
+# at backtest/job.py's RUN_TIME_ET (17:40), so on the first session after a closed day it read
+# flatline from 17:00 to about 17:41 ET (12-14): the pass was "due" 40 minutes before it began,
+# and the previous one was more than 26 hours old.
+SESSION_JOB_DUE_FROM: dict[str, tuple[str, str, int]] = {
+    "shadow_grader": ("backtest.job", "RUN_TIME_ET", 20),
+}
+
+
+def _session_due_minutes(cls: str) -> int | None:
+    """Minutes after midnight ET when `cls`'s pass is due, or None for the 17:00 rule.
+
+    Never raises: a constant that cannot be read falls back to the 17:00 rule, which is the
+    old behaviour, not a silence."""
+    spec = SESSION_JOB_DUE_FROM.get(cls)
+    if spec is None:
+        return None
+    module, name, grace = spec
+    try:
+        import importlib
+        hour, minute = getattr(importlib.import_module(module), name)
+        return int(hour) * 60 + int(minute) + int(grace)
+    except Exception as exc:  # noqa: BLE001 -- a health read must not raise
+        logger.error("[signals_freshness] due time for %s unreadable (%s) -- 17:00 rule",
+                     cls, type(exc).__name__)
+        return None
+
 # Per-class staleness SLO (seconds) -- the "nothing is arriving at all" detector.
 DEFAULT_SLO_SECONDS = 4 * 3600
 SLO_SECONDS: dict[str, int] = {
@@ -277,7 +305,8 @@ SLO_SECONDS: dict[str, int] = {
 RTH_ONLY_CLASSES = frozenset({"tradingview", "server_scanner", "cta_scanner",
                              "footprint", "STRIKE_IB_BREAK"})
 
-def _pass_overdue(last_session_date, now_et=None, next_morning: bool = False) -> bool:
+def _pass_overdue(last_session_date, now_et=None, next_morning: bool = False,
+                  due_minutes: int | None = None) -> bool:
     """Is a session-job pass actually DUE and missing?
 
     Weekday approximation, deliberately and temporarily: T7 replaces this with the
@@ -297,6 +326,10 @@ def _pass_overdue(last_session_date, now_et=None, next_morning: bool = False) ->
     if next_morning:
         # The newest session whose NEXT calendar morning has reached the due hour.
         d = d - timedelta(days=1 if now_et.hour >= NEXT_MORNING_DUE_HOUR_ET else 2)
+    elif due_minutes is not None:
+        # R-IV.1620(b)3: the class's own due time.
+        if now_et.hour * 60 + now_et.minute < due_minutes:
+            d = d - timedelta(days=1)
     elif now_et.hour < SESSION_JOB_DUE_HOUR_ET:
         d = d - timedelta(days=1)
     try:
@@ -402,8 +435,15 @@ def _class_status(cls: str, age: float | None, rejected: int,
         # A session job is judged on WHETHER A DUE PASS IS MISSING, then on the
         # hour bound. Age alone cannot distinguish "no pass was due" (a weekend)
         # from "a pass was due and never came" -- and those are opposite facts.
-        overdue = (_pass_overdue(last_session_date, next_morning=True)
-                   if cls in NEXT_MORNING_CLASSES else _pass_overdue(last_session_date))
+        # R-IV.1620(b)3: a class with its own due time is asked with it; every other class is
+        # asked exactly as before.
+        due = None if cls in NEXT_MORNING_CLASSES else _session_due_minutes(cls)
+        if cls in NEXT_MORNING_CLASSES:
+            overdue = _pass_overdue(last_session_date, next_morning=True)
+        elif due is not None:
+            overdue = _pass_overdue(last_session_date, due_minutes=due)
+        else:
+            overdue = _pass_overdue(last_session_date)
         if not overdue:
             return "ok"
         if age is None:
