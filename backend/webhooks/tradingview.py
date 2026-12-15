@@ -45,6 +45,24 @@ def _tv_observe() -> bool:
     return (os.getenv("WEBHOOK_TV_ENFORCE") or "").strip().lower() not in ("1", "true", "yes")
 
 
+def _routes_to_artemis(strategy_lower: str) -> bool:
+    """True when receive_tradingview_alert's routing sends this strategy to Artemis: the same
+    order as the routing below (scout, holy grail and exhaustion are taken first)."""
+    s = (strategy_lower or "").lower()
+    if "scout" in s or "holy_grail" in s or "holygrail" in s or "exhaustion" in s:
+        return False
+    return "artemis" in s or "hub_sniper" in s or "hubsniper" in s or s == "sniper"
+
+
+def record_hook_exit(source: str, exit_name: str) -> None:
+    """R-IV.1620(b)2: one count on /health for one hook outcome. Never raises."""
+    try:
+        from stable_engine.signals_freshness import record_hook_exit as _record
+        _record(source, exit_name)
+    except Exception:  # metrics must never break the hook
+        pass
+
+
 # ── Chunk D cutover toggles (bias-factor webhooks: tick / breadth / mcclellan) ──
 # These move the composite bias, so they get the same staged observe→flip treatment
 # as Chunk C. Per-endpoint flag: WEBHOOK_TICK_ENFORCE / WEBHOOK_BREADTH_ENFORCE /
@@ -245,7 +263,17 @@ async def receive_tradingview_alert(request: Request):
         from webhooks.pythia_events import pythia_webhook
         return await pythia_webhook(payload=payload)
 
-    alert = TradingViewAlert(**payload)
+    # R-IV.1620(b)2: Artemis's silent exits are counted on /health (signals_freshness
+    # hook_exits), counts only -- nothing below changes what is accepted or turned away.
+    artemis = _routes_to_artemis(strategy_raw)
+    if artemis:
+        record_hook_exit("tradingview", "received")
+    try:
+        alert = TradingViewAlert(**payload)
+    except Exception:
+        if artemis:
+            record_hook_exit("tradingview", "model_rejected")
+        raise
 
     # ── Chunk C hardening (shared AEGIS helper) ──
     # Strategy fan-out chokepoint. The FOOTPRINT and PYTHIA early-returns ABOVE are
@@ -278,6 +306,8 @@ async def receive_tradingview_alert(request: Request):
         _rc = await get_redis_client()
         if _rc and await _rc.get(dedup_key):
             logger.info("Webhook dedup: skipping duplicate %s %s %s", alert.ticker, alert.strategy, alert.direction)
+            if artemis:
+                record_hook_exit("tradingview", "duplicate_60s")
             return {"status": "duplicate", "detail": "duplicate webhook within 60s window"}
         if _rc:
             await _rc.set(dedup_key, "1", ex=60)
@@ -821,6 +851,7 @@ async def process_artemis_signal(alert: TradingViewAlert, start_time: datetime):
         timeframe=signal_data.get("timeframe", "1H"),
     ):
         logger.info(f"Dedup skip: {signal_data.get('ticker')} {signal_data.get('strategy')}")
+        record_hook_exit("tradingview", "dedup_2h")   # R-IV.1620(b)2
         return {"status": "skipped", "reason": "duplicate_within_cooldown"}
 
     # ── ZEUS Phase 5: Artemis ADX regime filter ─────────────────────────────
@@ -850,6 +881,7 @@ async def process_artemis_signal(alert: TradingViewAlert, start_time: datetime):
             "Artemis REJECTED: %s ADX=%.1f < %.0f (choppy regime)",
             alert.ticker, adx_val, ADX_REJECT,
         )
+        record_hook_exit("tradingview", "adx_filtered")   # R-IV.1620(b)2
         return {
             "status": "skipped",
             "reason": "low_adx_choppy_regime",

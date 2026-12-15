@@ -347,6 +347,31 @@ def counters_snapshot() -> dict[str, dict[str, int]]:
     return {k: dict(v) for k, v in _COUNTERS.items()}
 
 
+# R-IV.1620(b)2: the hook's own exits, counted BEFORE the persistence step. On 12-14 the
+# Artemis alerts were absent until 20:14Z and the tables could not say whether they never
+# arrived or arrived and were turned away: each of these exits leaves only a log line.
+#
+# KEPT APART FROM _COUNTERS ON PURPOSE. `rejected` there means a write that FAILED, and any
+# rejected > 0 turns the class flatline (_class_status). The ADX filter turning away a choppy
+# alert is correct behaviour, so counting it there would page /health on a working hook. These
+# counts are reported beside the class and read by nothing that decides a status.
+HOOK_EXITS = ("received", "model_rejected", "duplicate_60s", "dedup_2h", "adx_filtered")
+_HOOK_EXITS: dict[str, dict[str, int]] = defaultdict(lambda: dict.fromkeys(HOOK_EXITS, 0))
+
+
+def record_hook_exit(source: str | None, exit_name: str) -> None:
+    """One count for one hook outcome. Never raises; an unknown name is ignored."""
+    try:
+        if exit_name in HOOK_EXITS:
+            _HOOK_EXITS[class_key(source)][exit_name] += 1
+    except Exception:  # metrics must never break the hook
+        pass
+
+
+def hook_exits_snapshot() -> dict[str, dict[str, int]]:
+    return {k: dict(v) for k, v in _HOOK_EXITS.items()}
+
+
 # R-IV.1577(d)2: the classes whose age is judged in MARKET-OPEN time. Both are judged on the
 # age of their newest signals row against a 4-hour bound that is an IN-SESSION bound: "nothing
 # for four hours of trading". On the wall clock, the 17.5 closed hours overnight made every
@@ -601,6 +626,7 @@ async def signals_freshness_summary() -> dict:
             logger.error("[signals_freshness] job_runs age read failed for %s: %s", cls, e)
 
     counters = counters_snapshot()
+    hook_exits = hook_exits_snapshot()
     classes: dict[str, dict] = {}
     worst = "ok"
     # R-IV.1059(b): tracked separately so an unsupervised class is reported without being
@@ -652,6 +678,9 @@ async def signals_freshness_summary() -> dict:
             "registered": cls in REGISTERED_CLASSES,
             "last_error": _LAST_ERROR.get(cls),
         }
+        if cls in hook_exits:
+            # R-IV.1620(b)2: reported and inert -- nothing here moves `status`.
+            classes[cls]["hook_exits"] = hook_exits[cls]
         if cls in MARKET_TIME_AGE_CLASSES:
             # R-IV.1577(d)2: the age the status was judged on, beside the wall-clock one.
             mkt = market_age_seconds(cls, age, now)
