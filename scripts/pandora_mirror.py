@@ -72,6 +72,11 @@ FROZEN = (
     (r"C:\pandora-archive", r"frozen\pandora-archive"),
     (r"C:\temp\cc-query-handoff", r"frozen\cc-query-handoff"),
     (r"C:\lane-state\query-instruments", r"frozen\query-instruments"),
+    # R-IV.1620(b)4 (R-IV.1618(e)): three lane-state roots, copy-and-verify only. First copied by
+    # hand on 12-14 (run 20261214T222945Z); QUERY verified 2,424 of 2,424 identical.
+    (r"C:\lane-state\triton-r-durable", r"frozen\lane-state\triton-r-durable"),
+    (r"C:\lane-state\query-grades", r"frozen\lane-state\query-grades"),
+    (r"C:\lane-state\lab-durable", r"frozen\lane-state\lab-durable"),
 )
 #: Build 29's database archive (R-IV.1614(d)7), carried to db-archive\ once it exists.
 DB_ARCHIVE = r"F:\pandora-db-archive"
