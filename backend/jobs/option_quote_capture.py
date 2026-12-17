@@ -254,6 +254,36 @@ def plan_pairs(session: date, tickers: Sequence[str] = TICKERS) -> List[Tuple[st
     return pairs
 
 
+async def calls_used_from_governor(in_memory: int) -> Dict[str, Optional[int]]:
+    """R-IV.1626(b)1: the session's calls so far, as the LARGER of this process's count and the
+    governor's shared count for the tag.
+
+    `_calls_used` lives in memory and a Railway restart sets it to 0; the governor's count for
+    CALLER_TAG is the shared counter and does not reset. On 12-07 two deploys inside the session
+    (slot rows at 17:19:37Z and 17:54:22Z) let the job plan as though its whole ceiling were
+    still unspent, twice, and at 15:59 the governor refused the close at 320 of 320. Starting
+    every slot from the larger count means a restart can no longer spend the quota twice.
+
+    The shared counter is UW's day (00:00Z reset), which contains the whole session. An
+    unreadable counter (None, or any error) keeps the in-memory count: today's behaviour, never
+    a larger budget than before.
+    """
+    shared: Optional[int] = None
+    try:
+        from integrations.uw_api_cache import get_caller_count_or_none
+        shared = await get_caller_count_or_none(CALLER_TAG)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[oqc] shared call count unreadable: %s", type(exc).__name__)
+        shared = None
+    if not isinstance(shared, int) or isinstance(shared, bool) or shared < 0:
+        shared = None
+    used = in_memory if shared is None else max(in_memory, shared)
+    if shared is not None and shared > in_memory:
+        logger.info("[oqc] session calls taken from the governor's count: %d (this process had %d)",
+                    shared, in_memory)
+    return {"memory": in_memory, "shared": shared, "used": used}
+
+
 def slot_allowance(calls_used: int, slots_remaining: int,
                    ceiling: Optional[int] = None) -> int:
     """How many calls this slot may make.
@@ -635,6 +665,8 @@ async def capture_slot(now: Optional[datetime] = None,
 
     remaining_slots = sum(1 for s in SLOT_TIMES_ET if s >= slot)
     ceiling = session_ceiling()
+    seed = await calls_used_from_governor(_calls_used)
+    _calls_used = seed["used"]
     allowance = slot_allowance(_calls_used, remaining_slots, ceiling)
     # R-IV.1513(c)1: A RE-ASK SPENDS ONLY WHAT IS LEFT OF THIS SLOT'S OWN SHARE. Recomputed
     # fresh, `remaining // remaining_slots` would hand every re-ask a new share -- this slot is
@@ -651,6 +683,7 @@ async def capture_slot(now: Optional[datetime] = None,
         "captured": 0, "rows": 0, "absent": 0, "unavailable": 0, "shed": 0,
         "truncated": [], "calls": 0, "atm_methods": {}, "refused": 0, "split": {},
         "refusals": {},
+        "calls_seed": seed,
     }
 
     pool = None
