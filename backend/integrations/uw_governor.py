@@ -555,6 +555,9 @@ OFF_HOURS_FACTOR_BY_CALLER = {
     # only; the quota (400 since R-IV.1493(b)1) and STANDARD are unchanged by this, so it is
     # still shed first under pressure.
     "darkpool_forward": 1.0,
+    # R-IV.1626(c): the one-night 12-03 pass runs inside the collector, after 16:30 ET, so it
+    # is wholly off-hours: the 0.25 haircut would leave it 150 of its 600. Quota and tier as set.
+    "darkpool_targeted_1203": 1.0,
     # Build 23: it reads ONLY outside the regular session, so the 0.25 haircut would leave it 180
     # of the 594 a night needs. Exempt like the other designed-off-hours callers.
     "overnight_line": 1.0,
@@ -845,6 +848,13 @@ FOREIGN_RESERVE_QUOTAS: Dict[str, Tuple[int, str]] = {
     # session on file. Each walk stops at its session's 04:00 ET start, so a normal night
     # still spends about 155: the extra is drawn only on a heavy day.
     "darkpool_forward": (400, TIER_STANDARD),
+    # R-IV.1626(c): the ONE-NIGHT targeted pass over 12-03's 33 pending dark-pool windows,
+    # capped at 600 (expected about 380: 33 windows x 8.2-13.3 pages). From the reserve, so the
+    # collector's 250 a night and the backlog are untouched: claimed 5,605 -> 6,205 of 12,000.
+    # Spendable on ONE night only -- `darkpool_collector.TARGETED_NIGHT` is the expiry, and on
+    # every other night nothing calls this tag. The number stays after that night, unspendable,
+    # as the lapsed backfill line above does.
+    "darkpool_targeted_1203": (600, TIER_STANDARD),
 }
 
 

@@ -79,6 +79,23 @@ TERMINAL = (REACHED_START, EXHAUSTED, EMPTY, PAGE_CAP, STALLED)
 FORWARD = "forward"
 BACKFILL = "backfill"
 
+# ── R-IV.1626(c): the ONE-NIGHT targeted pass over 12-03's pending windows ──────────────────
+# 12-03 had no collector run (the app was down from about 16:07Z), and the nightly backlog --
+# oldest first, from 09-17, behind 1,374 older windows -- never reaches it. On the one night
+# named below, AFTER the night's own forward and backlog work, the pending (ticker, 12-03)
+# groups are paged on their OWN tag and their OWN budget, capped at TARGETED_CAP calls. The 250
+# a night and the backlog order are untouched; a window the cap or the deadline cuts off stays
+# pending and is counted in the run's summary (`targeted.still_pending`).
+#
+# TARGETED_NIGHT IS THE EXPIRY. The pass runs only when the ET session date equals it, so before
+# SPINE names the night (None) it never runs, and after that night it never runs again. It
+# RETURNS, never raises, and never touches the rest of the night: the lapsed 10-23 backfill
+# showed how one date literal can stop a loop that other work shares.
+TARGETED_CALLER = "darkpool_targeted_1203"
+TARGETED_SESSION = date(2026, 12, 3)
+TARGETED_NIGHT: Optional[date] = None
+TARGETED_CAP = 600
+
 
 # ── DDL (created by the job itself, as uw_daily_burn and stable_job_status are) ──────────────
 DDL = (
@@ -429,8 +446,47 @@ async def run_probe(fetch: Fetch, fires: List[datetime], tickers: Dict[datetime,
 
 
 # ── one night ─────────────────────────────────────────────────────────────────────────────
+async def targeted_pass(conn, groups: List["Group"], today: date, main: "Budget",
+                        fetch: Optional[Fetch] = None) -> Optional[dict]:
+    """R-IV.1626(c): the one-night pass over TARGETED_SESSION's pending windows, or None when
+    tonight is not TARGETED_NIGHT. Its own fetch tag and its own Budget: the main loop's budget
+    is normally stopped by the collector's own 250 quota by now, and that must not stop this."""
+    if TARGETED_NIGHT is None or today != TARGETED_NIGHT:
+        return None
+    done = {(r["ticker"], r["session_date"]) for r in await conn.fetch(DONE_SQL, list(TERMINAL))}
+    items = sorted((g for g in groups
+                    if g.session == TARGETED_SESSION and (g.ticker, g.session) not in done),
+                   key=lambda g: g.ticker)
+    out = {"session": TARGETED_SESSION.isoformat(), "caller": TARGETED_CALLER,
+           "cap": TARGETED_CAP, "pending_before": len(items), "attempted": 0, "finished": 0,
+           "pages": 0, "stopped": None}
+    if fetch is None:
+        from functools import partial
+        from integrations.uw_api import get_darkpool_ticker_page
+        fetch = partial(get_darkpool_ticker_page, caller=TARGETED_CALLER)
+    budget = Budget(deadline=main.deadline, now=main.now, total=main.total)
+    for g in items:
+        if out["pages"] >= TARGETED_CAP:
+            budget.stopped = budget.stopped or "targeted cap %d" % TARGETED_CAP
+        if await budget.check():
+            break
+        out["attempted"] += 1
+        res = await collect_window(conn, fetch, g, BACKFILL, budget)
+        out["pages"] += res.pages
+        reason = res.segments[-1]["stop_reason"] if res.segments else INTERRUPTED
+        if reason in TERMINAL:
+            out["finished"] += 1
+    out["stopped"] = budget.stopped
+    out["still_pending"] = out["pending_before"] - out["finished"]
+    logger.info("[darkpool] targeted %s: %d of %d windows finished, %d pages, %d still pending, "
+                "stopped=%s", out["session"], out["finished"], out["pending_before"],
+                out["pages"], out["still_pending"], out["stopped"])
+    return out
+
+
 async def collect(now_utc: Optional[datetime] = None, fetch: Optional[Fetch] = None,
-                  budget: Optional[Budget] = None) -> dict:
+                  budget: Optional[Budget] = None,
+                  targeted_fetch: Optional[Fetch] = None) -> dict:
     """One nightly pass. Returns a summary carrying `rows_touched` (pages stored)."""
     from database.postgres_client import get_postgres_client
     from jobs.stable_jobs import OutputCheckFailed
@@ -491,6 +547,10 @@ async def collect(now_utc: Optional[datetime] = None, fetch: Optional[Fetch] = N
                 key = "%s:%s" % (mode, reason)
                 summary["windows"][key] = summary["windows"].get(key, 0) + 1
         summary["stopped"] = budget.stopped
+        targeted = await targeted_pass(conn, groups, today, budget, targeted_fetch)
+        if targeted is not None:
+            summary["targeted"] = targeted
+            summary["rows_touched"] += targeted["pages"]
 
     await _publish_last_run(summary)
     logger.info("[darkpool] night %s: %d pages, windows %s, stopped=%s", today,

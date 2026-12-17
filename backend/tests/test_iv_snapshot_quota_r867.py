@@ -108,6 +108,9 @@ def test_only_the_ruled_callers_are_exempt():
         "earnings_push",
         # R-IV.1613(c), build 23: the overnight line reads ONLY outside the regular session.
         "overnight_line",
+        # R-IV.1626(c): the one-night 12-03 dark-pool pass runs inside the collector after
+        # 16:30 ET; 0.25 would cut its ruled 600 to 150. Quota and tier unchanged.
+        "darkpool_targeted_1203",
     }
 
 

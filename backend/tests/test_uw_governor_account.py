@@ -431,8 +431,9 @@ def test_the_two_R_IV_1408_registrations_are_the_RULED_figures():
     # from the buffer rather than from a caller.
     assert sum(q for q, _ in g.QUOTAS.values()) == DAILY_BUDGET - g.QUOTA_SAFETY_BUFFER
 
-    # And the reserve still has room: 12,000 against 5,605 claimed (R-IV.1493(b)1).
-    assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) == 5605
+    # And the reserve still has room: 12,000 against 5,605 claimed (R-IV.1493(b)1), 6,205
+    # since R-IV.1626(c) added the one-night 12-03 dark-pool pass's 600.
+    assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) == 6205
     assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) <= UW_FOREIGN_RESERVE
 
     # RULED AND TAKEN at R-IV.1415(c): the +20 that restores option_quote_capture's 1.2x

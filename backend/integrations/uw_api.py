@@ -1495,7 +1495,8 @@ async def get_darkpool_ticker(ticker: str) -> Optional[List[Dict[str, Any]]]:
 
 
 async def get_darkpool_ticker_page(ticker: str, session: str, older_than_ms: int,
-                                   limit: int = 500) -> Optional[Dict[str, Any]]:
+                                   limit: int = 500,
+                                   caller: str = "darkpool_collector") -> Optional[Dict[str, Any]]:
     """ONE page of a ticker's dark-pool prints for ONE market date, newest first, none newer
     than `older_than_ms` (R-IV.823(e), the Triton dark-pool collection).
 
@@ -1507,7 +1508,9 @@ async def get_darkpool_ticker_page(ticker: str, session: str, older_than_ms: int
     return await _uw_request(
         f"/api/darkpool/{ticker.upper()}",
         params={"date": session, "older_than": int(older_than_ms), "limit": int(limit)},
-        caller="darkpool_collector",
+        # The nightly collector's tag unless a pass names its own (R-IV.1626(c): the one-night
+        # 12-03 pass is charged to `darkpool_targeted_1203`, never to the collector's 250).
+        caller=caller,
     )
 
 
