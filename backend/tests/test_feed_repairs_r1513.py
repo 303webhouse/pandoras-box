@@ -179,7 +179,9 @@ def test_re_asks_spend_only_the_slots_first_share():
     # ...and the close is still owed its full share of what the session had.
     ceiling = oqc.session_ceiling()
     remaining_slots = sum(1 for s in oqc.SLOT_TIMES_ET if s > _dt.time(12, 30))
-    assert oqc.slot_allowance(oqc._calls_used, remaining_slots, ceiling) >= share
+    # R-IV.1626(b)2: the slots before the close budget with the close reserve held back.
+    assert oqc.slot_allowance(oqc._calls_used, remaining_slots, ceiling,
+                              reserve=oqc.CLOSE_RESERVE_CALLS) >= share
 
 
 def test_a_refused_call_is_not_a_spent_call():
@@ -259,8 +261,9 @@ def test_oqc_a_capped_chain_is_split_and_stored_untruncated():
 
 def test_oqc_the_split_never_sheds_a_later_ticker(monkeypatch):
     """No spare budget: the capped chain is kept and marked, and nobody is shed for it."""
-    # 8 slots remain from 12:30; 16 pairs x 8 = an allowance of exactly 16, so no spare.
-    monkeypatch.setattr(oqc, "session_ceiling", lambda: 16 * 8)
+    # 8 slots remain from 12:30; the close holds its reserve (R-IV.1626(b)2) and the other 7
+    # share the rest: 16 x 7 + the reserve = an allowance of exactly 16, so no spare.
+    monkeypatch.setattr(oqc, "session_ceiling", lambda: 16 * 7 + oqc.CLOSE_RESERVE_CALLS)
     out, _f, calls = _run_oqc(_qqq_answer, AT_1230)
     key = "QQQ:%s" % FRI.isoformat()
     assert out["planned"] == 16, out["planned"]

@@ -284,20 +284,33 @@ async def calls_used_from_governor(in_memory: int) -> Dict[str, Optional[int]]:
     return {"memory": in_memory, "shared": shared, "used": used}
 
 
+#: R-IV.1626(b)2, P-A part 2 (PREPARED, NOT PUSHED; SPINE rules it after QUERY's R-IV.1627(b)):
+#: calls held back for the 15:59 close from every earlier slot. The close planned 16, 22, 22 and
+#: 19 pairs on 12-11, 12-14, 12-15 and 12-16; +4 covers its split re-asks. 26 = 22 + 4.
+CLOSE_RESERVE_CALLS = 26
+
+
 def slot_allowance(calls_used: int, slots_remaining: int,
-                   ceiling: Optional[int] = None) -> int:
+                   ceiling: Optional[int] = None, reserve: int = 0) -> int:
     """How many calls this slot may make.
 
     `remaining // slots_remaining` is the whole guarantee: every later slot, including the
     15:30 one, keeps a reserved share no earlier slot can consume. A greedy early slot cannot
     eat the close.
+
+    `reserve` (R-IV.1626(b)2): calls an EARLIER slot must leave for the close whatever it
+    plans. They come off the top, and the close is then not counted among the slots sharing
+    the rest -- it holds the reserve instead of a share. The close itself passes 0 and may spend
+    everything left, reserve included.
     """
     if slots_remaining <= 0:
         return 0
     if ceiling is None:
         ceiling = session_ceiling()
-    remaining = max(0, ceiling - calls_used)
-    return max(0, remaining // slots_remaining)
+    reserve = max(0, int(reserve or 0))
+    remaining = max(0, ceiling - reserve - calls_used)
+    sharing = slots_remaining - 1 if reserve and slots_remaining > 1 else slots_remaining
+    return max(0, remaining // sharing)
 
 
 def due_slot(now_et: datetime) -> Optional[time]:
@@ -667,7 +680,8 @@ async def capture_slot(now: Optional[datetime] = None,
     ceiling = session_ceiling()
     seed = await calls_used_from_governor(_calls_used)
     _calls_used = seed["used"]
-    allowance = slot_allowance(_calls_used, remaining_slots, ceiling)
+    reserve = 0 if slot == CLOSE_SLOT else CLOSE_RESERVE_CALLS
+    allowance = slot_allowance(_calls_used, remaining_slots, ceiling, reserve=reserve)
     # R-IV.1513(c)1: A RE-ASK SPENDS ONLY WHAT IS LEFT OF THIS SLOT'S OWN SHARE. Recomputed
     # fresh, `remaining // remaining_slots` would hand every re-ask a new share -- this slot is
     # still counted among the remaining -- and a vendor answering empty for the whole 25-minute
