@@ -312,6 +312,59 @@ async def get_all() -> list[dict]:
         return []
 
 
+async def degraded_attempts(jobs: list[dict]) -> dict[str, dict] | None:
+    """R-IV.1624(f), display only: per stable_jobs entry, the job_runs rows recorded `degraded`
+    since its last success, and the newest one's reason and time.
+
+    A degraded pass touches neither mark_success nor mark_failure (stable_jobs._record), so until
+    this the entry showed nothing at all while the nightly retried 45 times on 12-15/16: its
+    consecutive_failures stayed 0 and only the growing age said anything. The job_runs name is the
+    ledger name _record writes (the nightly's is JOB_NIGHTLY); a job that never writes `degraded`
+    reads 0. None when the ledger cannot be read -- never a fabricated 0.
+    """
+    if not jobs:
+        return {}
+    try:
+        import asyncio
+
+        from database.postgres_client import get_postgres_client
+        from jobs.job_runs import JOB_NIGHTLY, STATUS_DEGRADED
+
+        ledger = {j["job_name"]: (JOB_NIGHTLY if j["job_name"] == "nightly" else j["job_name"])
+                  for j in jobs}
+        names = [ledger[j["job_name"]] for j in jobs]
+        since = [j.get("last_success_at") for j in jobs]
+
+        async def _read():
+            pool = await get_postgres_client()
+            async with pool.acquire() as conn:
+                return await conn.fetch(
+                    """SELECT j.name, count(r.id) AS n,
+                              (array_agg(r.error ORDER BY r.started_at DESC)
+                                   FILTER (WHERE r.id IS NOT NULL))[1] AS reason,
+                              max(r.started_at) AS last_at
+                       FROM unnest($1::text[], $2::timestamptz[]) AS j(name, since)
+                       LEFT JOIN job_runs r ON r.job_name = j.name AND r.status = $3
+                            AND (j.since IS NULL OR r.started_at > j.since)
+                       GROUP BY j.name""",
+                    names, since, STATUS_DEGRADED)
+
+        rows = await asyncio.wait_for(_read(), timeout=5)
+        by_ledger = {r["name"]: r for r in rows}
+        out: dict[str, dict] = {}
+        for name, lname in ledger.items():
+            r = by_ledger.get(lname)
+            out[name] = {
+                "degraded_attempts_since_success": int(r["n"]) if r else 0,
+                "last_degraded_reason": (r["reason"] if r else None) or None,
+                "last_degraded_at": (r["last_at"].isoformat() if r and r["last_at"] else None),
+            }
+        return out
+    except Exception as e:                                          # noqa: BLE001
+        logger.warning("[job_status] degraded attempts unreadable: %s", type(e).__name__)
+        return None
+
+
 async def health_summary(*, now: datetime | None = None) -> dict:
     """Worst job status + oldest tracked feed age, for the /health stable_jobs block.
 
@@ -322,6 +375,7 @@ async def health_summary(*, now: datetime | None = None) -> dict:
     """
     jobs = await get_all()
     now = now or datetime.now(timezone.utc)
+    degraded = await degraded_attempts(jobs)
     out_jobs: dict[str, dict] = {}
     worst = "ok"
     rank = {"ok": 0, "stale": 1, "flatline": 2}
@@ -361,6 +415,10 @@ async def health_summary(*, now: datetime | None = None) -> dict:
             "last_success_age_s": round(age) if age is not None else None,
             "last_error": (j["last_error"] or None),
         }
+        # R-IV.1624(f): display only -- read by nothing that decides a status.
+        _d = (degraded or {}).get(name) if degraded is not None else None
+        out_jobs[name].update(_d or {"degraded_attempts_since_success": None,
+                                     "last_degraded_reason": None, "last_degraded_at": None})
         if overdue_reason and overdue is not None:
             # Carried onto the surface so a reader can tell "quiet because it is Sunday" from
             # "quiet because it died on Wednesday" without going to the logs.

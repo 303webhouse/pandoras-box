@@ -1349,6 +1349,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️ Could not start Stable Engine scheduler: {e}")
 
+    # Build 5 (R-IV.1620(b)5, R-IV.1622(c)2): the silence push. It reads /health through the
+    # route's own function, so "degraded" has one author. Its own try, logged at ERROR: an alarm
+    # that failed to start is the failure nobody would otherwise notice.
+    try:
+        from stable_engine import silence_push as _silence
+        if _silence.ENABLED:
+            asyncio.create_task(_silence.run_forever(health_check))
+            logger.info("✅ silence push started (08:30 ET pre-open, 10:30 ET silent class, 30 min degraded)")
+        else:
+            logger.info("silence push disabled in code (silence_push.ENABLED)")
+    except Exception as e:
+        logger.error("❌ silence push did NOT start: %s", e)
+
     # Hermes phase 2: the session-displacement alarm (R-IV.864(d) go-live). RTH, 60s cadence.
     # `HERMES_SESSION_ALERT_ENABLED` gates the PUSH, not the evaluation, so the loop logs every
     # decision either way and the thresholds stay watchable. Started in its own try because an

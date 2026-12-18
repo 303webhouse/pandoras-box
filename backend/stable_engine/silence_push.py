@@ -1,0 +1,438 @@
+"""The silence push (build 5, R-IV.1620(b)5, R-IV.1622(c)2, R-IV.1624(f)).
+
+/health is the record; nobody reads it until something is already wrong. This sends one phone
+push through the existing relay (integrations/ntfy_push) when one of three things is true:
+
+  PRE-OPEN (R-IV.1622(c)2)   /health reads degraded at 08:30 ET on a trading day. One push,
+                             naming degraded_by and, for every stable_jobs entry that has them,
+                             the degraded attempts since its last success and the last degraded
+                             reason (R-IV.1624(f)). Once a day.
+  SILENT CLASS (rule 2)      at 10:30 ET, a signal class that NORMALLY writes by then has
+                             written nothing today. "Normally" is MEASURED, never listed: it
+                             wrote by 10:30 ET on at least 9 of its last 10 sessions, read from
+                             the signals table each morning. Once per class per day.
+  DEGRADED 30 MIN (rule 3)   six consecutive 5-minute reads of /health degraded, all inside
+                             the regular session (09:30 to the close, by the calendar). One push
+                             naming degraded_by. Once a day.
+
+WHICH CLASSES RULE 2 WATCHES. The registered classes whose age is read from the signals table
+(signals_freshness.AGE_SOURCES). The classes judged on their job_runs are left out on purpose:
+for them a quiet morning is "nothing qualified", not a fault (R-IV.617(b)), and a run that did
+not happen already reaches /health and so rule 3.
+
+ONE AUTHOR. Rules 1 and 3 read /health by calling the route's own function in-process
+(main.health_check, handed in by main.py), so "degraded" has the one meaning /health gives it.
+
+RECORDED FIRST. Every firing is a row in stable_silence_alerts, written BEFORE the push. The row's
+unique key (session date, rule, subject) is what makes "once" hold across restarts: a row that
+already exists means the alert fired, and nothing is sent. The push's result is noted on the row.
+
+WORDS. A class name, the degraded_by items, job names, counts, times and the jobs' own degraded
+reasons. Nothing from the book: ntfy_push's money guard refuses a figure to the cent, and if a
+quoted reason trips it the push is re-sent without the reasons (noted on the row).
+
+WHAT IT CANNOT SEE.
+  * A hub that is down or deadlocked cannot push about itself: this runs inside the hub.
+  * A restart clears rule 3's count of consecutive degraded reads, so a degradation that spans a
+    restart needs six more reads (30 minutes) after it before it pushes.
+  * A restart that cuts off a run: the old process's job_runs row stays `running` and nothing
+    marks it failed (12-16 21:41Z, the tape-health run). /health judges the next run, not the lost
+    one, so a run cut off and then redone in time never reaches degraded_by and never pushes.
+  * A class that is not registered, and the job_runs-judged classes (above), are not watched by
+    rule 2. A class that writes late every day (STRIKE_IB_BREAK, after 10:30 ET) never qualifies.
+
+THE SWITCH. ENABLED below is the one switch: False and main.py does not start the loop.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import statistics
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
+
+logger = logging.getLogger(__name__)
+
+#: THE ONE SWITCH (R-IV.1620(b)5): built ON.
+ENABLED = True
+
+TICK_SECONDS = 300                 # one read of /health every 5 minutes
+PREOPEN_FROM = time(8, 30)         # the 08:30 ET read: the first tick in [08:30, 08:40)
+PREOPEN_UNTIL = time(8, 40)
+SILENT_BY = time(10, 30)
+SILENT_SESSIONS = 10               # rule 2: by 10:30 ET on at least 9 of the last 10 sessions
+SILENT_MIN = 9
+DEGRADED_READS = 6                 # rule 3: six consecutive 5-minute reads = 30 minutes
+REASON_CHARS = 140                 # a quoted degraded reason, cut to this
+
+RULE_PREOPEN = "preopen"
+RULE_SILENT = "silent_class"
+RULE_DEGRADED = "degraded_30m"
+HUB = "HUB"                        # the ticker slot of a push about the hub itself
+
+DDL = """CREATE TABLE IF NOT EXISTS stable_silence_alerts (
+    id           BIGSERIAL PRIMARY KEY,
+    session_date DATE NOT NULL,           -- the ET date of the session the alert is about
+    rule         TEXT NOT NULL,           -- preopen | silent_class | degraded_30m
+    subject      TEXT NOT NULL,           -- the class for silent_class; '' for the hub rules
+    fired_at     TIMESTAMPTZ NOT NULL,
+    kind         TEXT NOT NULL,
+    text         TEXT NOT NULL,           -- exactly what was pushed (the action line)
+    detail       JSONB,
+    push_sent    BOOLEAN,
+    push_reason  TEXT,
+    UNIQUE (session_date, rule, subject)
+);
+"""
+
+
+# ------------------------------------------------------------------ clocks
+def _et():
+    from zoneinfo import ZoneInfo
+    return ZoneInfo("America/New_York")
+
+
+def to_et(now: datetime) -> datetime:
+    return now.astimezone(_et())
+
+
+def clock(t: datetime) -> str:
+    h = t.hour % 12 or 12
+    return f"{h}:{t.minute:02d} {'AM' if t.hour < 12 else 'PM'} ET"
+
+
+def _is_trading_day(d: date) -> bool:
+    from stable_engine.market_calendar import is_trading_day_or_none
+    return is_trading_day_or_none(d) is True
+
+
+def _in_session(now: datetime) -> bool:
+    from stable_engine.sessions import in_regular_minutes
+    return bool(in_regular_minutes(to_et(now)))
+
+
+# ------------------------------------------------------------------ rule 2's measurement
+def watched_classes() -> List[str]:
+    """Registered classes whose age is read from the signals table (see the module notes)."""
+    from stable_engine.signals_freshness import AGE_SOURCE_SIGNALS, AGE_SOURCES, REGISTERED_CLASSES
+    return sorted(c for c in REGISTERED_CLASSES
+                  if AGE_SOURCES.get(c, AGE_SOURCE_SIGNALS) == AGE_SOURCE_SIGNALS)
+
+
+def last_sessions(today: date, n: int = SILENT_SESSIONS) -> List[date]:
+    """The n trading days before `today`, newest first."""
+    from stable_engine.market_calendar import previous_trading_day
+    out, d = [], today
+    for _ in range(n):
+        d = previous_trading_day(d)
+        out.append(d)
+    return out
+
+
+def qualifies(first_times: Dict[date, time], sessions: List[date]) -> bool:
+    """Wrote by 10:30 ET on at least SILENT_MIN of the SILENT_SESSIONS sessions. A session with no
+    row counts as not by 10:30. Fewer sessions than asked for never qualifies."""
+    if len(sessions) < SILENT_SESSIONS:
+        return False
+    hits = sum(1 for d in sessions if first_times.get(d) is not None and first_times[d] <= SILENT_BY)
+    return hits >= SILENT_MIN
+
+
+def usual_time(first_times: Dict[date, time], sessions: List[date]) -> Optional[time]:
+    """The median first-write time over the sessions that wrote by 10:30."""
+    secs = sorted(t.hour * 3600 + t.minute * 60 + t.second
+                  for d in sessions for t in [first_times.get(d)] if t is not None and t <= SILENT_BY)
+    if not secs:
+        return None
+    m = int(statistics.median(secs))
+    return time(m // 3600, (m % 3600) // 60)
+
+
+def _utc_naive(d: date, t: time = time(0, 0)) -> datetime:
+    """An ET wall time as the naive-UTC value signals.created_at stores."""
+    return datetime.combine(d, t, tzinfo=_et()).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def first_writes(classes: Iterable[str], start: date, end_utc: datetime) -> Dict[str, Dict[date, time]]:
+    """{class: {ET date: first ET write time}} from signals, ET dates from `start` up to now.
+    signals.created_at is timestamp WITHOUT time zone holding UTC, so it is read AT TIME ZONE
+    'UTC' first, then turned to Eastern -- inside the database, never by the reader's clock."""
+    from stable_engine import db
+
+    wanted = list(classes)
+    out: Dict[str, Dict[date, time]] = {c: {} for c in wanted}
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT COALESCE(NULLIF(TRIM(source), ''), 'tradingview') AS cls,
+                          ((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/New_York')::date AS d,
+                          MIN(((created_at AT TIME ZONE 'UTC') AT TIME ZONE 'America/New_York')::time) AS t
+                   FROM signals
+                   WHERE created_at >= %s AND created_at < %s
+                     AND COALESCE(NULLIF(TRIM(source), ''), 'tradingview') = ANY(%s)
+                   GROUP BY 1, 2""",
+                (_utc_naive(start), end_utc.astimezone(timezone.utc).replace(tzinfo=None), wanted))
+            for cls, d, t in cur.fetchall():
+                out.setdefault(cls, {})[d] = t
+    return out
+
+
+# ------------------------------------------------------------------ deciding (pure)
+def _degraded(health: Optional[dict]) -> bool:
+    return bool(health) and health.get("status") == "degraded"
+
+
+def _degraded_by(health: dict) -> List[str]:
+    return [str(x) for x in (health.get("degraded_by") or [])]
+
+
+def degraded_jobs(health: dict) -> List[Dict[str, Any]]:
+    """stable_jobs entries with degraded attempts since their last success (R-IV.1624(f))."""
+    jobs = ((health.get("stable_jobs") or {}).get("jobs") or {})
+    out = []
+    for name in sorted(jobs):
+        j = jobs[name] or {}
+        n = j.get("degraded_attempts_since_success")
+        if isinstance(n, int) and n > 0:
+            out.append({"job": name, "attempts": n,
+                        "reason": (j.get("last_degraded_reason") or "")[:REASON_CHARS] or None})
+    return out
+
+
+def decide_preopen(health: Optional[dict], now: datetime, trading_day: bool) -> Optional[Dict[str, Any]]:
+    """The 08:30 ET read. Pure."""
+    t = to_et(now)
+    if not trading_day or not (PREOPEN_FROM <= t.time() < PREOPEN_UNTIL) or not _degraded(health):
+        return None
+    by = _degraded_by(health)
+    jobs = degraded_jobs(health)
+    parts = ["degraded_by: " + (", ".join(by) or "(none named)")]
+    for j in jobs:
+        s = f"{j['job']}: {j['attempts']} degraded attempts since its last success"
+        if j["reason"]:
+            s += f", last reason: {j['reason']}"
+        parts.append(s)
+    short = [parts[0]] + [f"{j['job']}: {j['attempts']} degraded attempts since its last success"
+                          for j in jobs]
+    return {"rule": RULE_PREOPEN, "subject": "", "session_date": t.date(), "fired_at": now,
+            "kind": f"health degraded at {clock(t)}, before the open",
+            "text": " · ".join(parts), "short": " · ".join(short),
+            "detail": {"degraded_by": by, "jobs": jobs}}
+
+
+class DegradedStreak:
+    """Rule 3's count of consecutive degraded reads inside the session. In memory: a restart
+    clears it (stated in the module notes)."""
+
+    def __init__(self) -> None:
+        self.n = 0
+        self.since: Optional[datetime] = None
+
+    def observe(self, degraded: bool, in_session: bool, now: datetime) -> int:
+        if degraded and in_session:
+            if self.n == 0:
+                self.since = now
+            self.n += 1
+        else:
+            self.n, self.since = 0, None
+        return self.n
+
+
+def decide_degraded(streak: DegradedStreak, health: Optional[dict], now: datetime,
+                    in_session: bool, trading_day: bool) -> Optional[Dict[str, Any]]:
+    n = streak.observe(_degraded(health) and trading_day, in_session, now)
+    if n < DEGRADED_READS:
+        return None
+    t = to_et(now)
+    by = _degraded_by(health or {})
+    since = to_et(streak.since) if streak.since else t
+    return {"rule": RULE_DEGRADED, "subject": "", "session_date": t.date(), "fired_at": now,
+            "kind": "health degraded for 30 minutes in the session",
+            "text": f"degraded_by: {', '.join(by) or '(none named)'} · degraded at every read since {clock(since)}",
+            "detail": {"degraded_by": by, "reads": n, "since": since.isoformat()}}
+
+
+def decide_silent(cls: str, first_times: Dict[date, time], sessions: List[date], wrote_today: bool,
+                  now: datetime, trading_day: bool) -> Optional[Dict[str, Any]]:
+    t = to_et(now)
+    if not trading_day or t.time() < SILENT_BY or not _in_session(now) or wrote_today:
+        return None
+    if not qualifies(first_times, sessions):
+        return None
+    usual = usual_time(first_times, sessions)
+    hits = sum(1 for d in sessions if first_times.get(d) is not None and first_times[d] <= SILENT_BY)
+    usual_s = clock(datetime.combine(t.date(), usual)) if usual else "10:30 AM ET"
+    return {"rule": RULE_SILENT, "subject": cls, "session_date": t.date(), "fired_at": now,
+            "kind": f"nothing written by {clock(t)}",
+            "text": (f"{cls} has written nothing today by {clock(t)}; it usually writes by {usual_s} "
+                     f"(by 10:30 AM ET on {hits} of its last {len(sessions)} sessions)"),
+            "detail": {"hits": hits, "sessions": [d.isoformat() for d in sessions],
+                       "usual": usual.isoformat() if usual else None}}
+
+
+# ------------------------------------------------------------------ storage
+def ensure_table() -> None:
+    from stable_engine import db
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DDL)
+
+
+def record(alert: Dict[str, Any]) -> bool:
+    """Insert the alert. False when that (session, rule, subject) already fired."""
+    from stable_engine import db
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DDL)
+            cur.execute(
+                """INSERT INTO stable_silence_alerts
+                       (session_date, rule, subject, fired_at, kind, text, detail)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (session_date, rule, subject) DO NOTHING
+                   RETURNING id""",
+                (alert["session_date"], alert["rule"], alert["subject"], alert["fired_at"],
+                 alert["kind"], alert["text"], json.dumps(alert.get("detail"), default=str)))
+            return cur.fetchone() is not None
+
+
+def mark_push(alert: Dict[str, Any], result: Dict[str, Any]) -> None:
+    from stable_engine import db
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""UPDATE stable_silence_alerts SET push_sent = %s, push_reason = %s
+                           WHERE session_date = %s AND rule = %s AND subject = %s""",
+                        (bool(result.get("sent")), (result.get("reason") or None),
+                         alert["session_date"], alert["rule"], alert["subject"]))
+
+
+async def _push(alert: Dict[str, Any]) -> Dict[str, Any]:
+    from integrations import ntfy_push
+
+    ticker = alert["subject"] or HUB
+    title = "Pandora: %s" % ("silent class" if alert["rule"] == RULE_SILENT else "hub health")
+    try:
+        return await ntfy_push.send(ticker, alert["kind"], alert["text"], title=title)
+    except ntfy_push.MoneyInPayload:
+        # A quoted reason tripped the guard. Refusing is the guard's job; losing the alert is not
+        # this rule's. Re-send without the reasons, and say so on the row.
+        if not alert.get("short"):
+            return {"sent": False, "reason": "MoneyInPayload"}
+        res = await ntfy_push.send(ticker, alert["kind"], alert["short"], title=title)
+        res = dict(res)
+        res["reason"] = "sent without the quoted reasons (money guard)" if res.get("sent") else \
+            "MoneyInPayload; short form not sent: %s" % res.get("reason")
+        return res
+
+
+async def fire(alert: Dict[str, Any], *,
+               write: Callable[[Dict[str, Any]], bool] = record,
+               push: Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]] = _push,
+               note: Callable[[Dict[str, Any], Dict[str, Any]], None] = mark_push) -> bool:
+    """Row first, then the push. False when the row already existed (nothing sent)."""
+    if not await asyncio.to_thread(write, alert):
+        return False
+    try:
+        result = await push(alert)
+    except Exception as exc:  # noqa: BLE001 -- the row stands; the failure is noted on it
+        result = {"sent": False, "reason": type(exc).__name__}
+    await asyncio.to_thread(note, alert, result)
+    alert["push"] = result
+    logger.info("[silence_push] %s %s fired; push sent=%s", alert["rule"], alert["subject"] or HUB,
+                result.get("sent"))
+    return True
+
+
+# ------------------------------------------------------------------ the loop
+async def read_health(health_fn: Callable[[], Awaitable[Any]]) -> Optional[dict]:
+    """/health's body, from the route's own function. None when it cannot be read."""
+    try:
+        resp = await asyncio.wait_for(health_fn(), timeout=60)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[silence_push] /health unreadable: %s", type(exc).__name__)
+        return None
+    if isinstance(resp, dict):
+        return resp
+    body = getattr(resp, "body", None)
+    try:
+        return json.loads(body) if body is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class Watcher:
+    """One tick's worth of rules. State: rule 3's streak and the morning's rule-2 measurement."""
+
+    def __init__(self, health_fn: Callable[[], Awaitable[Any]]) -> None:
+        self.health_fn = health_fn
+        self.streak = DegradedStreak()
+        self._measured_for: Optional[date] = None
+        self._history: Dict[str, Dict[date, time]] = {}
+        self._sessions: List[date] = []
+
+    def _measure(self, today: date, now: datetime) -> None:
+        if self._measured_for == today:
+            return
+        sessions = last_sessions(today)
+        self._history = first_writes(watched_classes(), sessions[-1], _utc_naive(today))
+        self._sessions = sessions
+        self._measured_for = today
+
+    def _wrote_today(self, now: datetime) -> Dict[str, bool]:
+        today = to_et(now).date()
+        fw = first_writes(watched_classes(), today, now)
+        return {c: bool(fw.get(c, {}).get(today)) for c in watched_classes()}
+
+    async def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        now = now or datetime.now(timezone.utc)
+        t = to_et(now)
+        trading = _is_trading_day(t.date())
+        in_session = trading and _in_session(now)
+        need_health = trading and (PREOPEN_FROM <= t.time() < PREOPEN_UNTIL or in_session)
+        health = await read_health(self.health_fn) if need_health else None
+        alerts: List[Dict[str, Any]] = []
+
+        a = decide_preopen(health, now, trading)
+        if a:
+            alerts.append(a)
+        a = decide_degraded(self.streak, health, now, in_session, trading)
+        if a:
+            alerts.append(a)
+        if in_session and t.time() >= SILENT_BY:
+            try:
+                await asyncio.to_thread(self._measure, t.date(), now)
+                wrote = await asyncio.to_thread(self._wrote_today, now)
+                for cls in watched_classes():
+                    a = decide_silent(cls, self._history.get(cls, {}), self._sessions,
+                                      wrote.get(cls, True), now, trading)
+                    if a:
+                        alerts.append(a)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[silence_push] rule 2 unreadable: %s", type(exc).__name__)
+
+        fired = []
+        for a in alerts:
+            try:
+                if await fire(a):
+                    fired.append(a)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[silence_push] %s not recorded: %s", a["rule"], type(exc).__name__)
+        return fired
+
+
+async def run_forever(health_fn: Callable[[], Awaitable[Any]]) -> None:
+    """Started by main.py with main.health_check. Never raises."""
+    if not ENABLED:
+        logger.info("[silence_push] disabled in code; not running")
+        return
+    try:
+        await asyncio.to_thread(ensure_table)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[silence_push] table not ensured at start: %s", type(exc).__name__)
+    w = Watcher(health_fn)
+    while True:
+        try:
+            await w.tick()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[silence_push] tick failed: %s", type(exc).__name__)
+        await asyncio.sleep(TICK_SECONDS)
