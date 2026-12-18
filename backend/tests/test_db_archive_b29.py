@@ -395,6 +395,117 @@ def test_a_recheck_names_what_changed(root, monkeypatch):
     assert code == da.EXIT_MISMATCH
 
 
+# ── R-IV.1628(c)3: the re-check made purge-grade ─────────────────────────────────────────────
+
+def _copy_to_drive(root, drive):
+    for r in da.read_tsv(os.path.join(root, "ledger.tsv")):
+        if r["path"] != "-":
+            dst = drive / "db-archive" / r["path"]
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(open(os.path.join(root, r["path"]), "rb").read())
+
+
+def test_a_recheck_stops_at_its_time_budget_and_the_next_night_resumes(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    ticks = iter([0, 0, 0, 10_000, 10_000])            # t0, day 1, day 2, then over budget
+    _c, tally = da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None, minutes=1,
+                           clock=lambda: next(ticks))
+    assert tally["MATCH"] == 2 and tally["due_left"] == 1
+    _c, tally = da.recheck(db, root, "rc2", None, now=_night, say=lambda *a: None, minutes=60)
+    assert tally["MATCH"] == 1 and tally["due_left"] == 0, "only the day not reached is read"
+    days = [r["day"] for r in da.read_tsv(os.path.join(root, "rechecks.tsv"))]
+    assert sorted(days) == ["2026-11-02", "2026-11-03", "2026-11-04"]
+
+
+def test_a_day_postgres_no_longer_holds_is_db_gone_not_db_changed(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    rows = db.tables["t_test"]["rows"]
+    db.tables["t_test"]["rows"] = [r for r in rows if not r["ts"].startswith("2026-11-02")]
+    rows = db.tables["t_test"]["rows"]
+    next(r for r in rows if r["ts"].startswith("2026-11-03"))["val"] = "99"
+    code, tally = da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
+    got = {r["day"]: (r["status"], r["db"]) for r in da.read_tsv(os.path.join(root, "rechecks.tsv"))}
+    assert got == {"2026-11-02": ("DB_GONE", "gone"), "2026-11-03": ("DB_CHANGED", "changed"),
+                   "2026-11-04": ("MATCH", "ok")}
+    assert code == da.EXIT_OK, "neither is the archive's fault: the file is still a true copy"
+
+
+def test_neither_a_gone_nor_a_changed_day_is_archived_again(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    before = open(da.file_path(root, "t_test", date(2026, 11, 2)), "rb").read()
+    db.tables["t_test"]["rows"] = [r for r in db.tables["t_test"]["rows"]
+                                   if not r["ts"].startswith("2026-11-02")]
+    da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
+    da.run_archive(db, root, _plan(), NoGuard(), 60, "r2", say=lambda *a: None, now=_night)
+    assert open(da.file_path(root, "t_test", date(2026, 11, 2)), "rb").read() == before
+
+
+def test_only_a_match_with_d_found_and_equal_is_purge_ready(root, monkeypatch, tmp_path):
+    db = _archived(root, monkeypatch)
+    drive = tmp_path / "D"
+    _copy_to_drive(root, drive)
+    later = lambda: NIGHT                                  # noqa: E731
+    st = da.purge_status(root, now=lambda: datetime(2026, 11, 22, 3, 0, tzinfo=UTC))
+    assert st["t_test"]["waiting"] == 3 and st["t_test"]["ready"] == []
+    st = da.purge_status(root, now=later)
+    assert st["t_test"]["due"] == 3 and st["t_test"]["ready"] == []
+    db.tables["t_test"]["rows"][2]["val"] = "99"          # 11-03 changes in Postgres
+    os.remove(drive / "db-archive" / da.read_tsv(os.path.join(root, "ledger.tsv"))[2]["path"])
+    da.recheck(db, root, "rc", str(drive), now=later, say=lambda *a: None)
+    st = da.purge_status(root, now=later)["t_test"]
+    assert st["verified"] == 3 and st["due"] == 0
+    assert st["ready"] == ["2026-11-02"]
+    assert st["DB_CHANGED"] == 1 and st["DRIVE_MISSING"] == 1
+
+
+def test_a_match_without_d_is_never_purge_ready(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
+    st = da.purge_status(root, now=_night)["t_test"]
+    assert st["ready"] == [] and st["MATCH_NO_DRIVE"] == 3 and st["MATCH"] == 0
+
+
+def test_a_day_archived_again_waits_for_its_own_recheck(root, monkeypatch):
+    db = _archived(root, monkeypatch)
+    da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
+    led = da.read_tsv(os.path.join(root, "ledger.tsv"))
+    again = dict(led[0], archived_utc="2026-12-10T03:00:00Z", run="r9")
+    da._append(os.path.join(root, "ledger.tsv"), da.LEDGER_COLS, again)
+    st = da.purge_status(root, now=_night)["t_test"]
+    assert st["waiting"] == 1, "the old re-check covered the old copy, not this one"
+
+
+def test_status_reads_f_only_no_database_no_lock_any_hour(monkeypatch, root, capsys):
+    os.makedirs(root)
+    monkeypatch.setattr(da, "ROOT", root)
+    monkeypatch.setattr(da, "in_market_window", lambda now=None: True)
+    monkeypatch.setattr(da, "connect", lambda *a, **k: pytest.fail("--status connected"))
+    monkeypatch.setattr(da, "load_guard", lambda *a, **k: pytest.fail("--status loaded the guard"))
+    assert da.main(["--status"]) == da.EXIT_OK
+
+
+def test_main_passes_the_time_budget_to_the_recheck(monkeypatch, tmp_path):
+    monkeypatch.setattr(da, "in_market_window", lambda now=None: False)
+    monkeypatch.setattr(da, "ROOT", str(tmp_path / "pandora-db-archive"))
+    monkeypatch.setattr(da, "LAST_RUN", str(tmp_path / "last.json"))
+    monkeypatch.setattr(da, "load_guard", lambda *a, **k: NoGuard())
+    monkeypatch.setattr(da, "connect", lambda *a, **k: FakeDB({}))
+    os.makedirs(da.ROOT)
+    with open(os.path.join(da.ROOT, "plan.json"), "w") as f:
+        json.dump({"tables": []}, f)
+    seen = {}
+
+    def fake_recheck(conn, root, run, drive, **kw):
+        seen.update(kw)
+        return da.EXIT_OK, {}
+    monkeypatch.setattr(da, "recheck", fake_recheck)
+    import f_lock
+    monkeypatch.setattr(f_lock, "acquire", lambda *a, **k: "tok")
+    monkeypatch.setattr(f_lock, "release", lambda *a, **k: None)
+    assert da.main(["--recheck", "--minutes", "45"]) == da.EXIT_OK
+    assert seen["minutes"] == 45
+
+
 # ── main's refusals ────────────────────────────────────────────────────────────────────────────
 
 def test_main_refuses_inside_the_window(monkeypatch):

@@ -27,7 +27,17 @@ megabytes of text, and one string that size is past what Postgres will build.
 THE RE-CHECK (--recheck), at least 7 days after a day was written: the file's SHA-256 against the
 ledger (the file is unchanged), its day hash read again, Postgres's day hash again (the rows are
 unchanged), and the copy on D: against the same SHA-256. A row Postgres has changed since is
-DB_CHANGED -- the archive is a true copy of the day as it was, and the day is re-archived.
+DB_CHANGED; a day Postgres no longer holds at all is DB_GONE (flow_events' own 90-day delete, which
+the app runs at every start, is the known case). Neither is re-archived: re-writing a DB_GONE day
+would put an empty file over the only copy, and a DB_CHANGED day (the dark-pool collector re-collects
+a (ticker, session) by deleting its pages first) waits for a ruling, so the copy taken stays as it
+was. The re-check reads at most --minutes and resumes the next night; a day is re-checked once per
+archive (R-IV.1628(c)3).
+
+PURGE-READY (--status; R-IV.1628(c)2). A day is ready only when its latest VERIFIED archive was
+re-checked MATCH with the D: copy found and equal (drive "ok"). A MATCH with D: not found is not
+ready. --status reads only the two TSVs on F:: no database, no lock, any hour. It deletes nothing
+and nothing reads it yet; it is the list a ruled purge would start from.
 
 ACCOUNT NUMBERS. Every cell of every row is run through the commit hook's account guard
 (C:\\lane-state\\purge-tools\\acct_guard.py) before a file is written. A hit leaves that COLUMN out of
@@ -42,7 +52,8 @@ first.
 
   python scripts/db_archive.py --plan                 measure growth, write plan.json
   python scripts/db_archive.py --run [--minutes 60]   archive pending days, oldest first
-  python scripts/db_archive.py --recheck              re-check days written >= 7 days ago
+  python scripts/db_archive.py --recheck [--minutes 60]  re-check days written >= 7 days ago
+  python scripts/db_archive.py --status               per table: verified, due, re-checked, purge-ready
 Exit: 0 done, 1 a mismatch, 2 an error, 3 F: not found, 4 guard unavailable,
       5 inside 09:30-16:00 ET, 6 F: write lock held.
 """
@@ -582,25 +593,44 @@ def _verdict(totals: dict) -> int:
     return EXIT_MISMATCH if totals["MISMATCH"] else EXIT_OK
 
 
-def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
-            say=print) -> Tuple[int, dict]:
-    """Re-check every VERIFIED day written at least RECHECK_AFTER_DAYS ago and not yet re-checked
-    since it was written."""
-    cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
-    done = {(r["table"], r["day"], r["archived_utc"])
-            for r in read_tsv(os.path.join(root, "rechecks.tsv"))}
-    tally = {"MATCH": 0, "FILE_CHANGED": 0, "DB_CHANGED": 0, "DRIVE_MISSING": 0,
-             "DRIVE_DIFFERS": 0}
+RECHECK_STATUSES = ("MATCH", "FILE_CHANGED", "DB_CHANGED", "DB_GONE", "DRIVE_MISSING",
+                    "DRIVE_DIFFERS")
+
+
+def _latest_verified(root: str) -> Dict[Tuple[str, str], dict]:
+    """The latest VERIFIED ledger line with a file, per (table, day)."""
     latest: Dict[Tuple[str, str], dict] = {}
     for r in read_tsv(os.path.join(root, "ledger.tsv")):
         if r.get("status") == "VERIFIED" and r.get("path") not in ("-", None):
             latest[(r["table"], r["day"])] = r
+    return latest
+
+
+def _stamp(r: dict) -> datetime:
+    return datetime.strptime(r["archived_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
+            say=print, minutes: Optional[float] = None,
+            clock=_time.monotonic) -> Tuple[int, dict]:
+    """Re-check every VERIFIED day written at least RECHECK_AFTER_DAYS ago and not yet re-checked
+    since it was written. With `minutes`, stops before the next day once the budget is spent;
+    `due_left` counts the due days not reached (the next night starts with them)."""
+    t0 = clock()
+    cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
+    done = {(r["table"], r["day"], r["archived_utc"])
+            for r in read_tsv(os.path.join(root, "rechecks.tsv"))}
+    tally = dict.fromkeys(RECHECK_STATUSES, 0)
+    tally["due_left"] = 0
+    due = [(k, r) for k, r in sorted(_latest_verified(root).items())
+           if _stamp(r) <= cutoff and (k[0], k[1], r["archived_utc"]) not in done]
     with conn:
         cur = conn.cursor()
-        for (table, day), r in sorted(latest.items()):
-            stamp = datetime.strptime(r["archived_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-            if stamp > cutoff or (table, day, r["archived_utc"]) in done:
-                continue
+        for i, ((table, day), r) in enumerate(due):
+            if minutes is not None and clock() - t0 > minutes * 60:
+                tally["due_left"] = len(due) - i
+                say("  re-check: time budget spent, %d due days left" % tally["due_left"])
+                break
             if in_market_window(now() if now else None):
                 raise WindowOpen()
             path = os.path.join(root, r["path"])
@@ -617,13 +647,16 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
                 cur.execute(day_hash_sql(table, TABLES[table], cols, pk),
                             (d.isoformat(), (d + timedelta(days=1)).isoformat()))
                 got = {x[0]: (int(x[1]), x[2]) for x in cur.fetchall()}.get(d, (0, None))
-                if got != (int(r["rows"]), r["pg_md5"]):
+                if got[0] == 0 and int(r["rows"]) > 0:
+                    res["db"] = "gone"
+                elif got != (int(r["rows"]), r["pg_md5"]):
                     res["db"] = "changed"
             if drive_root:
                 dp = os.path.join(drive_root, "db-archive", r["path"])
                 res["drive"] = ("missing" if not os.path.exists(dp) else
                                 "ok" if sha256_file(dp) == r["sha256"] else "differs")
             status = ("FILE_CHANGED" if res["file"] != "ok" else
+                      "DB_GONE" if res["db"] == "gone" else
                       "DB_CHANGED" if res["db"] != "ok" else
                       "DRIVE_MISSING" if res["drive"] == "missing" else
                       "DRIVE_DIFFERS" if res["drive"] == "differs" else "MATCH")
@@ -636,18 +669,69 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
     return (EXIT_MISMATCH if bad else EXIT_OK), tally
 
 
+def purge_status(root: str, now=None) -> Dict[str, dict]:
+    """Per table, from the ledger and rechecks.tsv only: how many days are VERIFIED, waiting for
+    their 7 days, due, and what their re-check of the LATEST archive said. `ready` lists the days
+    a ruled purge could start from (MATCH and D: ok). Reads F: only."""
+    cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
+    checks: Dict[Tuple[str, str, str], dict] = {}
+    for c in read_tsv(os.path.join(root, "rechecks.tsv")):
+        checks[(c["table"], c["day"], c["archived_utc"])] = c
+    out: Dict[str, dict] = {}
+    for (table, day), r in sorted(_latest_verified(root).items()):
+        t = out.setdefault(table, dict({"verified": 0, "waiting": 0, "due": 0,
+                                        "MATCH_NO_DRIVE": 0, "ready": []},
+                                       **dict.fromkeys(RECHECK_STATUSES, 0)))
+        t["verified"] += 1
+        c = checks.get((table, day, r["archived_utc"]))
+        if c is None:
+            t["waiting" if _stamp(r) > cutoff else "due"] += 1
+            continue
+        st = c.get("status")
+        if st == "MATCH" and c.get("drive") != "ok":
+            t["MATCH_NO_DRIVE"] += 1
+            continue
+        if st in t:
+            t[st] += 1
+        if st == "MATCH":
+            t["ready"].append(day)
+    return out
+
+
+def print_status(root: str, say=print, now=None) -> Dict[str, dict]:
+    st = purge_status(root, now=now)
+    say("  %-26s %8s %7s %5s %6s %6s %7s %7s %6s %6s" % (
+        "table", "verified", "waiting", "due", "ready", "nodrv", "changed", "gone", "file", "drive"))
+    for table, t in st.items():
+        r = t["ready"]
+        say("  %-26s %8d %7d %5d %6d %6d %7d %7d %6d %6d%s" % (
+            table, t["verified"], t["waiting"], t["due"], len(r), t["MATCH_NO_DRIVE"],
+            t["DB_CHANGED"], t["DB_GONE"], t["FILE_CHANGED"],
+            t["DRIVE_MISSING"] + t["DRIVE_DIFFERS"],
+            "   ready %s..%s" % (r[0], r[-1]) if r else ""))
+    return st
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--plan", action="store_true")
     g.add_argument("--run", action="store_true")
     g.add_argument("--recheck", action="store_true")
+    g.add_argument("--status", action="store_true")
     ap.add_argument("--minutes", type=float, default=60.0)
     ap.add_argument("--only", help="one table (a proof run)")
     ap.add_argument("--max-days", type=int, default=0, help="at most this many days per table")
     a = ap.parse_args(argv)
 
     run = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    if a.status:
+        # F: only: no database, no lock, no window (it reads two TSVs).
+        if not os.path.isdir(ROOT):
+            print("F_NOT_FOUND: %s is not there" % ROOT)
+            return EXIT_NO_F
+        print_status(ROOT)
+        return EXIT_OK
     if in_market_window():
         print("REFUSED: 09:30-16:00 ET -- no read of production now")
         return EXIT_WINDOW
@@ -699,7 +783,9 @@ def main(argv=None) -> int:
                     drive = pandora_drive.find_root()
                 except Exception:                                   # noqa: BLE001
                     drive = None
-                code, info = recheck(conn, ROOT, run, drive)
+                if drive is None:
+                    print("  D: not found: re-checked days stay MATCH_NO_DRIVE, never purge-ready")
+                code, info = recheck(conn, ROOT, run, drive, minutes=a.minutes)
         finally:
             conn.close()
     except WindowOpen:
