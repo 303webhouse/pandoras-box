@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import sys
+from datetime import date, timedelta
 
 import pytest
 
@@ -21,7 +22,10 @@ sys.path.insert(0, __file__.rsplit("tests", 1)[0])
 
 from services.read_only import options_chain as oc  # noqa: E402
 
-TKR, EXP = "KRE", "2026-12-18"
+# R-IV.1628(d)3: the expiry is RELATIVE TO TODAY. A fixed 2026-12-18 expired on its own date and
+# from then on the chain treated the contracts as expired (no greeks): a test failing on the
+# calendar, not on the code. 30 days out stays inside every DTE window the chain applies.
+TKR, EXP = "KRE", (date.today() + timedelta(days=30)).isoformat()
 
 
 def _contract(strike, otype="put", with_underlying_price=False):
