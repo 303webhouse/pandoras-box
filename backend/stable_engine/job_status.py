@@ -365,6 +365,67 @@ async def degraded_attempts(jobs: list[dict]) -> dict[str, dict] | None:
         return None
 
 
+#: R-IV.1628(d)4: a run's HARD STOP. A job that declares its own is read from it (the dark-pool
+#: collector's `deadline_for`: 19:50 ET, or ten minutes before the next 00:00Z reset). Every
+#: other job gets DEFAULT_RUN_LIMIT after its start: no job_runs job has run longer than about
+#: four minutes in 30 days (stable_nightly's worst, 249 s), and two hours is the window the
+#: pre-push check already uses (R-IV.1628(b)).
+DEFAULT_RUN_LIMIT = timedelta(hours=2)
+ORPHANS_SHOWN = 20
+
+
+def hard_stop_for(job: str, started_at: datetime) -> tuple[datetime, str]:
+    """(hard stop, where it comes from) for one job_runs row. Pure."""
+    if job == "darkpool_collector":
+        try:
+            from jobs.darkpool_collector import deadline_for
+            return deadline_for(started_at), "the job's own deadline"
+        except Exception:                                           # noqa: BLE001
+            pass
+    return started_at + DEFAULT_RUN_LIMIT, "default %d h after its start" % (
+        DEFAULT_RUN_LIMIT.total_seconds() // 3600)
+
+
+def orphans_from(rows: list[dict], now: datetime) -> list[dict]:
+    """job_runs rows still `running` after their hard stop, newest first. Pure."""
+    out = []
+    for r in rows:
+        st = r["started_at"]
+        if st is None:
+            continue
+        stop, src = hard_stop_for(r["job_name"], st)
+        if now > stop:
+            out.append({"job": r["job_name"], "started_at": st.isoformat(),
+                        "hard_stop": stop.isoformat(), "hard_stop_from": src})
+    out.sort(key=lambda o: o["started_at"], reverse=True)
+    return out
+
+
+async def orphan_runs(now: datetime) -> dict | None:
+    """R-IV.1628(d)4, DISPLAY ONLY: job_runs rows left `running` past their hard stop -- a run a
+    restart cut off (the old process cannot mark it failed). Nothing decides a status from this.
+    None when the ledger cannot be read -- never a fabricated empty list."""
+    try:
+        import asyncio
+
+        from database.postgres_client import get_postgres_client
+
+        async def _read():
+            pool = await get_postgres_client()
+            async with pool.acquire() as conn:
+                return await conn.fetch(
+                    "SELECT job_name, started_at FROM job_runs"
+                    " WHERE status = 'running' AND finished_at IS NULL")
+
+        rows = await asyncio.wait_for(_read(), timeout=5)
+        found = orphans_from([dict(r) for r in rows], now)
+        return {"count": len(found), "runs": found[:ORPHANS_SHOWN],
+                "note": "display only: a run left `running` past its hard stop; no status reads it"}
+    except Exception as e:                                          # noqa: BLE001
+        logger.warning("[job_status] orphan runs unreadable: %s", type(e).__name__)
+        return None
+
+
 async def health_summary(*, now: datetime | None = None) -> dict:
     """Worst job status + oldest tracked feed age, for the /health stable_jobs block.
 
@@ -437,4 +498,6 @@ async def health_summary(*, now: datetime | None = None) -> dict:
         "any_flatline": worst == "flatline",
         "unrecorded_failures": unrecorded,
         "jobs": out_jobs,
+        # R-IV.1628(d)4: display only, read by nothing that decides `worst`.
+        "orphan_runs": await orphan_runs(now),
     }

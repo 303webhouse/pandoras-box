@@ -200,6 +200,29 @@ def degraded_jobs(health: dict) -> List[Dict[str, Any]]:
     return out
 
 
+ORPHANS_NAMED = 5
+
+
+def orphan_line(health: dict) -> Optional[str]:
+    """R-IV.1628(d)4: the runs /health lists as left `running` past their hard stop, named in the
+    08:30 push (job and ET start, newest first, at most ORPHANS_NAMED and a count of the rest)."""
+    block = ((health.get("stable_jobs") or {}).get("orphan_runs") or {})
+    runs = block.get("runs") or []
+    total = block.get("count") or len(runs)
+    if not runs:
+        return None
+    named = []
+    for r in runs[:ORPHANS_NAMED]:
+        try:
+            st = to_et(datetime.fromisoformat(r["started_at"]))
+            named.append("%s (started %s %s)" % (r["job"], st.strftime("%m-%d"), clock(st)))
+        except Exception:  # noqa: BLE001
+            named.append(str(r.get("job")))
+    more = total - len(named)
+    return "left running past their hard stop: " + ", ".join(named) + (
+        " and %d more" % more if more > 0 else "")
+
+
 def decide_preopen(health: Optional[dict], now: datetime, trading_day: bool) -> Optional[Dict[str, Any]]:
     """The 08:30 ET read. Pure."""
     t = to_et(now)
@@ -215,10 +238,14 @@ def decide_preopen(health: Optional[dict], now: datetime, trading_day: bool) -> 
         parts.append(s)
     short = [parts[0]] + [f"{j['job']}: {j['attempts']} degraded attempts since its last success"
                           for j in jobs]
+    orphans = orphan_line(health)
+    if orphans:
+        parts.append(orphans)
+        short.append(orphans)
     return {"rule": RULE_PREOPEN, "subject": "", "session_date": t.date(), "fired_at": now,
             "kind": f"health degraded at {clock(t)}, before the open",
             "text": " · ".join(parts), "short": " · ".join(short),
-            "detail": {"degraded_by": by, "jobs": jobs}}
+            "detail": {"degraded_by": by, "jobs": jobs, "orphans": orphans}}
 
 
 class DegradedStreak:
