@@ -405,6 +405,11 @@ def hook_exits_snapshot() -> dict[str, dict[str, int]]:
     return {k: dict(v) for k, v in _HOOK_EXITS.items()}
 
 
+#: When this process began counting. Both counter sets live in memory and start at 0 here, so
+#: a reader of the 16:05 ET snapshot (R-IV.1628(d)5) needs to know the window they cover.
+COUNTING_SINCE = datetime.now(timezone.utc)
+
+
 # R-IV.1577(d)2: the classes whose age is judged in MARKET-OPEN time. Both are judged on the
 # age of their newest signals row against a 4-hour bound that is an IN-SESSION bound: "nothing
 # for four hours of trading". On the wall clock, the 17.5 closed hours overnight made every

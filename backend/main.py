@@ -2178,6 +2178,14 @@ async def health_check():
     except Exception as _sje:
         stable_jobs_block = {"error": str(_sje)}
 
+    # R-IV.1630(c)3: the disk watch -- database plus WAL, display only (it moves no status).
+    storage_block: dict = {}
+    try:
+        from stable_engine.storage_watch import storage_summary
+        storage_block = await storage_summary()
+    except Exception as _stw:
+        storage_block = {"error": type(_stw).__name__}
+
     # R-IV.826(c): the dark-pool depth probe reports on its own job's entry, not in a log
     # nobody reads. stable_job_status carries no detail column, so it is attached here.
     try:
@@ -2379,6 +2387,7 @@ async def health_check():
         "signal_persist_failures": persist_failures_block,
         "hermes_session": hermes_session_block,
         "stable_jobs": stable_jobs_block,
+        "storage": storage_block,
         "signals_freshness": signals_freshness_block,
         "strike_watermarks": strike_watermarks_block,
         "qqq_sma_watch": qqq_sma_block,

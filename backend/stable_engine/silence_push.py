@@ -41,6 +41,15 @@ WHAT IT CANNOT SEE.
   * A class that is not registered, and the job_runs-judged classes (above), are not watched by
     rule 2. A class that writes late every day (STRIKE_IB_BREAK, after 10:30 ET) never qualifies.
 
+TWO MORE JOBS RIDE THIS LOOP (they need its 5-minute tick, nothing else):
+  HOOK SNAPSHOT (R-IV.1628(d)5)  at the first tick in [16:05, 16:30) ET on a trading day, the
+                                 hook_exits and persistence counters of every class are written
+                                 to hook_exits_daily, once per session, with the instant this
+                                 process began counting. A restart after the close then loses
+                                 nothing; a restart BEFORE 16:05 still resets what is counted.
+  DISK (R-IV.1630(c)3)           database plus WAL above storage_watch.LINE_MB: one push a day,
+                                 any day, naming the figure. Display plus one push; no status.
+
 THE SWITCH. ENABLED below is the one switch: False and main.py does not start the loop.
 """
 from __future__ import annotations
@@ -66,6 +75,9 @@ SILENT_MIN = 9
 DEGRADED_READS = 6                 # rule 3: six consecutive 5-minute reads = 30 minutes
 REASON_CHARS = 140                 # a quoted degraded reason, cut to this
 
+HOOK_SNAPSHOT_FROM = time(16, 5)   # R-IV.1628(d)5
+HOOK_SNAPSHOT_UNTIL = time(16, 30)
+RULE_DISK = "disk"                 # R-IV.1630(c)3
 RULE_PREOPEN = "preopen"
 RULE_SILENT = "silent_class"
 RULE_DEGRADED = "degraded_30m"
@@ -298,6 +310,52 @@ def decide_silent(cls: str, first_times: Dict[date, time], sessions: List[date],
                        "usual": usual.isoformat() if usual else None}}
 
 
+def decide_disk(storage: Optional[dict], now: datetime) -> Optional[Dict[str, Any]]:
+    """R-IV.1630(c)3: database plus WAL above the line. Pure. Any day; once a day by the row key."""
+    if not storage or not storage.get("over_line") or storage.get("total_mb") is None:
+        return None
+    t = to_et(now)
+    total, line = int(storage["total_mb"]), int(storage["line_mb"])
+    text = ("database plus WAL is %d MB (database %d, WAL %d), above the %d MB line; "
+            "the volume is %d MB" % (total, int(storage["database_mb"]), int(storage["wal_mb"]),
+                                     line, int(storage.get("volume_mb") or 0)))
+    return {"rule": RULE_DISK, "subject": "", "session_date": t.date(), "fired_at": now,
+            "kind": "database disk above %d MB" % line, "text": text,
+            "detail": {k: storage.get(k) for k in ("database_mb", "wal_mb", "total_mb",
+                                                    "line_mb", "volume_mb")}}
+
+
+def hook_snapshot_due(now: datetime, trading_day: bool) -> bool:
+    """R-IV.1628(d)5: the 16:05 ET window on a trading day. Pure."""
+    return trading_day and HOOK_SNAPSHOT_FROM <= to_et(now).time() < HOOK_SNAPSHOT_UNTIL
+
+
+HOOK_DDL = """CREATE TABLE IF NOT EXISTS hook_exits_daily (
+    session_date    DATE PRIMARY KEY,         -- ET date of the session
+    taken_at        TIMESTAMPTZ NOT NULL,
+    counting_since  TIMESTAMPTZ NOT NULL,     -- this process's start: the counts' window
+    hook_exits      JSONB NOT NULL,           -- per class: received, model_rejected, ...
+    persistence     JSONB NOT NULL            -- per class: persisted, rejected, deduped
+)"""
+
+
+def write_hook_snapshot(now: datetime) -> bool:
+    """One row per session; False when the session already has one. Read-only on the counters."""
+    from stable_engine import db
+    from stable_engine import signals_freshness as sf
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(HOOK_DDL)
+            cur.execute(
+                """INSERT INTO hook_exits_daily
+                       (session_date, taken_at, counting_since, hook_exits, persistence)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (session_date) DO NOTHING RETURNING session_date""",
+                (to_et(now).date(), now, sf.COUNTING_SINCE,
+                 json.dumps(sf.hook_exits_snapshot()), json.dumps(sf.counters_snapshot())))
+            return cur.fetchone() is not None
+
+
 # ------------------------------------------------------------------ storage
 def ensure_table() -> None:
     from stable_engine import db
@@ -396,6 +454,8 @@ class Watcher:
         self._measured_for: Optional[date] = None
         self._history: Dict[str, Dict[date, time]] = {}
         self._sessions: List[date] = []
+        self._hook_done: Optional[date] = None      # R-IV.1628(d)5
+        self._disk_done: Optional[date] = None      # R-IV.1630(c)3
 
     def _measure(self, today: date, now: datetime) -> None:
         if self._measured_for == today:
@@ -437,13 +497,36 @@ class Watcher:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[silence_push] rule 2 unreadable: %s", type(exc).__name__)
 
+        # R-IV.1630(c)3: the disk watch, any day, until it has fired (or found today's row).
+        disk_alert = None
+        if self._disk_done != t.date():
+            try:
+                from stable_engine.storage_watch import storage_summary
+                disk_alert = decide_disk(await storage_summary(now), now)
+                if disk_alert:
+                    alerts.append(disk_alert)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[silence_push] disk watch unreadable: %s", type(exc).__name__)
+
         fired = []
         for a in alerts:
             try:
                 if await fire(a):
                     fired.append(a)
+                if a is disk_alert:
+                    self._disk_done = t.date()       # fired now, or its row already stood
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[silence_push] %s not recorded: %s", a["rule"], type(exc).__name__)
+
+        # R-IV.1628(d)5: the 16:05 ET counter snapshot, once per session.
+        if self._hook_done != t.date() and hook_snapshot_due(now, trading):
+            try:
+                await asyncio.to_thread(write_hook_snapshot, now)
+                self._hook_done = t.date()
+                logger.info("[silence_push] hook_exits snapshot written for %s", t.date())
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[silence_push] hook_exits snapshot not written: %s",
+                               type(exc).__name__)
         return fired
 
 
