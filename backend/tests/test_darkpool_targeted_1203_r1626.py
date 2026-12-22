@@ -119,6 +119,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(rc, "get_redis_client", _get_redis)
     monkeypatch.setattr(pg, "get_postgres_client", _get_pool)
     monkeypatch.setattr(dc, "TARGETED_SESSION", TARGET)
+    monkeypatch.setattr(dc, "TARGETED_EXTRA", frozenset())
     return state
 
 
@@ -210,3 +211,48 @@ def test_the_allowance_line():
     assert gov.quota_for("darkpool_collector") == (250, gov.TIER_STANDARD), "the 250 untouched"
     assert dc.TARGETED_CAP == 600
     assert dc.TARGETED_SESSION == date(2026, 12, 3)
+
+
+# ── R-IV.1628(d)2 / R-IV.1630(c)1: named for Wed 12-23; 12-18's eight cut-off windows added ──
+def test_the_pass_is_named_for_the_wednesday_run_with_the_eight_windows():
+    assert dc.TARGETED_NIGHT == date(2026, 12, 23)
+    assert dc.TARGETED_SESSION == date(2026, 12, 3) and dc.TARGETED_CAP == 600
+    assert dc.TARGETED_EXTRA == {(t, date(2026, 12, 18)) for t in
+                                 ("SPCX", "SPXW", "SPY", "STX", "TLT", "TSLA", "TSLL", "VLO")}
+
+
+EXTRA_DAY = date(2026, 10, 1)
+
+
+def test_named_extra_windows_ride_after_the_session_and_nothing_else_on_their_day(wired, monkeypatch):
+    monkeypatch.setattr(dc, "TARGETED_NIGHT", TONIGHT)
+    monkeypatch.setattr(dc, "TARGETED_EXTRA", frozenset({("MSFT", EXTRA_DAY)}))
+    wired["conn"] = _Conn(FIRES + [_fire(390001, "QQQ", "2026-10-01T18:10:00+00:00")])
+    tv = _Vendor()
+    res = _collect(_Vendor(gated=True), tv)
+    tickers = [c[0] for c in tv.calls]
+    assert "QQQ" not in tickers                         # same day, not named: untouched
+    assert tickers.index("MSFT") > max(tickers.index(t) for t in ("NVDA", "TSLA", "IWM"))
+    t = res["targeted"]
+    assert (t["pending_before"], t["extra_pending_before"], t["finished"]) == (4, 1, 4)
+    assert t["writes"] == ["darkpool_windows", "darkpool_pages"]
+
+
+def test_the_pass_writes_only_the_two_darkpool_tables(wired, monkeypatch):
+    """QUERY's GO rests on this: every write the PASS itself makes goes to darkpool_windows or
+    darkpool_pages. The pass is run alone on its own connection, so the night's other work and
+    the job's DDL are not in the record."""
+    monkeypatch.setattr(dc, "TARGETED_NIGHT", TONIGHT)
+    monkeypatch.setattr(dc, "TARGETED_EXTRA", frozenset({("MSFT", EXTRA_DAY)}))
+    conn = _Conn(FIRES)
+    groups = dc.group_fires(FIRES)
+    main = dc.Budget(deadline=NIGHT + timedelta(hours=3), now=lambda: NIGHT)
+    out = asyncio.run(dc.targeted_pass(conn, groups, TONIGHT, main, _Vendor()))
+    assert out["finished"] == 4 and conn.executed
+    import re
+    tables = set()
+    for sql, _a in conn.executed:
+        found = re.findall(r"(?is)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?!SET\b)([a-z_]+)", sql)
+        assert found, sql                               # every statement the pass runs is a write
+        tables.update(t.lower() for t in found)
+    assert tables == {"darkpool_windows", "darkpool_pages"}

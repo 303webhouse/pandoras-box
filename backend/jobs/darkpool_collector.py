@@ -91,9 +91,17 @@ BACKFILL = "backfill"
 # SPINE names the night (None) it never runs, and after that night it never runs again. It
 # RETURNS, never raises, and never touches the rest of the night: the lapsed 10-23 backfill
 # showed how one date literal can stop a loop that other work shares.
+#
+# R-IV.1628(d)2 / R-IV.1630(c)1: NAMED FOR THE COLLECTOR RUN OF WED 12-23, and the target gains
+# 12-18's eight forward windows that the 21:31Z restart cut off (SPCX, SPXW, SPY, STX, TLT, TSLA,
+# TSLL, VLO), inside the same 600 cap: every pending 12-03 window first, then those eight. The
+# tag keeps its registered name. The pass WRITES ONLY darkpool_windows and darkpool_pages
+# (collect_window's two tables), which is what QUERY's GO rests on.
 TARGETED_CALLER = "darkpool_targeted_1203"
 TARGETED_SESSION = date(2026, 12, 3)
-TARGETED_NIGHT: Optional[date] = None
+TARGETED_EXTRA = frozenset((t, date(2026, 12, 18)) for t in (
+    "SPCX", "SPXW", "SPY", "STX", "TLT", "TSLA", "TSLL", "VLO"))
+TARGETED_NIGHT: Optional[date] = date(2026, 12, 23)
 TARGETED_CAP = 600
 
 
@@ -455,11 +463,14 @@ async def targeted_pass(conn, groups: List["Group"], today: date, main: "Budget"
         return None
     done = {(r["ticker"], r["session_date"]) for r in await conn.fetch(DONE_SQL, list(TERMINAL))}
     items = sorted((g for g in groups
-                    if g.session == TARGETED_SESSION and (g.ticker, g.session) not in done),
-                   key=lambda g: g.ticker)
+                    if (g.session == TARGETED_SESSION or (g.ticker, g.session) in TARGETED_EXTRA)
+                    and (g.ticker, g.session) not in done),
+                   key=lambda g: (g.session != TARGETED_SESSION, g.session, g.ticker))
     out = {"session": TARGETED_SESSION.isoformat(), "caller": TARGETED_CALLER,
            "cap": TARGETED_CAP, "pending_before": len(items), "attempted": 0, "finished": 0,
-           "pages": 0, "stopped": None}
+           "pages": 0, "stopped": None,
+           "extra_pending_before": sum(1 for g in items if g.session != TARGETED_SESSION),
+           "writes": ["darkpool_windows", "darkpool_pages"]}
     if fetch is None:
         from functools import partial
         from integrations.uw_api import get_darkpool_ticker_page
