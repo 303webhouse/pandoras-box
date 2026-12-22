@@ -56,3 +56,37 @@ def test_the_call_site_passes_no_reserve_for_the_close_only():
     src = inspect.getsource(oqc.capture_slot)
     assert "reserve = 0 if slot == CLOSE_SLOT else CLOSE_RESERVE_CALLS" in src
     assert "slot_allowance(_calls_used, remaining_slots, ceiling, reserve=reserve)" in src
+
+
+# R-IV.1628(d)1 -- within the 15:59 slot, every ticker's nearest expiry is asked first.
+from datetime import date as _date
+
+
+def test_the_close_asks_every_tickers_nearest_expiry_before_any_second_expiry():
+    mon, tue, wed, fri = _date(2026, 12, 21), _date(2026, 12, 22), _date(2026, 12, 23), _date(2026, 12, 25)
+    # SPY/QQQ daily; SMH's nearest is 3 days out (Friday-only)
+    pairs = [("QQQ", mon, 0), ("SPY", mon, 0), ("QQQ", tue, 1), ("SPY", tue, 1),
+             ("QQQ", wed, 2), ("SPY", wed, 2), ("SMH", fri, 4)]
+    out = oqc.close_order(pairs)
+    assert out[:3] == [("QQQ", mon, 0), ("SPY", mon, 0), ("SMH", fri, 4)]
+    assert sorted(out) == sorted(pairs)                 # nothing added, nothing dropped
+
+
+def test_a_shed_close_keeps_the_nearest_expiry_of_every_ticker():
+    d0, d1, d2 = _date(2026, 12, 21), _date(2026, 12, 22), _date(2026, 12, 23)
+    pairs = [(t, d, i) for i, d in enumerate((d0, d1, d2)) for t in ("AAPL", "IWM", "SPY")]
+    pairs.append(("NVDA", d2, 2))                       # NVDA's nearest is 2 DTE
+    kept = oqc.close_order(pairs)[:4]                   # an allowance of 4
+    assert {t for t, _e, _d in kept} == {"AAPL", "IWM", "SPY", "NVDA"}
+    assert ("NVDA", d2, 2) in kept
+
+
+def test_only_the_close_is_reordered():
+    src = inspect.getsource(oqc.capture_slot)
+    i_close = src.index("if slot == CLOSE_SLOT:\n        union, union_err")
+    i_order = src.index("pairs = close_order(pairs)")
+    i_loop = src.index("for i, (ticker, expiry, dte) in enumerate(pairs):")
+    assert i_close < i_order < i_loop
+    # the reorder line sits inside the close-only block (8-space indent), not at slot level
+    line = [l for l in src.splitlines() if "pairs = close_order(pairs)" in l][0]
+    assert line.startswith("        pairs") and not line.startswith("            ")

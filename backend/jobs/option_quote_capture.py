@@ -254,6 +254,26 @@ def plan_pairs(session: date, tickers: Sequence[str] = TICKERS) -> List[Tuple[st
     return pairs
 
 
+def close_order(pairs: List[Tuple[str, date, int]]) -> List[Tuple[str, date, int]]:
+    """The 15:59 slot's ask order: EVERY TICKER'S NEAREST EXPIRY FIRST, whatever its DTE
+    (R-IV.1628(d)1, from QUERY's R-IV.1629(d) read).
+
+    `plan_pairs` orders by (dte, ticker), so a ticker whose nearest expiry is 2 or 3 days out
+    (a holiday week, a Friday-only weekly) sorts behind every other ticker's 1-DTE pair and is
+    the first shed when the allowance binds. At the close that is the one row R2 must have. Here
+    each pair is ranked by its place among its own ticker's pairs (0 = that ticker's nearest not
+    known absent), and the close asks rank 0 for every ticker, then rank 1, and so on; inside a
+    rank the nearer expiry, then the ticker, goes first. Earlier slots keep `plan_pairs`' order.
+    """
+    rank: Dict[str, int] = {}
+    keyed = []
+    for t, e, d in sorted(pairs, key=lambda p: (p[1], p[0])):
+        r = rank.get(t, 0)
+        rank[t] = r + 1
+        keyed.append(((r, e, t), (t, e, d)))
+    return [p for _k, p in sorted(keyed, key=lambda kp: kp[0])]
+
+
 async def calls_used_from_governor(in_memory: int) -> Dict[str, Optional[int]]:
     """R-IV.1626(b)1: the session's calls so far, as the LARGER of this process's count and the
     governor's shared count for the tag.
@@ -724,6 +744,7 @@ async def capture_slot(now: Optional[datetime] = None,
                          for t, e in extra]
         summary["planned"] = len(pairs)
         summary["union_extra_pairs"] = len(extra)
+        pairs = close_order(pairs)
 
     # PER TICKER, for the status (R-IV.1503(b)): a ticker is SAVED when a pair of it stored
     # rows, LOST when a pair of it was shed, failed or came back with nothing and none was
