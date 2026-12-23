@@ -947,7 +947,12 @@ async def _finish(run_id, summary: dict, pool) -> None:
         # Build 28: the reasons ride on EVERY closed row (an ok slot carries {} -- "nothing was
         # refused" is a reading too), in job_runs.detail, and in the error text when there are any.
         detail = {"refusals": refusals, "planned": summary.get("planned") or 0,
-                  "unavailable": summary.get("unavailable") or 0, "shed": summary.get("shed") or 0}
+                  "unavailable": summary.get("unavailable") or 0, "shed": summary.get("shed") or 0,
+                  # R-IV.1632(c)2, display only: each capped chain's split outcome ("ticker:expiry"
+                  # -> split | split_capped | split_failed | split_no_budget) and the chains still
+                  # at the 500-contract page after it. {} and [] are readings too.
+                  "split": dict(summary.get("split") or {}),
+                  "truncated": list(summary.get("truncated") or [])}
         again = summary.get("stays_due_until")
         again_txt = ("; stays due until %s ET" % again) if again else ""
         if pool is None:
