@@ -216,12 +216,40 @@ def incomplete_sessions(lookback_days: int = 10) -> list:
         return []
     if df is None or df.empty:
         return []
-    counts = {str(r["date"]): int(r["n"]) for _, r in df.iterrows()}
+    counts = {str(r["date"])[:10]: int(r["n"]) for _, r in df.iterrows()}
     if not counts:
         return []
     required = max(scoring.ANCHOR_MIN_TICKERS_FLOOR,
                    int(max(counts.values()) * scoring.ANCHOR_MIN_COVERAGE))
+    # R-IV.1634(b)2: A SESSION WITH ZERO ROWS IS THE MOST INCOMPLETE OF ALL, and a GROUP BY
+    # cannot see it -- 12-22 had no row for any ticker, so it was never named and never asked
+    # for again. Every settled trading day in the window that holds nothing is added at 0.
+    for d in missing_sessions(set(counts), lookback_days):
+        counts[d] = 0
     return [(d, n, required) for d, n in sorted(counts.items()) if n < required]
+
+
+def missing_sessions(held: set, lookback_days: int, today: date | None = None,
+                     now=None) -> list:
+    """Settled trading days in the last `lookback_days` calendar days with NO stored row.
+
+    The window matches incomplete_sessions' own (`CURRENT_DATE - lookback_days`); its right edge
+    is last_settled_session(), so tonight's unfinished session, weekends and holidays are never
+    named. A calendar that cannot answer names nothing (the edge check fails closed instead).
+    """
+    from .market_calendar import CalendarHorizonError, is_trading_day_or_none, last_settled_session
+
+    today = today or date.today()
+    try:
+        last = last_settled_session(now)
+    except CalendarHorizonError:
+        return []
+    out, d = [], today - timedelta(days=lookback_days)
+    while d <= last:
+        if is_trading_day_or_none(d) is True and d.isoformat() not in held:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
 
 
 def download_and_store(

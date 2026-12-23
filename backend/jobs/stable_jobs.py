@@ -110,6 +110,16 @@ def _newest_edge():
         return (None, None, None)
 
 
+def _expected_bar_date(now=None):
+    """last_settled_session() as an ISO date, or None when the calendar cannot answer (the
+    checker then fails closed). Read when the pass ends, the same moment as the edge."""
+    from stable_engine.market_calendar import CalendarHorizonError, last_settled_session
+    try:
+        return last_settled_session(now).isoformat()
+    except CalendarHorizonError:
+        return None
+
+
 def _nightly_work() -> dict:
     from datetime import date as _date, timedelta
     from stable_engine import bars_yf, metrics, scoring
@@ -172,6 +182,8 @@ def _nightly_work() -> dict:
     newest_bar, newest_metrics, metrics_written = _newest_edge()
     return {"coverage": coverage["coverage_pct"], "degraded": coverage["degraded"],
             "newest_bar_date": newest_bar, "newest_metrics_date": newest_metrics,
+            # R-IV.1634(b)1: what the newest bar SHOULD be, from the calendar, not the tables.
+            "expected_bar_date": _expected_bar_date(),
             "metrics_written": metrics_written,
             "metrics_rows": m.get("rows_written", 0), "themes_stored": stored,
             "held_dates": m.get("held_dates") or [],
@@ -608,6 +620,20 @@ def check_nightly_output(res: dict) -> None:
         # day with eighty minutes left to run.
         short.append("the newest bar date %s is not a settled session (%s)"
                      % (nb, _settlement_reason(nb)))
+    elif "expected_bar_date" in res and (res["expected_bar_date"] is None
+                                         or str(nb)[:10] < str(res["expected_bar_date"])[:10]):
+        # R-IV.1634(b)1, THE CALENDAR TEST. The tests around this one compare the tables with
+        # EACH OTHER; 12-22 had no bar for any ticker, so bars, metrics and coverage all agreed
+        # on 12-21 and the night recorded `ok`. An edge older than the last settled session is
+        # a missing session. Bounded by the calendar itself: the next settled session moves the
+        # edge on, and a session still missing then is incomplete_sessions' to retry (five
+        # sessions) and then to abandon, named in incomplete_abandoned.
+        if res["expected_bar_date"] is None:
+            short.append("the calendar could not name the last settled session, so the newest "
+                         "bar date %s cannot be verified" % nb)
+        else:
+            short.append("the newest bar date %s is older than the last settled session %s: "
+                         "that session is missing" % (nb, res["expected_bar_date"]))
     elif str(nm) < str(nb):
         short.append("bars reach %s but metrics stop at %s" % (nb, nm))
     elif mw == 0:
