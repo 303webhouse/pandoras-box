@@ -619,3 +619,25 @@ def test_a_day_written_before_a_column_was_dropped_is_written_again_without_it(r
     for d in (early, date(2026, 11, 3), date(2026, 11, 4)):
         assert "note" not in da.read_day(da.file_path(root, "t_test", d))[0]
         assert d in da.current_days(root, "t_test")
+
+
+def test_status_marks_a_table_archived_without_some_columns_r1632(root, monkeypatch):
+    # R-IV.1632(b): ready means the rows can go -- not that every column is on a drive
+    _archived(root, monkeypatch)
+    led = da.read_tsv(os.path.join(root, "ledger.tsv"))
+    partial = dict(led[0], archived_utc="2026-12-10T03:00:00Z", run="r9", excluded="a_col,b_col")
+    da._append(os.path.join(root, "ledger.tsv"), da.LEDGER_COLS, partial)
+    st = da.purge_status(root, now=_night)["t_test"]
+    assert st["partial"] == {"a_col,b_col"}
+    lines = []
+    da.print_status(root, say=lines.append, now=_night)
+    assert any("PARTIAL" in x and "a_col, b_col" in x for x in lines)
+
+
+def test_status_has_no_partial_mark_when_every_column_was_archived_r1632(root, monkeypatch):
+    _archived(root, monkeypatch)
+    st = da.purge_status(root, now=_night)["t_test"]
+    assert "partial" not in st
+    lines = []
+    da.print_status(root, say=lines.append, now=_night)
+    assert not any("PARTIAL" in x for x in lines)

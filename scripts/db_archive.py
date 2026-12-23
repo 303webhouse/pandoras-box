@@ -683,6 +683,12 @@ def purge_status(root: str, now=None) -> Dict[str, dict]:
                                         "MATCH_NO_DRIVE": 0, "ready": []},
                                        **dict.fromkeys(RECHECK_STATUSES, 0)))
         t["verified"] += 1
+        # R-IV.1632(b): a day archived WITHOUT some of its columns (by rule or by the account
+        # guard) is ready for a purge of its rows, not of those columns' values -- they are on
+        # no drive. Every distinct excluded set is listed, so "ready" is never read as "whole".
+        ex = (r.get("excluded") or "-").strip()
+        if ex and ex != "-":
+            t.setdefault("partial", set()).add(ex)
         c = checks.get((table, day, r["archived_utc"]))
         if c is None:
             t["waiting" if _stamp(r) > cutoff else "due"] += 1
@@ -709,6 +715,10 @@ def print_status(root: str, say=print, now=None) -> Dict[str, dict]:
             t["DB_CHANGED"], t["DB_GONE"], t["FILE_CHANGED"],
             t["DRIVE_MISSING"] + t["DRIVE_DIFFERS"],
             "   ready %s..%s" % (r[0], r[-1]) if r else ""))
+    for table, t in st.items():
+        for ex in sorted(t.get("partial") or ()):
+            say("  %-26s PARTIAL: archived without %s -- those values are on no drive"
+                % (table, ex.replace(",", ", ")))
     return st
 
 
