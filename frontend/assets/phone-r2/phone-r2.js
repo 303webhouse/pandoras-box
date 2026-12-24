@@ -254,8 +254,10 @@
     var yl = num(r.y_low), yh = num(r.y_high), vl = num(r.val), vh = num(r.vah), poc = num(r.poc);
     var cl = num(r.close), now = num(r.now), ol = num(r.on_low), oh = num(r.on_high);
     if (yl != null && yh != null) out += abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:8px;height:3px;border-radius:2px;background:' + NAVY);
-    if (vl != null && vh != null) out += abs('left:' + x(vl).toFixed(1) + '%;width:' + (x(vh) - x(vl)).toFixed(1) + '%;top:3px;height:13px;border-radius:3px;background:' + TEAL + '4d');
-    if (poc != null) out += abs('left:' + x(poc).toFixed(1) + '%;top:3px;width:2px;height:13px;background:' + TEAL);
+    /* R-IV.1641(c)4: value read 30+ minutes before its session's close (a half day) is amber. */
+    var vcol = r.value_late ? AMBER : TEAL;
+    if (vl != null && vh != null) out += abs('left:' + x(vl).toFixed(1) + '%;width:' + (x(vh) - x(vl)).toFixed(1) + '%;top:3px;height:13px;border-radius:3px;background:' + vcol + '4d');
+    if (poc != null) out += abs('left:' + x(poc).toFixed(1) + '%;top:3px;width:2px;height:13px;background:' + vcol);
     if (cl != null) out += abs('left:' + x(cl).toFixed(1) + '%;top:1px;width:1px;height:17px;background:' + GREY);
     if (now != null) out += abs('left:calc(' + x(now).toFixed(1) + '% - 6px);top:3px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + WHITE + ';border:2px solid ' + CARD);
     if (ol != null && oh != null) out += abs('left:' + x(ol).toFixed(1) + '%;width:' + (x(oh) - x(ol)).toFixed(1) + '%;top:21px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0');
@@ -934,9 +936,12 @@
         + '<span class="r2-days" role="img" aria-label="ten sessions">' + days.map(function (x) {
           var v = num(x.size_pct);
           var col = x.notable ? TEAL : x.event ? '#3b4a78' : '#26365a';
-          return '<span class="r2-day"><span class="m" style="font-size:11px;color:' + (x.notable ? TEAL : WHITE) + '">' + (v == null ? '\u2014' : v.toFixed(1)) + '</span>'
+          /* R-IV.1641(c)3: a session with no expiry of its own shares ONE bar with the next
+             (joint_to): two columns wide, the joint figure, both dates under it. Never split. */
+          var j = x.joint_to;
+          return '<span class="r2-day"' + (j ? ' style="grid-column:span 2"' : '') + '><span class="m" style="font-size:11px;color:' + (x.notable ? TEAL : WHITE) + '">' + (v == null ? '\u2014' : v.toFixed(1)) + '</span>'
             + '<span class="r2-dbar" style="height:' + (v == null ? 2 : Math.max(3, v / mx * 116)).toFixed(0) + 'px;background:' + col + '"></span>'
-            + '<span class="r2-hr">' + wd(x.date) + '</span><span class="r2-hr">' + dayNum(x.date) + '</span></span>';
+            + '<span class="r2-hr">' + wd(x.date) + (j ? '\u2013' + wd(j) : '') + '</span><span class="r2-hr">' + dayNum(x.date) + (j ? '\u2013' + dayNum(j) : '') + '</span></span>';
         }).join('') + '</span></section>';
     }
     if (Array.isArray(d.dates)) {
