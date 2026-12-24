@@ -85,8 +85,8 @@
       "sha256": "9afb826dddb13df73d5a1e5f0622806bbacef1e017fbb51dafc41a354a46311c"
     },
     "assets/phone-v2/phone-v2.js": {
-      "pin": 19,
-      "sha256": "7d4189f2e445083fdf7a6d9a4456775f56e92a2837df81f7a6c29a27d9d4fcd4"
+      "pin": 20,
+      "sha256": "64b08a60bf3f2e2158c060a7184ee6b641565eb360c9ac5a417efdabdb222061"
     },
     "assets/positions-clean.css": {
       "pin": 3,
@@ -105,8 +105,8 @@
       "sha256": "f9d82de6281c3b171ef308abc1b381f79275d6efc96ec8f5e75f0f20eb55ca88"
     },
     "v2.js": {
-      "pin": 131,
-      "sha256": "53493aa232cdb8cdc266c1128b80d136ee00f210fd811198d63d863ac2f6d9a0"
+      "pin": 132,
+      "sha256": "82ba4fb8741804495b2a891ac464f4ad32c892dfee81d07e0ea3dbca906eb96f"
     }
   }
 }

@@ -531,7 +531,7 @@ with sync_playwright() as p:
 
     # ══ 4. PHONE, AND THE STANDING WIDTHS ═══════════════════════════════════════════════
     for (w, h) in ((360, 780), (384, 832), (412, 915)):
-        pg, ctx, errs = page(b, w, h)
+        pg, ctx, errs = page(b, w, h, '?phone=classic')  # build 32 (R-IV.1635(f)1): the covered desktop starts only on the classic page at phone width
         for host in ('#bookStrip', '#crowdGauge'):
             check('%dpx: %s does not scroll sideways' % (w, host), (pg.evaluate(OVER, host) or 0) <= 1, pg.evaluate(OVER, host))
         check('%dpx: every BOOK button is at least 44px tall' % w, not pg.evaluate(TAPS, '#bookStrip button, #bookFoldBtn'),

@@ -6,6 +6,33 @@
          anything but 0 — the deck bar depends on it to clear the home indicator. -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Pandora · Agora</title>
+    <script>
+      /* R-IV.1635(f)1, build 32: ONE answer to "is the covered desktop held back?", read by this page's
+         TradingView loader and by v2.js's boot. Held at 768px or narrower unless Classic was chosen
+         for this visit (?phone=classic or ?phone=peek, the loader's own two words below). v2.js
+         starts everything it held when the window widens or BOOK is opened. */
+      window.pv2PhoneHeld = function () {
+        var q = new URLSearchParams(location.search).get('phone');
+        return q !== 'classic' && q !== 'peek' && window.matchMedia('(max-width: 768px)').matches;
+      };
+    </script>
+    <script>
+      /* R-IV.1635(f)4: the phone's own two files are fetched at once, so they do not queue behind the
+         desktop's -- but ONLY when the phone view will open: at 768px or narrower, and not on
+         ?phone=classic or ?phone=peek, which show the old page and must fetch no phone file
+         (R-IV.1607(b)). ?phone=next fetches the new look's two files instead. These pins MUST equal
+         the loader's below (a test checks). */
+      (function () {
+        if (!window.pv2PhoneHeld()) return;
+        var next = new URLSearchParams(location.search).get('phone') === 'next';
+        function pre(href, as) {
+          var l = document.createElement('link'); l.rel = 'preload'; l.as = as; l.href = href;
+          document.head.appendChild(l);
+        }
+        pre(next ? '/assets/phone-r2/phone-r2.css?v=1' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=1' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Orbit&display=swap" rel="stylesheet">
@@ -380,12 +407,25 @@
       })();
     </script>
 
-    <script src="https://s3.tradingview.com/tv.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
-    <script src="/assets/agora-quotes.js?v=3"></script>
-    <script src="/v2.js?v=131"></script>
-    <script src="/assets/b9/b9_live.js?v=3"></script>
+    <script>
+      /* R-IV.1635(f)1: TradingView's script loads only where the desktop runs. On a held phone page
+         v2.js loads it when it starts the desktop (window widened, BOOK opened) or when a chart is
+         first opened. */
+      (function () {
+        if (window.pv2PhoneHeld()) return;
+        var s = document.createElement('script'); s.id = 'tvjs'; s.src = 'https://s3.tradingview.com/tv.js';
+        s.onload = function () { s.dataset.state = 'loaded'; };
+        s.onerror = function () { s.dataset.state = 'failed'; };
+        document.head.appendChild(s);
+      })();
+    </script>
+    <!-- R-IV.1635(f)1, (c)2: deferred, in this order, so none of them holds up the page or the phone
+         loader below; all of them still run, in order, before DOMContentLoaded. -->
+    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
+    <script defer src="/assets/agora-quotes.js?v=3"></script>
+    <script defer src="/v2.js?v=132"></script>
+    <script defer src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
          ?tv=off is the permanent off switch for that page load: nothing of the tile loads -- not its
@@ -456,7 +496,7 @@
           l.href = next ? '/assets/phone-r2/phone-r2.css?v=1' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=1' : '/assets/phone-v2/phone-v2.js?v=19';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=1' : '/assets/phone-v2/phone-v2.js?v=20';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

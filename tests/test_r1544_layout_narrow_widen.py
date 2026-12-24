@@ -192,8 +192,9 @@ with sync_playwright() as p:
     check('3 no page errors', not errs, errs)
     ctx.close()
 
-    # 4. At 390px the tiles stack as before, full width.
-    pg, ctx, errs = page(b, 390, 844, LAYOUT)
+    # 4. At 390px the tiles stack as before, full width -- on the classic page: since build 32
+    # (R-IV.1635(f)1) the desktop under the phone view does not start at phone width.
+    pg, ctx, errs = page(b, 390, 844, LAYOUT, '?phone=classic')
     order = pg.evaluate(ORDER, IDS)
     check('4 phone 390: the stack order is unchanged', order == PHONE_ORDER, order)
     r = pg.evaluate(RECTS, IDS)

@@ -2261,6 +2261,21 @@
       if (key) key.textContent = 'Daily · ' + CHART_MAS.map(([t, n]) => t + ' ' + n).join(' · ');
       $('tvPopHost').innerHTML = '<div id="tvPopHostInner" style="width:100%;height:100%"></div>';
       try {
+        if (!window.TradingView) {
+          // R-IV.1635(f)1: a held phone page never loaded TradingView's script; load it now and
+          // draw this chart once it arrives. A script that already failed falls through to the
+          // "did not load" line below, so a dead network still says so.
+          window.__v2.loadTradingView();
+          const tv = document.getElementById('tvjs');
+          if (tv && !tv.dataset.state) {
+            const again = () => { _chartSym = null; openChart(sym, opener); };
+            tv.addEventListener('load', again, { once: true });
+            tv.addEventListener('error', again, { once: true });
+            $('tvPopHost').innerHTML = '<div class="tv-unavail">Loading the chart library…</div>';
+            pop.classList.add('open');
+            return;
+          }
+        }
         if (window.TradingView) {
           new TradingView.widget({
             container_id: 'tvPopHostInner', symbol: sym, interval: 'D', timezone: 'America/New_York',
@@ -7791,8 +7806,40 @@
     if (qb) qb.addEventListener('click', () => { const c = _lastRegime.composite; quoteTick(c && (c.bias_level || c.level), true); });
     try { window.__mgd = _managed.size; } catch (_) {}  // idle interval count (acceptance check)
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
+  // R-IV.1635(f)1, build 32: AT PHONE WIDTH THE COVERED DESKTOP DOES NOT START. Its grid, its
+  // polling groups and TradingView's script waited behind the phone and doubled most of its reads
+  // (SPINE measured 33 of 60 reads at open as the desktop's). boot() runs once, at once where the
+  // page is not held (v2.html's pv2PhoneHeld: wider than 768px, or Classic chosen for this visit),
+  // and on a held page the first time the window widens or BOOK is opened (#positions), because
+  // BOOK's Add button, its modal and its chart links are bound here.
+  let _booted = false;
+  function loadTradingView() {
+    if (window.TradingView || document.getElementById('tvjs')) return;
+    const s = document.createElement('script'); s.id = 'tvjs'; s.src = 'https://s3.tradingview.com/tv.js';
+    s.onload = () => { s.dataset.state = 'loaded'; };
+    s.onerror = () => { s.dataset.state = 'failed'; };
+    document.head.appendChild(s);
+  }
+  function bootOnce() {
+    if (_booted) return;
+    _booted = true;
+    loadTradingView();
+    boot();
+  }
+  window.__v2.bootDesktop = bootOnce;
+  window.__v2.loadTradingView = loadTradingView;
+  function start() {
+    const held = typeof window.pv2PhoneHeld === 'function' && window.pv2PhoneHeld();
+    if (!held) { bootOnce(); return; }
+    const mq = window.matchMedia('(max-width: 768px)');
+    const wake = () => { if (!mq.matches) bootOnce(); };
+    if (mq.addEventListener) mq.addEventListener('change', wake); else mq.addListener(wake);
+    const onHash = () => { if (location.hash === '#positions') bootOnce(); };
+    window.addEventListener('hashchange', onHash);
+    onHash();
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
 })();
 
 /* Positions panel, R-IV.509, LIVE since R-IV.697 (the "mock data only" this line used to say stopped

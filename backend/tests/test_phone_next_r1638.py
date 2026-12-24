@@ -75,7 +75,7 @@ def test_every_link_keeps_the_preview_address():
 @pytest.mark.parametrize("asset", ["phone-r2.js", "phone-r2.css"])
 def test_one_pin_each_and_the_file_exists(asset):
     pins = re.findall(r"/assets/phone-r2/" + re.escape(asset) + r"\?v=(\d+)", HTML)
-    assert len(pins) == 1, pins
+    assert pins and len(set(pins)) == 1, pins        # the loader and the head's preload: one pin
     assert int(pins[0]) >= 1
     assert (FRONT / "assets" / "phone-r2" / asset).is_file()
     # no other page pins it (only v2.html loads the phone)

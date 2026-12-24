@@ -11,6 +11,13 @@
  * frame, its title and "Not wired yet", nothing else. The sample figures exist only behind
  * ?phone=mock. R-IV.1566(f): the Plan half is not drawn at all, mock or not.
  * BOOK opens the page's own Positions panel (#positions); there is no phone book screen.
+ *
+ * Pin 20 (R-IV.1635(f), build 32): HOME DRAWS FROM ONE READ. At once from the last good copy kept
+ * on the phone (market values only, dimmed when older than 15 minutes), then from /api/phone/home,
+ * then every 15 seconds while visible. The other screens start when first swiped to, or two
+ * seconds after Home has drawn, never all at open. The covered desktop no longer starts at all at
+ * phone width (v2.js), so this script may run before v2.js: it never needs window.__v2 for Home,
+ * and the other screens wait for it.
  */
 (function () {
   'use strict';
@@ -1287,6 +1294,111 @@
         : '<span class="pv2-age pv2-mono">' + esc(rv.ok ? (rv.age ? 'regime as of the ' + rv.age : '') :(iv.ok ? 'prices ' + iv.age : '')) + '</span>');
   }
 
+  /* ── Build 32 (R-IV.1635(f)2): Home from ONE read, /api/phone/home ──────────────────────────
+     The same three answers and the same classes as before (no change of look, R-IV.1635(i));
+     every word comes from the server's Home read, which copies each value from the handler that
+     serves its screen, so Home cannot disagree with the screens. */
+  var HOME_KEY = 'pv2-home-v1', HOME_DIM_MS = 15 * 60 * 1000, HOME_EVERY_MS = 15000;
+  var home = { data: null, cached: false, busy: false };
+  function homeCacheGet() {
+    try { var o = JSON.parse(localStorage.getItem(HOME_KEY) || 'null'); return o && o.calls ? o : null; }
+    catch (e) { return null; }
+  }
+  function homeCachePut(d) { try { localStorage.setItem(HOME_KEY, JSON.stringify(d)); } catch (e) {} }
+  function homeAgeMs(d) { var t = Date.parse(isoUtc(d && d.built_at)); return Number.isFinite(t) ? Date.now() - t : null; }
+  function hNoData(c) {
+    return '<span class="pv2-word pv2-state pv2-nodata">NO DATA</span><span class="pv2-say">'
+      + esc((c && c.reason) || 'No reading.') + '</span>';
+  }
+  function hChip(t, cls) { return '<span class="pv2-chip pv2-mono' + (cls ? ' ' + cls : '') + '">' + esc(t) + '</span>'; }
+  function hLive(c) { return !!c && (c.state === 'ok' || c.state === 'stale' || c.state === 'closed'); }
+  function homeMarketH(d) {
+    var c = d.calls.regime || {}, chips = [];
+    var spx = (d.tiles || [])[0] || {};
+    if (hLive(spx) && spx.pct != null) {
+      chips.push(hChip(String(spx.symbol || 'S&P').replace(/=F$/, '') + ' ' + signed(Number(spx.pct), 2) + '%', upDown(Number(spx.pct))));
+    }
+    var sec = (d.tape || {}).sectors || {};
+    if (sec.state === 'ok') chips.push(hChip(sec.beating + ' of ' + sec.of + ' sectors beat SPY'));
+    var key = c.key || '';
+    var color = RS_LIME.indexOf(key) !== -1 ? '#7CFF6B' : RS_VERMILION.indexOf(key) !== -1 ? '#ff5c33' : '#8b98ad';
+    return (hLive(c)
+        ? '<span class="pv2-word pv2-orbit' + (c.state === 'stale' ? ' pv2-dimmed' : '') + '" style="color:' + color + '">' + esc(c.word) + '</span>'
+          + (c.fact && c.fact.words ? '<span class="pv2-say">' + esc(fixText(c.fact.words)) + '.</span>' : '')
+          + (c.settled ? '<span class="pv2-say pv2-settled">' + esc('Settled through ' + (dayWords(c.settled) || c.settled) + '.') + '</span>' : '')
+        : hNoData(c))
+      + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '');
+  }
+  function homeFearH(d) {
+    var p = d.calls.premium || {}, cr = d.calls.crowd || {}, chips = [];
+    if (!hLive(p)) return hNoData(p);
+    if (hLive(cr) && cr.word) chips.push(hChip('Crowd: ' + String(cr.word).toLowerCase()));
+    var n = p.number != null ? Number(p.number) : null;
+    return '<span class="pv2-word pv2-orbit" style="color:' + (LEAN_HEX[p.lean] || LEAN_HEX.neutral) + '">' + esc(fixText(p.word)) + '</span>'
+      + (n != null && Number.isFinite(n) ? '<span class="pv2-say">' + esc('Implied ' + (n < 0 ? 'under' : 'over') + ' realized by '
+        + Math.abs(n).toFixed(1) + ' points on average.') + '</span>' : '')
+      + (chips.length ? '<span class="pv2-chips">' + chips.join('') + '</span>' : '');
+  }
+  function homeNextH(d) {
+    var n = d.next || {}, rows = [];
+    if (n.today && n.today.words) rows.push(nextRow('TODAY', esc(n.today.words), EVENT_TONE.top));
+    [n.macro, n.fed].forEach(function (e, i) {
+      if (!e || e.state !== 'ok') return;
+      if (i === 1 && n.macro && n.macro.date === e.date && n.macro.label === e.label) return;
+      rows.push(nextRow(esc(dayWords(e.date) || e.date), esc(e.label), /^FOMC/.test(e.label) ? EVENT_TONE.top : EVENT_TONE.macro));
+    });
+    if (!rows.length) rows.push('<span class="pv2-say">No macro report on the calendar.</span>');
+    var ox = n.opex && n.opex.state === 'ok' ? 'OpEx ' + (dayWords(n.opex.date) || n.opex.date)
+      + (n.opex.days != null ? ', ' + n.opex.days + ' day' + (n.opex.days === 1 ? '' : 's') : '') : '';
+    return rows.join('') + (ox ? '<span class="pv2-age pv2-mono">' + esc(ox) + '</span>' : '');
+  }
+  function paintHome(d, cached) {
+    if (!root || !d || !d.calls) return;
+    home.data = d; home.cached = !!cached;
+    var age = homeAgeMs(d), dim = age != null && age > HOME_DIM_MS;
+    var words = ageOf(d.built_at);
+    var tag = words ? '<span class="pv2-age pv2-mono' + (dim ? ' pv2-staleage' : '') + '">'
+      + esc((cached ? 'saved copy, ' : '') + words) + '</span>' : '';
+    [['market', homeMarketH], ['fear', homeFearH], ['next', homeNextH]].forEach(function (x, i) {
+      var el = root.querySelector('[data-pv2-home="' + x[0] + '"]');
+      if (!el) return;
+      el.innerHTML = x[1](d) + (i === 0 || dim ? tag : '');     // one age line, on every answer only when old
+      el.classList.toggle('pv2-dimmed', dim);
+    });
+    if (!window.pv2HomeDrawnAt) {
+      window.pv2HomeDrawnAt = performance.now();
+      setTimeout(startScreens, 2000);            // the other screens: two seconds after Home
+    }
+  }
+  function readHome() {
+    if (MOCK || home.busy || document.hidden || !document.documentElement.classList.contains('pv2-on')) return;
+    home.busy = true;
+    fetch('/api/phone/home', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        home.busy = false;
+        if (d && d.state === 'ok' && d.calls) {
+          homeCachePut(d);
+          paintHome(d, false);
+          if (!window.pv2HomeFreshAt) window.pv2HomeFreshAt = performance.now();
+        } else if (!home.data) {
+          startScreens();                         // warming, or an older hub: the screens' own reads draw Home
+        }
+      }, function () { home.busy = false; if (!home.data) startScreens(); });
+  }
+  var screensOn = false;
+  function startScreens() {
+    if (screensOn || MOCK) return;
+    screensOn = true;
+    var tries = 0;
+    (function go() {
+      /* The screens word some reads with the desktop's own rules (window.__v2), which load deferred. */
+      if (!window.__v2 && tries++ < 50) { setTimeout(go, 100); return; }
+      refresh();
+      setInterval(refresh, 60000);
+    })();
+  }
+
   var live = { strat: null, ix: null, div: null, tide: null, radar: { data: null, status: 0 }, yc: null, fx: null,
                fear: null, crowd: null, breadth: null, movers: null, themes: null, levels: null, next: null, prior: null,
                ol: null };
@@ -1295,7 +1407,7 @@
     var scr = root.querySelector('.pv2-screen[data-pv2-n="1"]');
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', regimeCard(rv) + withOl(indexCard(iv), live.ol) + sectorCard(sv));
-    root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv) + olBlock(live.ol, true);
+    if (!home.data) root.querySelector('[data-pv2-home="market"]').innerHTML = homeMarket(rv, iv, sv) + olBlock(live.ol, true);
   }
   function paintFlow() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="2"]');
@@ -1308,7 +1420,7 @@
     var scr = root.querySelector('.pv2-screen[data-pv2-n="3"]');
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
     scr.insertAdjacentHTML('beforeend', fearCard(fv) + crowdCard(cv));
-    root.querySelector('[data-pv2-home="fear"]').innerHTML = homeFear(fv, cv);
+    if (!home.data) root.querySelector('[data-pv2-home="fear"]').innerHTML = homeFear(fv, cv);
   }
   function paintBreadth() {
     var scr = root.querySelector('.pv2-screen[data-pv2-n="4"]');
@@ -1319,7 +1431,7 @@
   function paintNext() {
     var v = nextView(live.next);
     var html = nextCard(v);
-    root.querySelector('[data-pv2-home="next"]').innerHTML = homeNext(v);
+    if (!home.data) root.querySelector('[data-pv2-home="next"]').innerHTML = homeNext(v);
     if (!html) return;                      // not read yet: keep "Loading"
     var scr = root.querySelector('.pv2-screen[data-pv2-n="5"]');
     scr.querySelectorAll('.pv2-card').forEach(function (c) { c.remove(); });
@@ -1409,6 +1521,7 @@
 
   function mark(i) {
     index = Math.max(0, Math.min(SCREENS.length - 1, i));
+    if (index > 0) startScreens();             // a screen swiped to before its two seconds
     var d = dotsBox.querySelectorAll('i');
     for (var k = 0; k < d.length; k++) d[k].className = k === index ? 'on' : '';
     dotsBox.querySelector('.pv2-more').hidden = index !== 0;
@@ -1480,9 +1593,11 @@
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
     if (!MOCK) {
-      setInterval(refresh, 60000);
+      setInterval(function () { if (!document.hidden) readHome(); }, HOME_EVERY_MS);
       document.addEventListener('visibilitychange', function () {
-        if (!document.hidden) refresh();
+        if (document.hidden) return;
+        readHome();
+        if (screensOn) refresh();
       });
     }
 
@@ -1501,7 +1616,11 @@
       });
       width = 0;
       realign();
-      refresh();
+      if (!MOCK) {
+        if (!home.data) { var saved = homeCacheGet(); if (saved) paintHome(saved, true); }
+        readHome();
+        if (screensOn) refresh();
+      }
     } else {
       document.documentElement.classList.remove('pv2-on');
       madeInert.forEach(function (el) { el.removeAttribute('inert'); });

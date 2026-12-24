@@ -154,7 +154,7 @@ AMBER = """() => { const t = document.createElement('span'); t.style.color = 'va
 
 with sync_playwright() as p:
     b = p.chromium.launch()
-    for w, h, tag, q in ((1280, 900, '1280', ''), (375, 812, '375', ''), (1280, 900, '1280 ?clean=off', '?clean=off')):
+    for w, h, tag, q in ((1280, 900, '1280', ''), (375, 812, '375', '?phone=classic'), (1280, 900, '1280 ?clean=off', '?clean=off')):
         pg, ctx, errs = page(b, w, h, q)
         ll = pg.evaluate(LOSS)
         check(tag + ' night: the Book draws the loss alert pause in the server words', len(ll) == 1 and ll[0]['t'] == WORDS, ll)

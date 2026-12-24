@@ -143,7 +143,7 @@ LINES = """() => [...document.querySelectorAll('.pq-body [data-pq-line], .pq-bod
 with sync_playwright() as p:
     b = p.chromium.launch()
     for w, h, tag in ((1280, 900, '1280'), (375, 812, '375')):
-        pg, ctx, errs = page(b, w, h)
+        pg, ctx, errs = page(b, w, h, '?phone=classic' if w < 769 else '')  # build 32 (R-IV.1635(f)1): the covered desktop starts only on the classic page at phone width
         tile = pg.evaluate("() => { const e = document.getElementById('bookBody') || document.querySelector('[gs-id=book]') || document.body; return e.textContent; }")
         check(tag + ' night: the Book tile labels Day P&L with its session, "Day P&L · Wed 12/9 close"',
               'Day P&L \u00b7 Wed 12/9 close' in tile, tile[:500])
