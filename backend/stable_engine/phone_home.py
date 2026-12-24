@@ -59,6 +59,12 @@ TTL: Dict[str, float] = {
 #: the 60-second cadence of the other settled reads.
 PREMIUM_TTL_REGULAR_S, PREMIUM_TTL_OTHER_S = 900, 3600
 
+#: A source that FAILED is asked again after this long, or after its own TTL if that is shorter.
+#: Waiting out the full TTL left PREMIUM on "no reading" for up to an hour after every restart
+#: (first P1, 2026-12-24 05:10Z: the start-up read missed the 8 s limit while a nightly attempt
+#: was downloading). Five minutes still never repeats a failing vendor read every 15 seconds.
+FAIL_RETRY_S = 300
+
 
 def ttl_for(name: str) -> float:
     if name == "premium":
@@ -811,10 +817,10 @@ async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tup
     ttl = ttl_for(name)
     if hit and mono - hit[0] < ttl and hit[2] is None:
         return hit[1], hit[2]
-    # A source with a TTL that just failed is not asked again until its TTL has passed: a failing
+    # A source with a TTL that just failed waits FAIL_RETRY_S (or its TTL, if shorter): a failing
     # vendor-backed read (fear-price's Yahoo download) must not be retried every 15 seconds.
     failed = _failed.get(name)
-    if ttl and failed and mono - failed[0] < ttl:
+    if ttl and failed and mono - failed[0] < min(ttl, FAIL_RETRY_S):
         return (hit[1] if hit else None), failed[1]
     try:
         data = await asyncio.wait_for(fn(), timeout=SOURCE_TIMEOUT_S)

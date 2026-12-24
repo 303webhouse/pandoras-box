@@ -427,7 +427,9 @@ def test_fear_price_is_read_at_most_once_per_ttl(monkeypatch, session, ttl):
     ph.reset_for_tests()
 
 
-def test_a_failed_fear_price_read_waits_its_ttl(monkeypatch):
+def test_a_failed_fear_price_read_waits_five_minutes_not_its_hour(monkeypatch):
+    """After a failure the read is asked again at five minutes, not at the end of its TTL (an hour
+    outside the session): a restart must not leave PREMIUM on "no reading" for an hour."""
     import asyncio as _a
     from stable_engine import phone_home as ph
     ph.reset_for_tests()
@@ -438,4 +440,10 @@ def test_a_failed_fear_price_read_waits_its_ttl(monkeypatch):
         out = _a.run(ph.build(sources=src))
         clock["t"] += 15
     assert calls["premium"] == 1 and "premium" in out["source_errors"]
+    clock["t"] = 1000.0 + ph.FAIL_RETRY_S - 1
+    _a.run(ph.build(sources=src))
+    assert calls["premium"] == 1                                    # not a second early
+    clock["t"] = 1000.0 + ph.FAIL_RETRY_S
+    _a.run(ph.build(sources=src))
+    assert calls["premium"] == 2                                    # asked again at five minutes
     ph.reset_for_tests()
