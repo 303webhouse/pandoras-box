@@ -68,6 +68,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from . import futures_quote
 from .market_calendar import CalendarHorizonError, is_trading_day, previous_trading_day
 
 logger = logging.getLogger(__name__)
@@ -679,6 +680,11 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
 
     plan = request_plan(now)
     with_etfs = include_etfs(now)
+    # R-IV.1647(b): Yahoo's futures bars stop at midnight ET. While they are stopped they are asked
+    # for every half hour, and futures_quote brings the rows up to date in between.
+    rested = futures_quote.resting(now, session)
+    if rested:
+        plan["intraday"] = list(ETFS) if with_etfs else list(CREDIT_SYMBOLS)
     intra, limited = _download(yf, plan["intraday"], period="5d", interval="5m", prepost=True,
                                auto_adjust=True, group_by="ticker", progress=False, threads=True,
                                actions=False)
@@ -703,6 +709,10 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
         # Keep the last stored reading (with its honest age) rather than blanking it.
         return {"rows": [], "base_session": None, "fetched_at": now}
     out = compute_rows(intra, _daily_cache["frame"] if with_etfs else None, now, with_etfs=with_etfs)
+    if rested:
+        out = futures_quote.restore(out)
+    out = futures_quote.fill(out, now, session=session, symbols=list(FUTURES), rested=rested,
+                             is_open=futures_open(now), on_limit=note_rate_limit)
     out["fetched_at"] = now
     _levels.update(out.get("levels") or {})
     _levels_at = now
@@ -786,5 +796,5 @@ def run_ext_hours_update() -> dict:
     logger.info("[stable_ext] stored %d rows (base=%s, unresolved=%s)",
                 stored, result.get("base_session"), unresolved)
     return {"stored": stored, "base_session": str(result.get("base_session")),
-            "unresolved": unresolved,
+            "unresolved": unresolved, "quoted": result.get("quoted") or 0,
             "rate_limited": bool(result.get("rate_limited") or result.get("backing_off"))}

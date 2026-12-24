@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stable_engine import ext_hours as eh  # noqa: E402
+from stable_engine import futures_quote as fq  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 
@@ -45,7 +46,10 @@ def _row(out, sym):
 
 
 @pytest.fixture(autouse=True)
-def _fresh_state():
+def _fresh_state(monkeypatch):
+    # R-IV.1647(b): an old bar makes the loop read a header; no test here may reach Yahoo.
+    fq.reset_for_tests()
+    monkeypatch.setattr(fq, "latest", lambda symbol: None)
     eh._levels.clear()
     eh._levels_at = None
     eh._backoff.update(level=0, until=None, last_hit=None)
@@ -351,9 +355,11 @@ def test_the_schedule_reads_at_most_ten_times_an_hour():
 def test_requests_per_hour_not_increased(start, max_symbols, max_calls):
     # An EMPTY daily frame is the worst case: it is never "settled", so it is re-asked for as
     # often as DAILY_MIN_GAP allows.
-    yf = FakeYF(intra=_ohlc({"ES=F": {start - timedelta(hours=1): 100.0}}), daily=pd.DataFrame())
+    yf = FakeYF(daily=pd.DataFrame())
     for s in _reads_in_an_hour():
-        eh.fetch(now=(start + timedelta(seconds=s)).astimezone(timezone.utc), yf=yf)
+        now = start + timedelta(seconds=s)
+        yf.intra = _ohlc({"ES=F": {now - timedelta(minutes=15): 100.0}})     # bars that keep coming
+        eh.fetch(now=now.astimezone(timezone.utc), yf=yf)
     n_calls, n_syms = len(yf.calls), yf.symbol_requests
     assert n_syms <= max_symbols and n_calls <= max_calls, (n_syms, n_calls)
     assert n_syms <= BEFORE_SYMBOLS_PER_HOUR and n_calls <= BEFORE_CALLS_PER_HOUR
