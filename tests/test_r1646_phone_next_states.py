@@ -315,6 +315,18 @@ with sync_playwright() as p:
     check('(b)10 without dots there is no legend for them', '20 days vs SPY' not in ' '.join(text(pg, el('sectors') + ' .r2-hr')))
     ctx.close()
 
+    # two reports on one day are one label; two dates that do not both fit are one, never cut
+    a = answers()
+    a['home']['next']['dates'] = [{'date': '2027-01-28', 'kind': 'report', 'label': 'GDP, PCE'}, {'date': '2026-12-24', 'kind': 'half_day', 'close_at': '2026-12-24T18:00:00+00:00'}]
+    pg, ctx, errs = open_page(b, a)
+    check('a two-report day and a half day fit side by side', len(text(pg, el('home') + ' .r2-strip > span')) == 2, text(pg, el('home') + ' .r2-strip > span'))
+    ctx.close()
+    a['home']['next']['dates'] = [{'date': '2027-01-14', 'kind': 'report', 'label': 'CPI, Retail sales'}, {'date': '2027-01-27', 'kind': 'report', 'label': 'Jobs report, FOMC 2pm'}]
+    pg, ctx, errs = open_page(b, a)
+    got = pg.evaluate("(s) => [...document.querySelectorAll(s)].map(n => [n.innerText.replace(/\\s+/g, ' '), n.scrollWidth > n.clientWidth + 1])", el('home') + ' .r2-strip > span')
+    check('two dates too long for the strip are the nearer one, uncut', got == [['THU 14 CPI, Retail sales', False]], got)
+    ctx.close()
+
     # (b)3 the empty frame, then a good screen kept through "warming" and an error
     pg, ctx, errs = open_page(b, answers(), mode='warming')
     n = pg.evaluate("(s) => [document.querySelectorAll(s + ' .r2-call').length, document.querySelectorAll(s + ' .r2-tile').length, document.querySelector(s).innerText.trim()]", el('home'))

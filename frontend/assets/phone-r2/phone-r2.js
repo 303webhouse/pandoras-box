@@ -1106,6 +1106,10 @@
     var el = screenEl(0);
     el.innerHTML = homeHtml(live.home);
     fitWords(el);
+    /* Two dates that do not both fit are one, the nearer: never a cut word (two reports can share a
+       day, "Jobs report, Retail sales"). */
+    var strip = el.querySelector('.r2-strip');
+    if (strip && strip.children.length > 1 && [].some.call(strip.children, function (x) { return x.scrollWidth > x.clientWidth + 1; })) strip.removeChild(strip.lastChild);
     paintHeader();
   }
   function paintScreen(n) {
