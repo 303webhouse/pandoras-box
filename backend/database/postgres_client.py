@@ -2288,6 +2288,16 @@ async def init_database():
         await conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_flow_events_time ON flow_events(captured_at DESC)
         """)
+        # R-IV.1638(i)5: which side paid (display only). Nullable, no default -- a metadata-only
+        # change; rows written before this stay NULL (unavailable), never 0.
+        await conn.execute("""
+            ALTER TABLE flow_events
+                ADD COLUMN IF NOT EXISTS call_bought BIGINT,
+                ADD COLUMN IF NOT EXISTS call_sold BIGINT,
+                ADD COLUMN IF NOT EXISTS put_bought BIGINT,
+                ADD COLUMN IF NOT EXISTS put_sold BIGINT,
+                ADD COLUMN IF NOT EXISTS net_bought BIGINT
+        """)
         # Auto-clean old flow events (>90 days) on deploy
         await conn.execute("""
             DELETE FROM flow_events WHERE captured_at < NOW() - INTERVAL '90 days'

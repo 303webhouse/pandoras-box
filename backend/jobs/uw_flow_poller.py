@@ -35,6 +35,98 @@ POLLER_CONFIG = {
 FLOW_POLLER_TICKERS = sorted(LIQUID_UNIVERSE)
 
 
+# R-IV.1638(i)5 -- the vendor's flow-per-expiry row carries the premium that traded at the ask
+# (the buyer paid) and at the bid (the seller received): api_spec.yaml "Flow per expiry",
+# call_premium_ask_side / call_premium_bid_side / put_premium_ask_side / put_premium_bid_side.
+SIDE_FIELDS = ("call_premium_ask_side", "call_premium_bid_side",
+               "put_premium_ask_side", "put_premium_bid_side")
+NO_SIDES = {"call_bought": None, "call_sold": None, "put_bought": None, "put_sold": None,
+            "net_bought": None}
+
+
+def sum_side_premiums(flow_rows) -> Dict[str, Optional[int]]:
+    """Sum the four buyer/seller premiums across a ticker's expiry rows, in dollars.
+
+    net_bought = (calls bought - calls sold) - (puts bought - puts sold): positive when the
+    money paid up for calls or sold puts. Display only -- sentiment, flow_sentiment and every
+    figure another part reads are computed elsewhere and are untouched.
+
+    When no row carries any of the four fields the answer is None for all five (unavailable),
+    NOT 0 -- a zero would read as "balanced".
+    """
+    tot = {k: 0.0 for k in SIDE_FIELDS}
+    seen = False
+    for row in flow_rows or ():
+        for k in SIDE_FIELDS:
+            try:
+                v = row.get(k)
+                if v is None or v == "":
+                    continue
+                tot[k] += float(v)
+                seen = True
+            except (ValueError, TypeError, AttributeError):
+                continue
+    if not seen:
+        return dict(NO_SIDES)
+    cb = int(tot["call_premium_ask_side"])
+    cs = int(tot["call_premium_bid_side"])
+    pb = int(tot["put_premium_ask_side"])
+    ps = int(tot["put_premium_bid_side"])
+    return {"call_bought": cb, "call_sold": cs, "put_bought": pb, "put_sold": ps,
+            "net_bought": (cb - cs) - (pb - ps)}
+
+
+def tide_leaders(rows, n: int = 5, universe=None) -> Dict:
+    """WHO MOVES THE TIDE (R-IV.1638(i)5): the n most bullish and n most bearish names by
+    net_bought, in $M, marked with how many names it covers.
+
+    RULE (h): this never shows which names Nick holds. Rows are kept ONLY if the ticker is in
+    the poller's fixed public universe (default FLOW_POLLER_TICKERS = the liquid allowlist);
+    positions are never read here. A row without a net (vendor sent no sides) is not counted.
+
+    Bullish = largest positive nets, bearish = most negative nets; a name never appears on the
+    wrong side, so a thin day can return fewer than n on a side.
+    Returns {"covers": int, "label": "20 names", "bullish": [...], "bearish": [...]}, each entry
+    {"ticker", "net_m"} with net_m in $M (2 dp).
+    """
+    uni = {t.upper() for t in (universe if universe is not None else FLOW_POLLER_TICKERS)}
+    latest: Dict[str, float] = {}
+    for r in rows or ():
+        try:
+            t = str(r.get("ticker") or "").upper()
+            v = r.get("net_bought")
+            if t not in uni or v is None:
+                continue
+            latest[t] = float(v)
+        except (ValueError, TypeError, AttributeError):
+            continue
+    ranked = sorted(latest.items(), key=lambda kv: (-kv[1], kv[0]))
+    bull = [{"ticker": t, "net_m": round(v / 1e6, 2)} for t, v in ranked if v > 0][:n]
+    bear = [{"ticker": t, "net_m": round(v / 1e6, 2)}
+            for t, v in sorted(latest.items(), key=lambda kv: (kv[1], kv[0])) if v < 0][:n]
+    return {"covers": len(latest), "label": "%d names" % len(latest),
+            "bullish": bull, "bearish": bear}
+
+
+async def load_tide_rows(pool, lookback_hours: int = 72) -> List[Dict]:
+    """Newest flow_events row per universe ticker with its net (read only, no vendor call).
+    Rows are the flow-per-expiry day total, so the newest row is the day so far."""
+    if not pool:
+        return []
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT DISTINCT ON (ticker) ticker, net_bought::float8 AS net_bought, captured_at
+            FROM flow_events
+            WHERE captured_at >= NOW() - ($1 * INTERVAL '1 hour')
+              AND ticker = ANY($2::text[])
+            ORDER BY ticker, captured_at DESC
+            """,
+            lookback_hours, list(FLOW_POLLER_TICKERS),
+        )
+    return [dict(r) for r in rows]
+
+
 async def aggregate_ticker_flow(ticker: str) -> Optional[Dict]:
     """
     Fetch per-ticker flow from UW and aggregate across all expiry rows.
@@ -66,6 +158,9 @@ async def aggregate_ticker_flow(ticker: str) -> Optional[Dict]:
             put_volume += int(row.get("put_volume", 0) or 0)
         except (ValueError, TypeError):
             continue
+
+    # R-IV.1638(i)5: which side paid. NEW figures only -- nothing below reads them.
+    sides = sum_side_premiums(flow_data)
 
     total_premium = call_premium + put_premium
     if total_premium == 0 and call_volume == 0 and put_volume == 0:
@@ -121,6 +216,7 @@ async def aggregate_ticker_flow(ticker: str) -> Optional[Dict]:
         "change_pct": float(change_pct) if change_pct is not None else None,
         "volume": int(volume) if volume is not None else None,
         "source": "railway_poller",
+        **sides,
     }
 
 
@@ -196,8 +292,10 @@ async def run_flow_poller():
                     INSERT INTO flow_events
                         (ticker, pc_ratio, call_volume, put_volume, total_premium,
                          call_premium, put_premium, flow_sentiment, price, change_pct,
-                         volume, source, captured_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+                         volume, source, captured_at,
+                         call_bought, call_sold, put_bought, put_sold, net_bought)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(),
+                            $13, $14, $15, $16, $17)
                 """,
                     row["ticker"],
                     row["pc_ratio"],
@@ -211,6 +309,11 @@ async def run_flow_poller():
                     row["change_pct"],
                     row["volume"],
                     row["source"],
+                    row.get("call_bought"),
+                    row.get("call_sold"),
+                    row.get("put_bought"),
+                    row.get("put_sold"),
+                    row.get("net_bought"),
                 )
             written += 1
 
