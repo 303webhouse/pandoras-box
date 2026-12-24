@@ -464,14 +464,17 @@ async def stable_ext_hours_loop():
 # IWM) every 5 minutes, ONLY in pre-market, after hours and overnight (THE calendar). Display only.
 async def _overnight_tick() -> dict:
     """One read of the line, stored, then build 24's SPY rule over the same reads (no second
-    vendor call). The alert check can never stop the read from being stored."""
-    from stable_engine import offhours_alerts, overnight_line
+    vendor call), then SPY's volume record (R-IV.1655(a)): a row, never a push. Neither check can
+    stop the read from being stored."""
+    from stable_engine import offhours_alerts, overnight_line, overnight_volume
 
     now = datetime.now(timezone.utc)
     rows = await overnight_line.read_all(now)
     n = await asyncio.to_thread(overnight_line.store, rows)
     fired = await offhours_alerts.check(rows, now)
-    return {"read": n, "alerts": [f"{a['direction']} {a['level']}%" for a in fired]}
+    volume = await overnight_volume.check(rows, now)
+    return {"read": n, "alerts": [f"{a['direction']} {a['level']}%" for a in fired],
+            "volume_recorded": volume is not None}
 
 
 async def stable_overnight_line_loop():
