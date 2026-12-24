@@ -56,6 +56,9 @@ STARTUP_FILES = (
     os.path.join("integrations", "uw_spend_ledger.py"),
     os.path.join("models", "position_watch_events.py"),
     os.path.join("models", "notables_log.py"),
+    # R-IV.1641(d), (g): their DDL constants run in main.py's boot block; the phone's VOL screen reads both.
+    os.path.join("jobs", "iv_snapshot.py"),
+    os.path.join("stable_engine", "phone_calls_daily.py"),
 )
 
 #: Read paths: the surfaces a consumer reaches. `api` is included because R-IV.1052(b) names

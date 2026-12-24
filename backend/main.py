@@ -416,6 +416,19 @@ async def lifespan(app: FastAPI):
                 await conn.execute(_PW_IDX)
             except Exception as _pw_ddl_err:
                 logger.warning("position_watch_events migration failed: %s", _pw_ddl_err)
+            # R-IV.1641(d), (g): iv_snapshots and phone_calls_daily (with its put_markup column),
+            # AT STARTUP because the phone's VOL screen SELECTs them. Until now only their writers
+            # made them: the 16:45 ET snapshot, and the row written after the close. Sixth instance
+            # of the same guard. Each DDL is its writer's own constant: one author of each schema.
+            try:
+                from jobs.iv_snapshot import DDL as _IV_DDL
+                from stable_engine.phone_calls_daily import ADD_MARKUP as _PCD_MARKUP
+                from stable_engine.phone_calls_daily import DDL as _PCD_DDL
+                for _ph_sql in (_IV_DDL, _PCD_DDL, _PCD_MARKUP):
+                    await conn.execute(_ph_sql)
+            except Exception as _ph_ddl_err:
+                logger.warning("phone VOL tables migration failed: %s: %s",
+                               type(_ph_ddl_err).__name__, _ph_ddl_err)
             # R-IV.1259(h), wired under R-IV.1265(g)2: notables_log + notables_outcomes,
             # created in THE DEPLOY THAT WRITES THEM and not before -- an empty table that
             # predates its writer is the state a later reader mistakes for a quiet day. The DDL
