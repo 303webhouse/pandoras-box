@@ -64,7 +64,7 @@
       { pic: 'priced', text: 'PREMIUM. Dot: what options price in. Ring: how much it has really moved in 20 days. Dot left of the ring means options are cheap, calls and puts alike.', card: 'premium' },
       { pic: 'vixcurve', text: 'VIX CURVE. The price of fear for the next 9 days out to 6 months. Rising is calm. Falling is stress.', card: 'curve' },
       { pic: 'flow', text: 'PUT MARKUP. How much more puts cost than calls. EXIT COST. The spread you pay to get out, against normal.', card: 'put_markup|exit_cost' },
-      { pic: 'movers', text: 'CHEAPEST AND DEAREST. What options price in, as a share of how much the stock has moved.', card: 'cheap_dear' }
+      { pic: 'movers', text: 'CHEAPEST AND DEAREST. What options price in, as a share of how much the stock has moved. E: reports earnings within two weeks.', card: 'cheap_dear' }
     ] },
     levels: { title: 'HOW TO READ LEVELS', rows: [
       { pic: 'map', text: 'Navy: yesterday\u2019s range. Teal: value, where most of yesterday\u2019s trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
@@ -129,6 +129,15 @@
     if (t == null) return '';
     return MT_HM.format(new Date(t)).replace(':00 ', ' ') + ' MT';
   }
+  var MT_YMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit' });
+  var MT_WD = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', weekday: 'short' });
+  /* R-IV.1647(c)14: a late time from another day (his day, in Mountain) says that day, "TUE", because
+     "2 PM MT" would read as today's. A date without an hour can only say its day. */
+  function lateTime(v) {
+    var t = ms(v);
+    if (t == null) return /^\d{4}-\d\d-\d\d$/.test(String(v || '')) ? wd(v) : '';
+    return MT_YMD.format(new Date(t)) === MT_YMD.format(new Date()) ? mt(v) : MT_WD.format(new Date(t)).toUpperCase();
+  }
   function dayNoon(d) { return new Date(String(d).slice(0, 10) + 'T17:00:00Z'); }
   function wd(d) { return d ? ET_WD.format(dayNoon(d)).toUpperCase() : ''; }
   function dayNum(d) { return d ? String(Number(String(d).slice(8, 10))) : ''; }
@@ -150,6 +159,15 @@
   }
   var RS_LIME = ['uptrend', 'melt_up', 'recovery', 'narrow_uptrend'];
   var RS_RED = ['breakdown', 'bear_market', 'bear_market_rally', 'crash_liquidation'];
+
+  /* R-IV.1646(b)4 and 5. LATE is grey all through: the number, the bar, the border and the picture.
+     CLOSED is asleep: dimmed, with CLOSE. Every drawing below asks these two, never its own rule. */
+  var SLATE = '#5b6b88', DUSK = '#33415f';
+  function late(o) { return has(o) && o.state === 'stale'; }
+  function shut(o) { return has(o) && o.state === 'closed'; }
+  function tone(o, colour) { return late(o) ? GREY : colour; }
+  function asleep(o) { return shut(o) ? ' r2-asleep' : ''; }
+  var CLOSE = '<span style="color:' + DIM + '">CLOSE</span>';
 
   /* ── Drawing pieces ────────────────────────────────────────────────────────────────────── */
   function hd(label, right, rightStyle) {
@@ -186,27 +204,28 @@
       + (tickAt != null ? abs('left:' + tickAt.toFixed(1) + '%;top:1px;width:1px;height:12px;background:' + GREY) : '')
       + '</span>';
   }
-  function dial(pos) {
-    var seg = [RED, '#a8452f', '#33415f', '#4f9a4b', LIME].map(function (c) {
+  function dial(pos, grey) {
+    var seg = (grey ? [DUSK, DUSK, DUSK, DUSK, DUSK] : [RED, '#a8452f', DUSK, '#4f9a4b', LIME]).map(function (c) {
       return '<span style="flex:1;height:6px;border-radius:2px;background:' + c + '"></span>';
     }).join('');
     return '<span class="r2-dial" role="img" aria-label="' + pos + ' of 100">' + seg
-      + (pos != null ? abs('left:calc(' + pos + '% - 2px);top:0;width:4px;height:14px;border-radius:2px;background:' + WHITE + ';box-shadow:0 0 0 2px ' + CARD) : '')
+      + (pos != null ? abs('left:calc(' + pos + '% - 2px);top:0;width:4px;height:14px;border-radius:2px;background:' + (grey ? GREY : WHITE) + ';box-shadow:0 0 0 2px ' + CARD) : '')
       + '</span>';
   }
-  function ribbon(labels, held) {
+  function ribbon(labels, held, grey) {
     var list = (labels || []).slice(-40);
     var strong = clamp(num(held) || 0, 0, list.length);
     return '<span class="r2-ribbon" role="img" aria-label="40 sessions">' + list.map(function (lb, i) {
-      var c = RS_RED.indexOf(lb) >= 0 ? RED : RS_LIME.indexOf(lb) >= 0 ? LIME : '#5b6b88';
+      var c = grey ? SLATE : RS_RED.indexOf(lb) >= 0 ? RED : RS_LIME.indexOf(lb) >= 0 ? LIME : SLATE;
       return '<span style="background:' + c + ';opacity:' + (i >= list.length - strong ? 1 : 0.72) + '"></span>';
     }).join('') + '</span>';
   }
-  function crowdBar(dot, ring) {
+  function crowdBar(dot, ring, grey) {
+    var c = grey ? GREY : TEAL;
     return '<span class="r2-cbar">'
-      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:linear-gradient(90deg,' + TEAL + '99 0%,' + TEAL + '99 10%,' + TRACK + ' 10%,' + TRACK + ' 90%,' + TEAL + '99 90%,' + TEAL + '99 100%)')
+      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:linear-gradient(90deg,' + c + '99 0%,' + c + '99 10%,' + TRACK + ' 10%,' + TRACK + ' 90%,' + c + '99 90%,' + c + '99 100%)')
       + abs('left:50%;top:2px;width:1px;height:10px;background:' + DIM)
-      + (dot != null ? abs('left:calc(' + dot + '% - 5px);top:2px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + TEAL + ';border:2px solid ' + TEAL) : '')
+      + (dot != null ? abs('left:calc(' + dot + '% - 5px);top:2px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + c + ';border:2px solid ' + c) : '')
       + (ring != null ? abs('left:calc(' + ring + '% - 5px);top:2px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + CARD + ';border:2px solid ' + GREY) : '')
       + '</span>';
   }
@@ -255,11 +274,11 @@
     var cl = num(r.close), now = num(r.now), ol = num(r.on_low), oh = num(r.on_high);
     if (yl != null && yh != null) out += abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:8px;height:3px;border-radius:2px;background:' + NAVY);
     /* R-IV.1641(c)4: value read 30+ minutes before its session's close (a half day) is amber. */
-    var vcol = r.value_late ? AMBER : TEAL;
+    var vcol = late(r) ? GREY : r.value_late ? AMBER : TEAL;
     if (vl != null && vh != null) out += abs('left:' + x(vl).toFixed(1) + '%;width:' + (x(vh) - x(vl)).toFixed(1) + '%;top:3px;height:13px;border-radius:3px;background:' + vcol + '4d');
     if (poc != null) out += abs('left:' + x(poc).toFixed(1) + '%;top:3px;width:2px;height:13px;background:' + vcol);
     if (cl != null) out += abs('left:' + x(cl).toFixed(1) + '%;top:1px;width:1px;height:17px;background:' + GREY);
-    if (now != null) out += abs('left:calc(' + x(now).toFixed(1) + '% - 6px);top:3px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + WHITE + ';border:2px solid ' + CARD);
+    if (now != null) out += abs('left:calc(' + x(now).toFixed(1) + '% - 6px);top:3px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + tone(r, WHITE) + ';border:2px solid ' + CARD);
     if (ol != null && oh != null) out += abs('left:' + x(ol).toFixed(1) + '%;width:' + (x(oh) - x(ol)).toFixed(1) + '%;top:21px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0');
     return out + '</span>';
   }
@@ -305,7 +324,9 @@
   function tileHtml(k, t, home, alarmOn) {
     var regular = inSession(home);
     var isIndex = !!ETF_OF[k];
-    var label = isIndex ? (regular ? ETF_OF[k] : FUT_OF[k]) : LABEL[k];
+    /* (b)12: outside the session the label is whatever the server priced, the future or its ETF. */
+    var sent = has(t) && t.symbol ? String(t.symbol).replace(/=F$/, '') : null;
+    var label = isIndex ? (regular ? ETF_OF[k] : sent || FUT_OF[k]) : LABEL[k];
     var go = isIndex ? (regular ? 'levels' : 'futures') : TILE_GO[k];
     var right = isIndex ? squares(((home.trend || {}).rows || {})[ETF_OF[k]]) : '';
     var ud = has(t) ? num(t.ud) : null;
@@ -336,7 +357,7 @@
         var chg = num(t.change_pts);
         if (!regular) {
           dim = true;
-          right = '<span style="color:' + DIM + '">CLOSE</span>';
+          right = CLOSE;
           small = curveWordHtml(cw);
         } else if (alarmOn && pct != null) {
           small = signedPct(pct, 0);
@@ -352,9 +373,13 @@
       }
       bigColour = moveColour;
       bar = usualBar(ud, stock ? (moveColour === WHITE ? GREY : moveColour) : (moveColour === TEAL ? TEAL : GREY));
-      if (t.state === 'stale') {
-        bigColour = GREY;
-        small = '<span style="color:' + AMBER + '">' + esc(mt(t.as_of)) + '</span>';
+      if (late(t)) {
+        bigColour = GREY; style = '';
+        bar = usualBar(ud, GREY);
+        small = '<span style="color:' + AMBER + '">' + esc(lateTime(t.as_of)) + '</span>';
+      } else if (shut(t)) {
+        dim = true; style = '';
+        if (isIndex) small = CLOSE; else right = CLOSE;
       }
     }
     return '<button type="button" class="r2-tile' + (dim ? ' r2-asleep' : '') + '" data-r2-go="' + GO[go] + '"'
@@ -366,13 +391,13 @@
 
   function callCard(o) {
     return '<button type="button" class="r2-call" data-r2-go="' + GO[o.go] + '" style="border-color:' + o.border + '">'
-      + '<span class="r2-hd"><span class="r2-lb">' + o.label + '</span><span class="r2-cn">' + (o.number || '') + '</span></span>'
+      + '<span class="r2-hd" style="gap:6px"><span class="r2-lb">' + o.label + '</span><span class="r2-cn">' + (o.number || '') + '</span></span>'
       + '<span class="r2-word" style="color:' + o.colour + '">' + o.word + '</span>' + o.visual + '</button>';
   }
   function callState(c) {
     /* (e) late: the time replaces the small figure, in amber; missing: a dash and "no reading". */
     if (!has(c) || c.state === 'no_reading') return { word: '\u2014', colour: GREY, number: MISSING, missing: true };
-    if (c.state === 'stale') return { stale: '<span style="color:' + AMBER + '">' + esc(mt(c.as_of)) + '</span>' };
+    if (c.state === 'stale') return { stale: '<span style="color:' + AMBER + '">' + esc(lateTime(c.as_of)) + '</span>' };
     return {};
   }
   function premiumWord(w) { return String(w || '').replace(/^PREMIUM\s+/i, ''); }
@@ -382,26 +407,26 @@
     var s = callState(mm);
     out.push(callCard({ label: 'BIAS', go: 'sectors', number: s.number || s.stale || (num((mm || {}).position) != null ? mm.position : ''),
       word: s.word || esc(mm.word), colour: s.colour || (s.stale ? GREY : leanHex(mm.lean)),
-      border: s.missing ? LINE : alpha(leanHex(mm.lean) === WHITE ? LINE : leanHex(mm.lean), s.missing ? '' : '73'),
-      visual: dial(s.missing ? null : num(mm.position)) }));
+      border: s.missing || s.stale ? LINE : alpha(leanHex(mm.lean) === WHITE ? LINE : leanHex(mm.lean), '73'),
+      visual: dial(s.missing ? null : num(mm.position), !!s.stale) }));
     s = callState(rg);
     out.push(callCard({ label: 'REGIME', go: 'levels', number: s.number || s.stale || (num((rg || {}).number) != null ? 'DAY ' + rg.number : ''),
       word: s.word || esc(rg.word), colour: s.colour || (s.stale ? GREY : leanHex(rg.lean)),
-      border: s.missing || leanHex((rg || {}).lean) === WHITE ? LINE : alpha(leanHex(rg.lean), '73'),
-      visual: s.missing ? ribbon([], 0) : ribbon(rg.ribbon, rg.number) }));
+      border: s.missing || s.stale || leanHex((rg || {}).lean) === WHITE ? LINE : alpha(leanHex(rg.lean), '73'),
+      visual: s.missing ? ribbon([], 0) : ribbon(rg.ribbon, rg.number, !!s.stale) }));
     s = callState(cr);
     var f = (cr || {}).fact || {};
     out.push(callCard({ label: 'CROWD', go: 'vol', number: s.number || s.stale || (num(f.extreme) != null && num(f.of) != null ? f.extreme + ' OF ' + f.of : ''),
       word: s.word || esc(cr.word), colour: s.colour || (s.stale ? GREY : leanHex(cr.lean)),
-      border: s.missing || leanHex((cr || {}).lean) === WHITE ? LINE : alpha(leanHex(cr.lean), '73'),
-      visual: s.missing ? crowdBar(null, null) : crowdBar(num((cr.positions || {})['PUT/CALL']), num((cr.positions || {}).FUTURES)) }));
+      border: s.missing || s.stale || leanHex((cr || {}).lean) === WHITE ? LINE : alpha(leanHex(cr.lean), '73'),
+      visual: s.missing ? crowdBar(null, null) : crowdBar(num((cr.positions || {})['PUT/CALL']), num((cr.positions || {}).FUTURES), !!s.stale) }));
     s = callState(pr);
     var pf = (pr || {}).fact || {};
     out.push(callCard({ label: 'PREMIUM', go: 'vol',
       number: s.number || s.stale || (num(pf.implied) != null && num(pf.realized) != null ? num(pf.implied).toFixed(1) + ' / ' + num(pf.realized).toFixed(1) : ''),
       word: s.word || esc(premiumWord(pr.word)), colour: s.colour || (s.stale ? GREY : leanHex(pr.lean)),
-      border: s.missing || leanHex((pr || {}).lean) === WHITE ? LINE : alpha(leanHex(pr.lean), '73'),
-      visual: premiumBar(s.missing ? null : num(pr.position), leanHex((pr || {}).lean) === WHITE ? GREY : leanHex((pr || {}).lean)) }));
+      border: s.missing || s.stale || leanHex((pr || {}).lean) === WHITE ? LINE : alpha(leanHex(pr.lean), '73'),
+      visual: premiumBar(s.missing ? null : num(pr.position), s.stale || leanHex((pr || {}).lean) === WHITE ? GREY : leanHex((pr || {}).lean)) }));
     return '<div class="r2-calls">' + out.join('') + '</div>';
   }
 
@@ -411,14 +436,14 @@
     var t = (tape || {}).tide;
     var right, bar = centreBar(0, GREY), dim = false;
     if (!has(t) || t.state === 'no_reading') right = MISSING;
-    else if (t.state === 'closed') { right = '<span style="color:' + DIM + '">CLOSE</span>'; dim = true; }
+    else if (shut(t)) { right = CLOSE; dim = true; }
     else {
       var w = TIDE_SHORT[t.word] || '', n = num(t.net);
       var c = tideColour(t.word);
       if (t.state === 'stale') c = GREY;
-      right = '<span style="color:' + c + '">' + w + (n != null ? ' ' + money(n, true) : '') + '</span>'
-        + (t.state === 'stale' ? ' <span style="color:' + AMBER + '">' + esc(mt(t.as_of)) + '</span>' : '');
-      if (n != null) bar = centreBar(n / 250e6, c);
+      right = '<span style="color:' + c + '">' + w + (n != null ? ' ' + money(n, true) : '') + '</span>';
+      if (late(t)) bar = '<span class="r2-ts" style="color:' + AMBER + '">' + esc(lateTime(t.as_of)) + '</span>';   // its time takes the bar's place
+      else if (n != null) bar = centreBar(n / 250e6, c);
     }
     return '<button type="button" class="r2-mini' + (dim ? ' r2-asleep' : '') + '" data-r2-go="2">'
       + '<span class="r2-hd"><span class="r2-lb">FLOW</span><span class="r2-mv">' + right + '</span></span>' + bar + '</button>';
@@ -437,23 +462,29 @@
   }
   function breadthMini(home) {
     var b = breadthVals(home);
-    var right, bars = '';
+    var right, bars = '', old = false;
     if (!b) right = MISSING;
     else {
-      var old = b.date && lastSession(home) && String(b.date).slice(0, 10) < lastSession(home);
-      right = (old ? '<span style="color:' + AMBER + '">' + wd(b.date) + '</span> ' : '')
-        + b.v.map(function (v) { return v == null ? '\u2014' : String(Math.round(v)); }).join(' ');
+      old = !!(b.date && lastSession(home) && String(b.date).slice(0, 10) < lastSession(home));
+      var grey = old || late(b);
+      right = '<span' + (grey ? ' style="color:' + GREY + '"' : '') + '>'
+        + b.v.map(function (v) { return v == null ? '\u2014' : String(Math.round(v)); }).join(' ') + '</span>';
+      /* (b)6: with its day the line is the card's longest, so both ends give a little at 360 px. */
+      if (old) right = '<span style="color:' + AMBER + ';font-size:11px;letter-spacing:-0.2px;margin-right:4px">' + wd(b.date) + '</span>' + right;
       bars = b.v.map(function (v) {
-        return '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + breadthTone(v) + '"></i>') + '</span>';
+        return '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + (grey ? GREY : breadthTone(v)) + '"></i>') + '</span>';
       }).join('');
     }
     return '<button type="button" class="r2-mini" data-r2-go="3">'
-      + '<span class="r2-hd"><span class="r2-lb">BREADTH</span><span class="r2-mv">' + right + '</span></span>'
+      + '<span class="r2-hd"' + (old ? ' style="gap:4px"' : '') + '><span class="r2-lb"' + (old ? ' style="letter-spacing:0.8px"' : '') + '>BREADTH</span><span class="r2-mv">' + right + '</span></span>'
       + '<span class="r2-fbs">' + bars + '</span></button>';
   }
-  function cellBg(p) {
+  /* (b)8: a sector's shade is its share of the day's largest move, which counts as 2.6% at least, so
+     a quiet day stays pale and on a big day the tiles still differ. */
+  function dayTop(rows) { return Math.max.apply(null, rows.map(function (r) { return Math.abs(r.p); }).concat([2.6])); }
+  function cellBg(p, top) {
     if (p == null || p === 0) return LINE;
-    var a = Math.min(0.75, 0.10 + 0.25 * Math.abs(p));
+    var a = 0.10 + 0.65 * Math.min(1, Math.abs(p) / (top || 2.6));
     return p > 0 ? 'rgba(124,255,107,' + a.toFixed(2) + ')' : 'rgba(255,92,51,' + a.toFixed(2) + ')';
   }
   function sectorsCard(home) {
@@ -467,18 +498,18 @@
     if (num(s.spy) != null) rows.push({ sym: 'SPY', p: num(s.spy), spy: true });
     rows.sort(function (a, b) { return b.p - a.p; });
     var right = num(s.beating) != null && num(s.of) != null ? s.beating + ' of ' + s.of + ' beat SPY' : '';
-    return '<button type="button" class="r2-card r2-tight" data-r2-go="3">' + hd('SECTORS', right)
+    var top = dayTop(rows);
+    return '<button type="button" class="r2-card r2-tight' + asleep(s) + '" data-r2-go="3">' + hd('SECTORS', stateRight(s) || right)
       + '<span class="r2-cells">' + rows.map(function (r) {
-        return '<span style="background:' + cellBg(r.p) + (r.spy ? ';border-color:' + WHITE : '') + '"><b>' + esc(r.sym) + '</b>' + signedPct(r.p, 1) + '</span>';
+        return '<span style="background:' + (late(s) ? LINE + ';color:' + GREY : cellBg(r.p, top)) + (r.spy ? ';border-color:' + tone(s, WHITE) : '') + '"><b>' + esc(r.sym) + '</b>' + signedPct(r.p, 1) + '</span>';
       }).join('') + '</span></button>';
   }
   function openMapCard(home) {
     var o = home.open_map;
     if (!has(o)) return '';
     var word = VALUE_WORDS[o.word] ? '<span style="color:' + VALUE_WORDS[o.word] + '">' + o.word + '</span>' : '';
-    if (o.state === 'no_reading') word = MISSING;
-    else if (o.state === 'stale') word = '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>';
-    return '<button type="button" class="r2-card r2-tight r2-om" data-r2-go="6">' + hd('IF IT OPENED NOW', word, 'font-size:12px;font-weight:600')
+    word = stateRight(o) || word;
+    return '<button type="button" class="r2-card r2-tight r2-om' + asleep(o) + '" data-r2-go="6">' + hd('IF IT OPENED NOW', word, 'font-size:12px;font-weight:600')
       + (o.state === 'no_reading' ? '' : rangeMap(o)) + '</button>';
   }
   var WORLD_CITIES = ['Tokyo', 'Hong Kong', 'Frankfurt', 'London', 'Paris', 'Sydney', 'Seoul', 'Europe'];
@@ -492,7 +523,7 @@
     return '<button type="button" class="r2-card r2-tight" data-r2-go="1">' + hd('WORLD', open.length ? esc(open.join(', ')) + ' open' : '')
       + '<span class="r2-cells r2-c' + rows.length + '">' + rows.map(function (r) {
         var p = num(r.pct);
-        return '<span style="background:' + cellBg(p) + (r.open ? ';border-color:' + WHITE : '') + '"><b>' + esc(String(r.name || '').slice(0, 7)) + '</b>'
+        return '<span style="background:' + (late(r) ? LINE + ';color:' + GREY : cellBg(p)) + (r.open ? ';border-color:' + tone(r, WHITE) : '') + '"><b>' + esc(String(r.name || '').slice(0, 7)) + '</b>'
           + (p == null ? '\u2014' : signedPct(p, 1)) + '</span>';
       }).join('') + '</span></button>';
   }
@@ -524,11 +555,11 @@
     out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     return out.filter(function (d, i, a) { return !i || d.date !== a[i - 1].date || d.label !== a[i - 1].label; });
   }
-  function dateWords(d, long) {
+  function dateWords(d) {
     if (d.kind === 'closed') return 'Closed';
     if (d.kind === 'half_day') {
       var t = d.mt || (d.close_at ? mt(d.close_at) : '');
-      return 'Half day' + (t ? (long ? ', closes ' : ', ') + t : '');
+      return 'Half day' + (t ? ', ' + t : '');
     }
     return esc(reportLabel(d.label));
   }
@@ -539,7 +570,7 @@
     var today = Date.parse(etDate(ms(home.built_at) || Date.now()) + 'T12:00:00Z');
     return '<button type="button" class="r2-strip" data-r2-go="7">' + list.map(function (d) {
       var far = Date.parse(String(d.date).slice(0, 10) + 'T12:00:00Z') - today > 6 * 86400000;
-      return '<span><span class="r2-sd">' + wd(d.date) + (far ? ' ' + dayNum(d.date) : '') + '</span><span class="r2-st">' + dateWords(d, false) + '</span></span>';
+      return '<span><span class="r2-sd">' + wd(d.date) + (far ? ' ' + dayNum(d.date) : '') + '</span><span class="r2-st">' + dateWords(d) + '</span></span>';
     }).join('') + '</button>';
   }
   function alarmBand(a) {
@@ -586,8 +617,22 @@
     return '<div class="r2-slow"><span class="r2-lb" style="color:' + DIM + '">SLOW READS</span><span class="r2-sw">'
       + w.map(function (x) { return '<span>' + esc(x || '\u2014') + '</span>'; }).join('') + '</span></div>';
   }
+  /* (b)3: before the first good answer, the frame's own empty boxes and no words. */
+  function box(cls, h) { return '<span class="' + cls + '" aria-hidden="true"' + (h ? ' style="height:' + h + 'px"' : '') + '></span>'; }
+  function times(n, html) { return new Array(n + 1).join(html); }
+  function emptyHome() {
+    return '<div class="r2-calls">' + times(4, box('r2-call')) + '</div><div class="r2-tiles">' + times(9, box('r2-tile')) + '</div>'
+      + '<div class="r2-pair">' + times(2, box('r2-mini')) + '</div>' + box('r2-card r2-tight', 98) + box('r2-strip');
+  }
+  var EMPTY = { futures: [214, 316], flow: [172, 160, 190], sectors: [340, 82, 62], rates: [186, 0], vol: [156, 122, 154],
+    levels: [146, 146, 146], next: [262, 260] };
+  function emptyScreen(name) {
+    return EMPTY[name].map(function (h) {
+      return h ? box('r2-card', h) : '<div class="r2-tiles">' + times(9, box('r2-tile')) + '</div>';
+    }).join('');
+  }
   function homeHtml(home) {
-    if (!has(home) || home.state !== 'ok') return dots(0);
+    if (!has(home) || home.state !== 'ok') return emptyHome() + dots(0);
     var by = tileMap(home), regular = inSession(home);
     var a = has(home.alarm) && home.alarm.on ? home.alarm : null;
     var slot6 = regular && by.credit ? 'credit' : 'btc';
@@ -604,8 +649,8 @@
   function stateRight(o) {
     if (!has(o)) return '';
     if (o.state === 'no_reading') return MISSING;
-    if (o.state === 'stale') return '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>';
-    if (o.state === 'closed') return '<span style="color:' + DIM + '">CLOSE</span>';
+    if (o.state === 'stale') return '<span style="color:' + AMBER + '">' + esc(lateTime(o.as_of)) + '</span>';
+    if (o.state === 'closed') return CLOSE;
     return null;
   }
   function rowsOf(o) { return has(o) && Array.isArray(o.rows) ? o.rows.filter(has) : []; }
@@ -618,8 +663,8 @@
     var bad = r.state === 'no_reading';
     var right = bad ? '<span class="r2-rn">\u2014</span><span class="r2-rs" style="color:' + AMBER + '">no reading</span>'
       : '<span class="r2-rn" style="color:' + (r.state === 'stale' ? GREY : WHITE) + '">' + (p == null ? '\u2014' : signedPct(p, 2)) + '</span>'
-        + '<span class="r2-rs"' + (r.state === 'stale' ? ' style="color:' + AMBER + '">' + esc(mt(r.as_of)) : '>' + price2(last)) + '</span>';
-    return '<div class="r2-frow"><span class="r2-fname"><span>' + (FUT_NAMES[sym] || esc(sym)) + '</span><span class="m r2-fsym">' + esc(sym) + '</span></span>'
+        + '<span class="r2-rs"' + (r.state === 'stale' ? ' style="color:' + AMBER + '">' + esc(lateTime(r.as_of)) : '>' + (shut(r) ? CLOSE : price2(last))) + '</span>';
+    return '<div class="r2-frow' + asleep(r) + '"><span class="r2-fname"><span>' + (FUT_NAMES[sym] || esc(sym)) + '</span><span class="m r2-fsym">' + esc(sym) + '</span></span>'
       + '<span class="r2-fmid">' + (bad ? '' : mid) + '</span><span class="r2-fval">' + right + '</span></div>';
   }
   function nightBar(r) {
@@ -632,9 +677,9 @@
     var yl = num(r.y_low), yh = num(r.y_high), nl = num(r.night_low), nh = num(r.night_high), c = num(r.close), n = num(r.last);
     return '<span class="r2-nbar" role="img" aria-label="range">'
       + (yl != null && yh != null ? abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:6px;height:4px;border-radius:2px;background:' + NAVY) : '')
-      + (nl != null && nh != null ? abs('left:' + x(nl).toFixed(1) + '%;width:' + Math.max(x(nh) - x(nl), 1).toFixed(1) + '%;top:4px;height:8px;border-radius:2px;background:' + TEAL + '80') : '')
+      + (nl != null && nh != null ? abs('left:' + x(nl).toFixed(1) + '%;width:' + Math.max(x(nh) - x(nl), 1).toFixed(1) + '%;top:4px;height:8px;border-radius:2px;background:' + tone(r, TEAL) + '80') : '')
       + (c != null ? abs('left:' + x(c).toFixed(1) + '%;top:1px;width:1px;height:14px;background:' + GREY) : '')
-      + (n != null ? abs('left:calc(' + x(n).toFixed(1) + '% - 5px);top:3px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + WHITE + ';border:2px solid ' + CARD) : '')
+      + (n != null ? abs('left:calc(' + x(n).toFixed(1) + '% - 5px);top:3px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + tone(r, WHITE) + ';border:2px solid ' + CARD) : '')
       + '</span>';
   }
   function futuresHtml(d) {
@@ -677,8 +722,8 @@
       var chart = calls.length > 1 || puts.length > 1
         ? '<svg role="img" aria-label="tide" width="100%" height="92" viewBox="0 0 312 92" preserveAspectRatio="none">'
           + '<line x1="0" x2="312" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + DIM + '" stroke-width="1" stroke-dasharray="3 4"/>'
-          + line(calls, LIME) + line(puts, RED) + '</svg>' : '';
-      out += '<section class="r2-card">' + hd('TIDE', st || '<span style="color:' + LIME + '">calls</span>&nbsp; <span style="color:' + RED + '">puts</span>')
+          + line(calls, tone(t, LIME)) + line(puts, tone(t, RED)) + '</svg>' : '';
+      out += '<section class="r2-card' + asleep(t) + '">' + hd('TIDE', st || '<span style="color:' + LIME + '">calls</span>&nbsp; <span style="color:' + RED + '">puts</span>')
         + (t.state === 'no_reading' ? '' : '<span class="r2-hd"><span class="r2-big" style="color:' + c + '">' + (w || '\u2014') + '</span>'
           + '<span class="r2-bn" style="color:' + c + '">' + (n == null ? '' : money(n, true)) + '</span></span>' + chart)
         + '</section>';
@@ -695,8 +740,8 @@
         }).join('') + '</span>';
       };
       var uni = num(mv.universe);
-      out += '<section class="r2-card">' + hd('WHO MOVES THE TIDE', stateRight(mv) || ((uni ? uni + ' names&nbsp; ' : '') + '$M'))
-        + (mv.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + col(up, LIME) + col(dn, RED) + '</span>') + '</section>';
+      out += '<section class="r2-card' + asleep(mv) + '">' + hd('WHO MOVES THE TIDE', stateRight(mv) || ((uni ? uni + ' names&nbsp; ' : '') + '$M'))
+        + (mv.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + col(up, tone(mv, LIME)) + col(dn, tone(mv, RED)) + '</span>') + '</section>';
     }
     var pr = d.prints;
     if (has(pr)) {
@@ -704,13 +749,13 @@
       var STATUS = { opened: ['OPENED', TEAL], closed: ['CLOSED', GREY], unclear: ['UNCLEAR', AMBER] };
       var today = etDate(ms(d.built_at) || Date.now());
       var day = pr.day ? (String(pr.day).slice(0, 10) === prevWeekday(today) ? 'yesterday' : wd(pr.day) + ' ' + dayNum(pr.day)) : '';
-      out += '<section class="r2-card r2-list">' + hd('BIG PRINTS', stateRight(pr) || day) + '<div>'
+      out += '<section class="r2-card r2-list' + asleep(pr) + '">' + hd('BIG PRINTS', stateRight(pr) || day) + '<div>'
         + rowsOf(pr).slice(0, 4).map(function (r) {
           var s = SIDE[r.side], k = STATUS[r.status];
           if (!s) return '';
-          return '<div class="r2-prow"><span class="m r2-psym">' + esc(r.symbol) + '</span><span class="r2-pside" style="color:' + s[1] + '">' + s[0] + '</span>'
+          return '<div class="r2-prow"><span class="m r2-psym">' + esc(r.symbol) + '</span><span class="r2-pside" style="color:' + tone(pr, s[1]) + '">' + s[0] + '</span>'
             + '<span class="m r2-pval">' + (num(r.premium) != null ? money(num(r.premium), false) : '') + '</span>'
-            + '<span class="m r2-pst" style="color:' + (k ? k[1] : GREY) + '">' + (k ? k[0] : '') + '</span></div>';
+            + '<span class="m r2-pst" style="color:' + (k ? tone(pr, k[1]) : GREY) + '">' + (k ? k[0] : '') + '</span></div>';
         }).join('') + '</div></section>';
     }
     return out;
@@ -719,20 +764,20 @@
   var SECTOR_NAMES = { XLI: 'Industrials', XLK: 'Tech', XLRE: 'Real estate', XLB: 'Materials', XLV: 'Health',
     XLU: 'Utilities', XLP: 'Staples', XLF: 'Financials', XLY: 'Consumer', XLC: 'Media', XLE: 'Energy', SPY: 'S&amp;P 500' };
   var LEADS = [['equal', 'EQUAL'], ['small', 'SMALL'], ['spenders', 'SPENDERS'], ['chips', 'CHIPS'], ['copper', 'COPPER']];
-  function arrow(v) {
-    if (v > 0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + LIME + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l4-5 4 5"/></svg>';
-    if (v < -0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + RED + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l4 5 4-5"/></svg>';
+  function arrow(v, grey) {
+    if (v > 0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + (grey ? GREY : LIME) + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l4-5 4 5"/></svg>';
+    if (v < -0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + (grey ? GREY : RED) + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l4 5 4-5"/></svg>';
     return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + GREY + '" stroke-width="2" stroke-linecap="round"><path d="M2 7h10"/></svg>';
   }
   function aboveCard(a, lastSess, label) {
     if (!has(a)) return '';
-    var old = a.date && lastSess && String(a.date).slice(0, 10) < lastSess;
+    var old = a.date && lastSess && String(a.date).slice(0, 10) < lastSess, grey = old || late(a);
     var right = stateRight(a) || (a.date ? '<span' + (old ? ' style="color:' + AMBER + '"' : '') + '>' + wd(a.date).charAt(0) + wd(a.date).slice(1).toLowerCase() + ' close</span>' : '');
-    return '<section class="r2-card">' + hd(label, right)
+    return '<section class="r2-card' + asleep(a) + '">' + hd(label, right)
       + (a.state === 'no_reading' ? '' : '<span class="r2-above">' + [['20-day', a.d20], ['50-day', a.d50], ['200-day', a.d200]].map(function (x) {
         var v = num(x[1]);
-        return '<span><span class="r2-hd"><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:12px">' + (v == null ? '\u2014' : Math.round(v) + '%') + '</span></span>'
-          + '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + breadthTone(v) + '"></i>') + '</span></span>';
+        return '<span><span class="r2-hd"><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:12px' + (grey ? ';color:' + GREY : '') + '">' + (v == null ? '\u2014' : Math.round(v) + '%') + '</span></span>'
+          + '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + (grey ? GREY : breadthTone(v)) + '"></i>') + '</span></span>';
       }).join('') + '</span>') + '</section>';
   }
   function sectorsHtml(d) {
@@ -744,10 +789,13 @@
       if (spy != null) rows.push({ sym: 'SPY', p: spy, spy: true });
       rows.sort(function (a, b) { return b.p - a.p; });
       var legend = '<span class="r2-leg"><i style="width:8px;height:8px;border-radius:50%;background:' + LIME + '"></i><i style="width:8px;height:8px;border-radius:50%;background:' + RED + '"></i>20 days vs SPY</span>';
-      out += '<section class="r2-card">' + hd('TODAY', stateRight(d.today) || legend)
+      var top = dayTop(rows);
+      /* (b)10: no dots, no legend for them. */
+      var dotted = rows.some(function (r) { return r.vs === 'ahead' || r.vs === 'behind'; });
+      out += '<section class="r2-card' + asleep(d.today) + '">' + hd('TODAY', stateRight(d.today) || (dotted ? legend : ''))
         + '<span class="r2-stiles">' + rows.slice(0, 12).map(function (r) {
-          var dot = r.vs === 'ahead' ? LIME : r.vs === 'behind' ? RED : null;
-          return '<span class="r2-stile" style="background:' + cellBg(r.p) + (r.spy ? ';border-color:' + WHITE : '') + '">'
+          var dot = r.vs === 'ahead' ? tone(d.today, LIME) : r.vs === 'behind' ? tone(d.today, RED) : null;
+          return '<span class="r2-stile" style="background:' + (late(d.today) ? LINE + ';color:' + GREY : cellBg(r.p, top)) + (r.spy ? ';border-color:' + tone(d.today, WHITE) : '') + '">'
             + (dot ? '<i style="background:' + dot + '"></i>' : '')
             + '<span><span class="m" style="font-size:12px">' + esc(r.sym) + '</span><span class="r2-sname">' + (SECTOR_NAMES[r.sym] || '') + '</span></span>'
             + '<span class="m r2-sp">' + signedPct(r.p, 2) + '</span></span>';
@@ -756,10 +804,10 @@
     if (has(d.leads)) {
       var by = {};
       rowsOf(d.leads).forEach(function (r) { by[r.key] = num(r.value); });
-      out += '<section class="r2-card">' + hd('WHO LEADS', stateRight(d.leads) || '20 days')
+      out += '<section class="r2-card' + asleep(d.leads) + '">' + hd('WHO LEADS', stateRight(d.leads) || '20 days')
         + (d.leads.state === 'no_reading' ? '' : '<span class="r2-leads">' + LEADS.map(function (k) {
           var v = by[k[0]];
-          return '<span>' + (v == null ? '<span style="height:14px"></span>' : arrow(v)) + '<span class="r2-hr">' + k[1] + '</span><span class="m" style="font-size:11px">'
+          return '<span>' + (v == null ? '<span style="height:14px"></span>' : arrow(v, late(d.leads))) + '<span class="r2-hr">' + k[1] + '</span><span class="m" style="font-size:11px">'
             + (v == null ? '\u2014' : (Math.abs(v) < 0.05 ? '0.0' : signed(v, 1))) + '</span></span>';
         }).join('') + '</span>') + '</section>';
     }
@@ -767,12 +815,26 @@
     return out;
   }
 
+  /* (b)11: a number from before the last session carries its weekday, in the small line's own grey.
+     FRED is a day or two behind by nature: not late, and not today's either. */
+  function fromDay(o) {
+    var last = lastSession(live.home || {});
+    if (!has(o) || !o.as_of || !last) return '';
+    var v = String(o.as_of), t = ms(v);
+    var d = /^\d{4}-\d\d-\d\d$/.test(v) ? v : t != null ? etDate(t) : '';
+    return d && d < last ? wd(d) + ' ' : '';
+  }
+  /* "TUE +11 in 20d" is one letter more than a tile holds at 360 px, so a dated line sits closer. */
+  function dated(o, small) { var day = fromDay(o); return day ? '<span style="letter-spacing:-0.4px">' + day + small + '</span>' : small; }
   function macroTile(label, o, big, small) {
     if (!has(o)) return '';
     var ud = num(o.ud), colour = ud != null && Math.abs(ud) >= 2 ? TEAL : WHITE;
     if (o.state === 'no_reading') { big = '\u2014'; small = MISSING; colour = WHITE; }
-    else if (o.state === 'stale') { colour = GREY; small = '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>'; }
-    return '<span class="r2-tile"><span class="r2-tl">' + label + '</span><span class="r2-tn" style="color:' + colour + '">' + big + '</span>'
+    else if (late(o)) { colour = GREY; small = '<span style="color:' + AMBER + '">' + esc(lateTime(o.as_of)) + '</span>'; }
+    else small = dated(o, small);
+    var wide = label.length > 7;                               // no room for CLOSE beside it: it takes the small line
+    if (shut(o) && wide) small = CLOSE;
+    return '<span class="r2-tile' + asleep(o) + '"><span class="r2-tl">' + label + (shut(o) && !wide ? CLOSE : '') + '</span><span class="r2-tn" style="color:' + colour + '">' + big + '</span>'
       + '<span class="r2-ts">' + small + '</span>' + (o.state === 'no_reading' ? '' : usualBar(ud, colour === TEAL ? TEAL : GREY)) + '</span>';
   }
   function bpStr(v) { return v == null ? '' : signed(v, Math.abs(v) < 10 ? 1 : 0) + ' bp'; }
@@ -803,9 +865,9 @@
       var body = '';
       if (has(ten)) {
         body += '<span class="r2-hd"><span class="r2-huge" style="color:' + (st === 'stale' ? GREY : num(ten.ud) != null && Math.abs(num(ten.ud)) >= 2 ? TEAL : WHITE) + '">'
-          + (st === 'no_reading' || tp == null ? '\u2014' : tp.toFixed(2) + '%') + '</span>'
-          + '<span class="m" style="font-size:15px;color:' + GREY + '">' + (st === 'no_reading' ? MISSING : st === 'stale' ? '<span style="color:' + AMBER + '">' + esc(mt(ten.as_of)) + '</span>' : bpStr(cb)) + '</span></span>'
-          + usualBar(num(ten.ud), num(ten.ud) != null && Math.abs(num(ten.ud)) >= 2 ? TEAL : GREY);
+          + (st === 'no_reading' || tp == null ? '\u2014' : (ten.approx ? '\u2248' : '') + tp.toFixed(2) + '%') + '</span>'     // (c)15: as Home's tile
+          + '<span class="m" style="font-size:15px;color:' + GREY + '">' + (stateRight(ten) || fromDay(ten) + bpStr(cb)) + '</span></span>'
+          + usualBar(num(ten.ud), st !== 'stale' && num(ten.ud) != null && Math.abs(num(ten.ud)) >= 2 ? TEAL : GREY);
       }
       var tn = rowsOf({ rows: has(cv) ? cv.tenors : [] }).filter(function (x) { return num(x.today) != null; });
       if (tn.length >= 2) {
@@ -817,13 +879,13 @@
         var ago = tn.every(function (x) { return num(x.month_ago) != null; })
           ? '<polyline points="' + tn.map(function (x, i) { return X(i) + ',' + Y(num(x.month_ago)); }).join(' ') + '" stroke="' + DIM + '" stroke-width="2" fill="none" stroke-dasharray="4 4"/>' : '';
         body += '<svg role="img" aria-label="curve" width="100%" height="70" viewBox="0 0 306 70">' + ago
-          + '<polyline points="' + tn.map(function (x, i) { return X(i) + ',' + Y(num(x.today)); }).join(' ') + '" stroke="' + TEAL + '" stroke-width="2" fill="none"/>'
-          + tn.map(function (x, i) { return '<circle cx="' + X(i) + '" cy="' + Y(num(x.today)) + '" r="4" fill="' + WHITE + '"/>'; }).join('') + '</svg>'
+          + '<polyline points="' + tn.map(function (x, i) { return X(i) + ',' + Y(num(x.today)); }).join(' ') + '" stroke="' + tone(cv, TEAL) + '" stroke-width="2" fill="none"/>'
+          + tn.map(function (x, i) { return '<circle cx="' + X(i) + '" cy="' + Y(num(x.today)) + '" r="4" fill="' + tone(cv, WHITE) + '"/>'; }).join('') + '</svg>'
           + '<span class="r2-ticks">' + tn.map(function (x) {
             return '<span><span class="r2-hr">' + esc(x.tenor) + '</span><span class="m" style="font-size:12px">' + num(x.today).toFixed(2) + '</span></span>';
           }).join('') + '</span>';
       }
-      out += '<section class="r2-card">' + hd('10-YEAR', legend) + body + '</section>';
+      out += '<section class="r2-card' + asleep(ten) + '">' + hd('10-YEAR', legend) + body + '</section>';
     }
     return out + rateTiles(d);
   }
@@ -837,21 +899,22 @@
       var legend = '<span class="r2-leg"><i style="width:9px;height:9px;border-radius:50%;background:' + TEAL + '"></i>priced</span>'
         + '<span class="r2-leg" style="margin-left:9px"><i style="width:9px;height:9px;border-radius:50%;box-sizing:border-box;border:2px solid ' + GREY + '"></i>moved</span>';
       var X = function (v) { return clamp((v - 8) / 28 * 100, 0, 100); };
-      out += '<section class="r2-card">' + hd('PREMIUM', stateRight(pm) || legend)
-        + (word ? '<span class="r2-big" style="color:' + TEAL + '">' + word + '</span>' : '')
+      /* (b)7: only CHEAP and RICH are notable. */
+      out += '<section class="r2-card' + asleep(pm) + '">' + hd('PREMIUM', stateRight(pm) || legend)
+        + (word ? '<span class="r2-big" style="color:' + tone(pm, word === 'FAIR' ? WHITE : TEAL) + '">' + word + '</span>' : '')
         + '<span class="r2-prem">' + rowsOf(pm).slice(0, 3).map(function (r) {
           var im = num(r.implied), re = num(r.realized);
           if (r.state === 'no_reading' || im == null || re == null) {
             return '<span class="r2-pr"><span class="m r2-prs">' + esc(r.symbol) + '</span><span class="r2-prt"><span style="position:absolute;left:0;right:0;top:4px;height:4px;border-radius:2px;background:' + TRACK2 + '"></span></span>'
               + '<span class="m r2-prv">' + MISSING + '</span></span>';
           }
-          var a = X(im), b = X(re), lo = Math.min(a, b);
+          var a = X(im), b = X(re), lo = Math.min(a, b), c = late(pm) || late(r) ? GREY : TEAL;
           return '<span class="r2-pr"><span class="m r2-prs">' + esc(r.symbol) + '</span><span class="r2-prt" role="img" aria-label="' + esc(r.symbol) + ' ' + im.toFixed(1) + ' ' + re.toFixed(1) + '">'
             + abs('left:0;right:0;top:4px;height:4px;border-radius:2px;background:' + TRACK2)
-            + abs('left:' + lo.toFixed(1) + '%;width:' + Math.abs(b - a).toFixed(1) + '%;top:4px;height:4px;background:' + TEAL + '66')
+            + abs('left:' + lo.toFixed(1) + '%;width:' + Math.abs(b - a).toFixed(1) + '%;top:4px;height:4px;background:' + c + '66')
             + abs('left:calc(' + b.toFixed(1) + '% - 6px);top:0;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + CARD + ';border:2px solid ' + GREY)
-            + abs('left:calc(' + a.toFixed(1) + '% - 6px);top:0;width:12px;height:12px;border-radius:50%;background:' + TEAL)
-            + '</span><span class="m r2-prv"' + (r.state === 'stale' ? ' style="color:' + GREY + '"' : '') + '>' + im.toFixed(1) + ' / ' + re.toFixed(1) + '</span></span>';
+            + abs('left:calc(' + a.toFixed(1) + '% - 6px);top:0;width:12px;height:12px;border-radius:50%;background:' + c)
+            + '</span><span class="m r2-prv"' + (c === GREY ? ' style="color:' + GREY + '"' : '') + '>' + im.toFixed(1) + ' / ' + re.toFixed(1) + '</span></span>';
         }).join('') + '</span></section>';
     }
     var cv = d.curve;
@@ -868,12 +931,12 @@
         var Y2 = function (v) { return (8 + 30 * (1 - (v - lo) / rng)).toFixed(1); };
         svg = '<svg role="img" aria-label="VIX curve" width="100%" height="46" viewBox="0 0 306 46" fill="none">'
           + '<polyline points="' + pts.map(function (p, i) { return X2(i) + ',' + Y2(num(p.value)); }).join(' ') + '" stroke="' + GREY + '" stroke-width="2"/>'
-          + pts.map(function (p, i) { return '<circle cx="' + X2(i) + '" cy="' + Y2(num(p.value)) + '" r="4.5" fill="' + WHITE + '"/>'; }).join('') + '</svg>'
+          + pts.map(function (p, i) { return '<circle cx="' + X2(i) + '" cy="' + Y2(num(p.value)) + '" r="4.5" fill="' + tone(cv, WHITE) + '"/>'; }).join('') + '</svg>'
           + '<span class="r2-ticks">' + pts.map(function (p) {
             return '<span><span class="r2-hr">' + esc(p.tenor) + '</span><span class="m" style="font-size:12px">' + num(p.value).toFixed(1) + '</span></span>';
           }).join('') + '</span>';
       }
-      out += '<section class="r2-card">' + hd('VIX CURVE', stateRight(cv) || curveWordHtml(cw)) + svg + '</section>';
+      out += '<section class="r2-card' + asleep(cv) + '">' + hd('VIX CURVE', stateRight(cv) || curveWordHtml(cw)) + svg + '</section>';
     }
     var pmk = d.put_markup, ex = d.exit_cost;
     if (has(pmk) || has(ex)) {
@@ -884,8 +947,8 @@
         var stale = o.state === 'stale', bad = o.state === 'no_reading';
         var right = bad ? '\u2014' : stale ? '<span style="color:' + GREY + '">' + val + '</span>' : stateRight(o) || val;
         var under = bad ? '<span class="r2-ts">' + MISSING + '</span>'
-          : stale ? '<span class="r2-ts" style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>' : bar;
-        return '<span class="r2-mini"><span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-mv">' + right + '</span></span>' + under + '</span>';
+          : stale ? '<span class="r2-ts" style="color:' + AMBER + '">' + esc(lateTime(o.as_of)) + '</span>' : bar;
+        return '<span class="r2-mini' + asleep(o) + '"><span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-mv">' + right + '</span></span>' + under + '</span>';
       };
       var pv = has(pmk) ? num(pmk.value) : null, us = has(pmk) ? num(pmk.usual) : null;
       var ev = has(ex) ? num(ex.value) : null;
@@ -909,8 +972,8 @@
             + '<span class="m r2-mval">' + Math.round(v) + '%</span></span>';
         }).join('') + '</span>';
       };
-      out += '<section class="r2-card">' + hd('CHEAPEST AND DEAREST OPTIONS', stateRight(cd) || (num(cd.universe) ? cd.universe + ' names' : ''))
-        + (cd.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + colh('CHEAP', ch, TEAL, TEAL) + colh('DEAR', de, GREY, GREY) + '</span>') + '</section>';
+      out += '<section class="r2-card' + asleep(cd) + '">' + hd('CHEAPEST AND DEAREST OPTIONS', stateRight(cd) || (num(cd.universe) ? cd.universe + ' names' : ''))
+        + (cd.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + colh('CHEAP', ch, tone(cd, TEAL), tone(cd, TEAL)) + colh('DEAR', de, GREY, GREY) + '</span>') + '</section>';
     }
     return out;
   }
@@ -924,10 +987,10 @@
       var word = stateRight(r) || (VALUE_WORDS[r.word] ? '<span style="color:' + VALUE_WORDS[r.word] + '">' + r.word + '</span>' : '');
       if (r.state === 'no_reading') return '<section class="r2-card r2-lv">' + hd(esc(r.symbol), word) + '</section>';
       var used = num(r.range_used_pct), fh = HOUR_TONE[r.first_hour] ? r.first_hour : null;
-      return '<section class="r2-card r2-lv">' + hd(esc(r.symbol), word, 'font-size:12px;font-weight:600') + rangeMap(r)
-        + '<span class="r2-lvl"><span>now <b>' + f(r.now) + '</b></span>'
-        + (used != null ? '<span>range used <b style="color:' + (used >= 80 ? TEAL : WHITE) + '">' + Math.round(used) + '%</b></span>' : '')
-        + (fh ? '<span>first hour <b style="color:' + HOUR_TONE[fh] + '">' + fh + '</b></span>' : '') + '</span>'
+      return '<section class="r2-card r2-lv' + asleep(r) + '">' + hd(esc(r.symbol), word, 'font-size:12px;font-weight:600') + rangeMap(r)
+        + '<span class="r2-lvl"><span>now <b' + (late(r) ? ' style="color:' + GREY + '"' : '') + '>' + f(r.now) + '</b></span>'
+        + (used != null ? '<span>range used <b style="color:' + tone(r, used >= 80 ? TEAL : WHITE) + '">' + Math.round(used) + '%</b></span>' : '')
+        + (fh ? '<span>first hour <b style="color:' + tone(r, HOUR_TONE[fh]) + '">' + fh + '</b></span>' : '') + '</span>'
         + '<span class="r2-lvg">' + [['LOW', r.y_low], ['VALUE', r.val], ['TO', r.vah], ['HIGH', r.y_high]].map(function (x) {
           return '<span><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:13px">' + f(x[1]) + '</span></span>';
         }).join('') + '</span></section>';
@@ -957,7 +1020,7 @@
       out += '<section class="r2-card r2-list">' + hd('DATES', '') + '<div>' + d.dates.filter(has).slice(0, 5).map(function (x) {
         var v = num(x.size_pct);
         var tone = x.kind === 'closed' ? GREY : x.notable ? TEAL : WHITE;
-        return '<div class="r2-drow"><span class="m r2-dd">' + wd(x.date) + ' ' + dayNum(x.date) + '</span><span class="r2-dt" style="color:' + tone + '">' + dateWords(x, true) + '</span>'
+        return '<div class="r2-drow"><span class="m r2-dd">' + wd(x.date) + ' ' + dayNum(x.date) + '</span><span class="r2-dt" style="color:' + tone + '">' + dateWords(x) + '</span>'
           + '<span class="m r2-dv">' + (v == null ? '' : '\u00b1' + v.toFixed(1) + '%') + '</span></div>';
       }).join('') + '</div></section>';
     }
@@ -1034,9 +1097,9 @@
   /* (d)6: a call word too long for one line drops to 17 px, then wraps onto two at 15 px. */
   function fitWords(el) {
     el.querySelectorAll('.r2-word').forEach(function (w) {
-      w.style.fontSize = '20px'; w.style.whiteSpace = 'nowrap';
+      w.style.fontSize = '20px'; w.style.whiteSpace = 'nowrap'; w.style.lineHeight = '';
       if (w.scrollWidth > w.clientWidth + 1) w.style.fontSize = '17px';
-      if (w.scrollWidth > w.clientWidth + 1) { w.style.fontSize = '15px'; w.style.whiteSpace = 'normal'; }
+      if (w.scrollWidth > w.clientWidth + 1) { w.style.fontSize = '15px'; w.style.whiteSpace = 'normal'; w.style.lineHeight = '1.05'; }
     });
   }
   function paintHome() {
@@ -1047,7 +1110,7 @@
   }
   function paintScreen(n) {
     var name = SCREENS[n], d = live.screens[name];
-    var body = has(d) && d.state === 'ok' ? PAINT[name](d) : '';
+    var body = has(d) && d.state === 'ok' ? PAINT[name](d) : emptyScreen(name);
     var present = {};
     if (has(d)) Object.keys(d).forEach(function (k) { if (has(d[k]) || Array.isArray(d[k])) present[k] = true; });
     live.present[name] = present;
@@ -1071,11 +1134,17 @@
     return best;
   }
   function ageWords(s) { return s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; }
+  /* (b)2: BREAKER needs the room, so the name becomes its first letter: still 44 px, still Home. */
+  function setBrand(armed) {
+    var el = root.querySelector('.r2-brand');
+    el.textContent = armed ? 'P' : 'PANDORA';
+    el.style.minWidth = armed ? '44px' : '';
+  }
   function paintHeader() {
     var home = live.home;
     var pill = root.querySelector('.r2-pill-s'), brk = root.querySelector('.r2-breaker');
     var dot = root.querySelector('.r2-dot'), age = root.querySelector('.r2-agew');
-    if (!has(home) || home.state !== 'ok') { pill.hidden = true; brk.hidden = true; age.textContent = ''; dot.style.background = AMBER; return; }
+    if (!has(home) || home.state !== 'ok') { pill.hidden = true; brk.hidden = true; setBrand(false); age.textContent = ''; dot.style.background = AMBER; return; }
     var regular = inSession(home);
     var word = PILL_WORD[home.session] || '';
     if (regular && halfDay(home)) word = 'HALF DAY';
@@ -1086,6 +1155,7 @@
     var ks = home.kill_switch;
     /* (e): the BREAKER pill must never be hidden while the kill switch is armed. */
     brk.hidden = !(has(ks) && (ks.active === true || (ks.display_state && !/^CLEAR/i.test(ks.display_state))));
+    setBrand(!brk.hidden);
     var t = indexAsOf(home);
     if (t == null) { age.textContent = ''; dot.style.background = AMBER; return; }
     var s = Math.max(0, (Date.now() - t) / 1000);
@@ -1095,7 +1165,12 @@
 
   function readHome() {
     if (document.hidden || !document.documentElement.classList.contains('r2-on')) return;
-    getJson('/api/phone/home').then(function (d) { live.home = d; paintHome(); if (index === 3) paintScreen(3); }, function () { paintHeader(); });
+    /* (b)3: "warming" or an error keeps the last good answer on the screen; its age keeps counting. */
+    getJson('/api/phone/home').then(function (d) {
+      if (!has(d) || d.state !== 'ok') { paintHeader(); return; }
+      live.home = d; paintHome();
+      if (index === 3 || index === 4) paintScreen(index);      // both compare dates with last_session
+    }, function () { paintHeader(); });
   }
   function readScreen(n, force) {
     var name = SCREENS[n];
@@ -1103,8 +1178,10 @@
     var at = live.at[name] || 0;
     if (!force && Date.now() - at < SCREEN_MS - 2000) return;
     live.at[name] = Date.now();
-    getJson('/api/phone/screen/' + name).then(function (d) { live.screens[name] = d; paintScreen(n); },
-      function () { if (!live.screens[name]) paintScreen(n); });
+    getJson('/api/phone/screen/' + name).then(function (d) {
+      if (has(d) && d.state === 'ok') { live.screens[name] = d; paintScreen(n); }
+      else if (!live.screens[name]) paintScreen(n);
+    }, function () { if (!live.screens[name]) paintScreen(n); });
   }
 
   /* ── Shell and behaviour ───────────────────────────────────────────────────────────────── */
@@ -1112,10 +1189,10 @@
     var screens = '';
     for (var i = 0; i < 8; i++) {
       screens += '<section class="r2-screen" data-r2-n="' + i + '" aria-label="' + (i ? PILLS[i] : 'HOME') + '">'
-        + (i ? pills(i) : '') + dots(i) + '</section>';
+        + (i ? pills(i) + emptyScreen(SCREENS[i]) : emptyHome()) + dots(i) + '</section>';
     }
     return '<header class="r2-top">'
-      + '<button type="button" class="r2-brand" data-r2-go="0">PANDORA</button><span class="r2-grow"></span>'
+      + '<button type="button" class="r2-brand" data-r2-go="0" aria-label="PANDORA">PANDORA</button><span class="r2-grow"></span>'
       + '<span class="r2-pill-s m" hidden></span><span class="r2-breaker m" hidden>BREAKER</span>'
       + '<span class="r2-age"><i class="r2-dot"></i><span class="r2-agew m"></span></span>'
       + '<button type="button" class="r2-q" data-r2-key aria-label="?"><span class="m">?</span></button>'
