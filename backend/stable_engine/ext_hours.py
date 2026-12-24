@@ -1,5 +1,5 @@
 """Futures, metals, energy and bitcoin all day, plus pre/after-hours ETF moves, measured
-from the 4 PM ET close.
+from the stock close (4 PM ET; 1 PM ET on a listed half day, R-IV.1637(a)).
 
 yfinance-only (zero UW calls). Feeds the Agora index strip outside regular hours, when the
 regular strip (strip.py) is correctly frozen at the close -- and, since R-IV.1635(e), reads
@@ -8,8 +8,11 @@ lines never go dark at 09:30.
 
 WHAT THE BASE IS, and why it is not the exchange settlement. Day traders read
 "futures are up 0.4%" as the move since the stock market closed, so every percent
-here is divided by the price AT 16:00 ET of the last completed regular session
-(in the regular session that is YESTERDAY's 4 PM; from 16:00 on it is today's):
+here is divided by the price AT THE CLOSE of the last completed regular session -- 16:00 ET,
+or 13:00 ET on a listed half day (close_time; R-IV.1637(a): on Thu 2026-12-24 index futures
+stop early and there is no 4 PM bar, so a fixed 16:00 left every row blank until Monday's close).
+In the regular session that is YESTERDAY's close; from the close on it is today's. Where this
+docstring says "4 PM" or "15:55", read "1 PM" and "12:55" on a half day:
 
     futures  the close of the 5-minute bar that ENDS at 16:00 (Yahoo labels bars
              by their start, so that is the bar stamped 15:55). Measured
@@ -94,16 +97,18 @@ BAR_MINUTES = 5            # Yahoo's 5-minute bars, labelled by their START
 # reached the close yet. The read does not degrade on it (it clears within a tick).
 WAITING = "waiting for the first bar"
 SPARK_POINTS = 48          # sparkline resolution; the series is downsampled to at most this
-CLOSE = time(16, 0)
-BASE_BAR = time(15, 55)    # the 5-min bar that ends at 16:00
+CLOSE = time(16, 0)        # the ordinary close; a listed half day closes at 13:00 (close_time)
+BASE_BAR = time(15, 55)    # the 5-min bar that ends at 16:00 on an ordinary day (base_bar_time)
+FALLBACK_SPAN = timedelta(minutes=15)   # how far before the close a missing base bar may fall back
 NIGHT_OPEN = time(18, 0)   # CME Globex reopens after the 17:00-18:00 ET halt
 RTH_OPEN = time(9, 30)
 
 # Yahoo load (R-IV.1635(e)3). The daily frame (ETF official closes) is re-read only when due:
 # never more often than DAILY_MIN_GAP, and not at all once it holds every ETF's close for the
-# base session read at or after DAILY_SETTLED_AFTER on that session's date.
+# base session read at least DAILY_SETTLE_DELAY after that session's close (16:30 ET; 13:30 ET
+# on a half day).
 DAILY_MIN_GAP = timedelta(minutes=30)
-DAILY_SETTLED_AFTER = time(16, 30)
+DAILY_SETTLE_DELAY = timedelta(minutes=30)
 # Back-off on a rate-limit answer: the first wait is two cycles, doubling per consecutive
 # rate-limit answer, never longer than an hour. Any read without one clears it.
 BACKOFF_FIRST_SECONDS = 720
@@ -111,18 +116,46 @@ BACKOFF_MAX_SECONDS = 3600
 RATE_LIMIT_MARKERS = ("yfratelimiterror", "too many requests", "rate limited", "429")
 
 
-def base_session(now: datetime):
-    """The session whose 4 PM close every percent is measured from.
+def close_time(session) -> time:
+    """The close of `session` (R-IV.1637(a)): market_calendar.session_close -- 16:00 ET, or 13:00
+    ET on a listed half day (Thu 2026-12-24, Fri 2026-11-27). Index futures stop early on a half
+    day too, so there is no 4 PM bar to measure from; the base is the bar ending at THIS close."""
+    from .market_calendar import session_close
 
-    Today once 16:00 ET has passed on a trading day; otherwise the previous trading
-    day (so Monday pre-market and the whole weekend read "since Friday 4 PM").
+    return session_close(session) or CLOSE
+
+
+def base_bar_time(session) -> time:
+    """The start stamp of the 5-minute bar that ENDS at the session's close (Yahoo labels bars by
+    their start): 15:55 on an ordinary day, 12:55 on a half day."""
+    return (datetime.combine(session, close_time(session)) - timedelta(minutes=BAR_MINUTES)).time()
+
+
+def close_words(session) -> str:
+    """The close as words: '4 PM ET', or '1 PM ET' on a half day."""
+    c = close_time(session)
+    h = c.hour % 12 or 12
+    return ("%d:%02d" % (h, c.minute) if c.minute else str(h)) + (" PM ET" if c.hour >= 12 else " AM ET")
+
+
+def base_label(session) -> str:
+    """'since 4 PM ET Wed' / 'since 1 PM ET Thu' -- what every percent here is measured from."""
+    return "since %s %s" % (close_words(session), session.strftime("%a"))
+
+
+def base_session(now: datetime):
+    """The session whose close every percent is measured from.
+
+    Today once that day's close (close_time: 16:00 ET, 13:00 ET on a half day) has passed on a
+    trading day; otherwise the previous trading day (so Monday pre-market and the whole weekend
+    read "since Friday 4 PM", and after a Thursday half day "since 1 PM ET Thu").
     Raises CalendarHorizonError past the enumerated calendar -- no weekday guess.
     """
     if now.tzinfo is None:
         raise ValueError("base_session requires a timezone-aware datetime")
     et = now.astimezone(ET)
     d = et.date()
-    if is_trading_day(d) and et.time() >= CLOSE:
+    if is_trading_day(d) and et.time() >= close_time(d):
         return d
     return previous_trading_day(d)
 
@@ -247,14 +280,12 @@ def night_window(now: datetime) -> tuple[datetime, datetime]:
 
 def prior_rth_window(now: datetime) -> tuple[date, datetime, datetime]:
     """Yesterday's regular hours: [09:30, close) ET of base_session(now) -- the last regular
-    session whose 4 PM close has passed (the session every percent here is measured from).
-    In the regular session and before it that is the previous trading day; from 16:00 on it is
-    the session that just closed. The close is market_calendar.session_close: 16:00, or 13:00
+    session whose close (close_time) has passed (the session every percent here is measured
+    from). In the regular session and before it that is the previous trading day; from the close
+    on it is the session that just closed. The close is market_calendar.session_close: 16:00, or 13:00
     on a listed half day."""
-    from .market_calendar import session_close
-
     session = base_session(now)
-    close = session_close(session) or CLOSE
+    close = close_time(session)
     return (session, datetime.combine(session, RTH_OPEN, tzinfo=ET),
             datetime.combine(session, close, tzinfo=ET))
 
@@ -317,22 +348,25 @@ def _daily_close(data, symbol: str, session) -> float | None:
     return same[-1] if same else None
 
 
-def _bar_close_at_4pm(c: pd.Series, session) -> float | None:
-    """The price at 16:00 ET of `session`: the close of the bar ending then.
+def _bar_close_at_close(c: pd.Series, session) -> float | None:
+    """The price at the close of `session` (16:00 ET, 13:00 ET on a half day): the close of the
+    bar ending then (stamped 15:55, or 12:55).
 
-    Falls back to the last bar that started in 15:45-15:55 when the 15:55 bar
-    itself is missing, and to nothing past that -- a base from an hour earlier
-    would quietly relabel an afternoon move as an overnight one.
+    Falls back to the last bar that started in the 15 minutes before the close (15:45-15:55, or
+    12:45-12:55 on a half day) when the exact bar itself is missing, and to nothing past that --
+    a base from an hour earlier would quietly relabel an afternoon move as an overnight one.
     """
     if c.empty:
         return None
     day = c[c.index.date == session]
     if day.empty:
         return None
-    exact = day[[t.time() == BASE_BAR for t in day.index]]
+    close = close_time(session)
+    exact = day[[t.time() == base_bar_time(session) for t in day.index]]
     if not exact.empty:
         return float(exact.iloc[-1])
-    near = day[[time(15, 45) <= t.time() < CLOSE for t in day.index]]
+    lo = (datetime.combine(session, close) - FALLBACK_SPAN).time()
+    near = day[[lo <= t.time() < close for t in day.index]]
     return float(near.iloc[-1]) if not near.empty else None
 
 
@@ -382,7 +416,8 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
     `levels` maps ES/NQ/RTY to compute_levels(); it is not stored (no column holds it).
     """
     session = base_session(now)
-    close_at = datetime.combine(session, CLOSE, tzinfo=ET)
+    close_at = datetime.combine(session, close_time(session), tzinfo=ET)
+    words = close_words(session)
     rows = []
     syms = list(FUTURES) + ETFS
     single = len(syms) == 1
@@ -394,14 +429,15 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
             rows.append(_row(sym, kind, label, leads, None, None, None, session,
                              "the vendor returned no bars"))
             continue
-        base = _bar_close_at_4pm(c, session)
+        base = _bar_close_at_close(c, session)
         last, last_ts = float(c.iloc[-1]), c.index[-1]
-        reason = None if base else "no bar at the %s 4 PM ET close to measure from" % session
-        if base and last_ts < datetime.combine(session, BASE_BAR, tzinfo=ET):
+        reason = None if base else "no bar at the %s %s close to measure from" % (session, words)
+        if base and last_ts < datetime.combine(session, base_bar_time(session), tzinfo=ET):
             # The delayed feed has not reached the close yet: a percent here would be
             # an afternoon move served under an overnight label.
-            base, reason = None, (WAITING + " at or after the %s 4 PM ET close "
-                                  "(the feed runs ~%d min behind)" % (session, DATA_DELAY_MINUTES))
+            base, reason = None, (WAITING + " at or after the %s %s close "
+                                  "(the feed runs ~%d min behind)"
+                                  % (session, words, DATA_DELAY_MINUTES))
         rows.append(_row(sym, kind, label, leads, last, base,
                          last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
                          spark=_spark(c, base, close_at) if base else []))
@@ -409,7 +445,7 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
     for sym in (ETFS if with_etfs else []):
         c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
         official = _daily_close(daily, sym, session) if daily is not None else None
-        base = official if official else _bar_close_at_4pm(c, session)
+        base = official if official else _bar_close_at_close(c, session)
         after = c[c.index >= close_at] if not c.empty else c
         if after.empty:
             rows.append(_row(sym, "etf", sym, None, None, base, None, session,
@@ -421,7 +457,8 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
                          last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
                          ext_session=_ext_session(last_ts, session)))
     levels = {sym: compute_levels(intra, sym, now, single) for sym in LEVEL_SYMBOLS}
-    return {"rows": rows, "base_session": session, "levels": levels}
+    return {"rows": rows, "base_session": session, "levels": levels,
+            "base_label": base_label(session)}
 
 
 # ── in-process state: the levels the route serves, the back-off, the daily frame ─────────────
@@ -483,8 +520,9 @@ def backoff_state() -> dict:
 def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
     """Is the ETFs' daily frame worth another request? No if one was made within DAILY_MIN_GAP.
     Otherwise yes when none is held, when it was read for a different base session, when it
-    lacks any ETF's close for this session, or when it was read before DAILY_SETTLED_AFTER
-    (16:30 ET) on the session's date (Yahoo's first daily close can be provisional)."""
+    lacks any ETF's close for this session, or when it was read less than DAILY_SETTLE_DELAY after
+    the session's close (16:30 ET; 13:30 ET on a half day -- Yahoo's first daily close can be
+    provisional)."""
     cache = _daily_cache if cache is None else cache
     at = cache.get("fetched_at")
     if at is None:
@@ -496,7 +534,7 @@ def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
         return True
     if any(_daily_close(frame, s, session) is None for s in ETFS):
         return True
-    return at < datetime.combine(session, DAILY_SETTLED_AFTER, tzinfo=ET)
+    return at < datetime.combine(session, close_time(session), tzinfo=ET) + DAILY_SETTLE_DELAY
 
 
 def _download(yf, syms: list, **kw):

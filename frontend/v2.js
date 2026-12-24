@@ -39,7 +39,7 @@
     THEMES: 'Ranked theme board: score, 1-day delta, and status (dominant/emerging/fading)',
     DIVERGENCE: 'Sectors vs SPY — each sector ETF’s 1-day % minus SPY’s, ranked. Leaders on top. The 1D/5D chart button opens the raw line chart.',
     INDEX: 'Major index 1-day % and ATR extension (how stretched vs typical range)',
-    FUTURES: 'Overnight futures, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). ES = S&P 500 · NQ = Nasdaq 100 · RTY = Russell 2000 · YM = Dow · plus crude oil and the 10-year note. Each % is measured from the futures price at the last 4 PM ET stock close (not the exchange settlement). The small line under each is the matching ETF in pre-market or after-hours. ETFs also trade in the overnight session (9 PM–4 AM ET); this line has not been checked against overnight trades. Yahoo data, about 10 minutes delayed: context for the open, not an entry trigger.',
+    FUTURES: 'Overnight futures, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). ES = S&P 500 · NQ = Nasdaq 100 · RTY = Russell 2000 · YM = Dow · plus crude oil and the 10-year note. Each % is measured from the futures price at the last stock close — 4 PM ET, or 1 PM ET after a half day (the header says which) — not the exchange settlement. The small line under each is the matching ETF in pre-market or after-hours. ETFs also trade in the overnight session (9 PM–4 AM ET); this line has not been checked against overnight trades. Yahoo data, about 10 minutes delayed: context for the open, not an entry trigger.',
     CURVE: 'Treasury yield curve with a 5-day-ago ghost line; bp = basis-point day change',
     USD: 'Dollar carry check — DXY and USD/JPY level and day change',
     BOOK: 'Open book: balance, day P&L, net Greeks, theme-concentration guardrail, and positions',
@@ -4239,7 +4239,8 @@
   }
 
   // ── b4b Futures bar (outside the regular session) ─────────────────────────────
-  // Each percent is measured from the price at 4 PM ET of `base_session` (the stock close,
+  // Each percent is measured from the price at the close of `base_session` (the stock close: 4 PM ET,
+  // 1 PM ET on a half day -- R-IV.1637(a); the server sends the words as base_label/base_close_words),
   // not the exchange settlement), ~10 min delayed. Chart symbols are TradingView's
   // continuous front-month contracts.
   const FUT_SHORT = { 'ES=F': 'ES', 'NQ=F': 'NQ', 'RTY=F': 'RTY', 'YM=F': 'YM', 'CL=F': 'CRUDE', 'ZN=F': '10Y' };
@@ -4262,7 +4263,7 @@
     const etf = {}; (ext.etfs || []).forEach((r) => { etf[r.symbol] = r; });
     const base = ext.base_session_expected || ((ext.futures || [])[0] || {}).base_session;
     const stale = (ext.stale_base || []).length > 0;
-    setIndexHeader(true, (base ? 'since ' + sessionDay(base) + ' 4 PM ET' : 'since the 4 PM ET close')
+    setIndexHeader(true, (ext.base_label || (base ? 'since ' + sessionDay(base) + ' close' : 'since the last close'))
       + ' · ~' + (ext.data_delay_minutes || 10) + ' min delayed' + (stale ? ' · updating' : ''));
     // The feed's stated delay is not staleness: the dot ages from the end of that delay.
     const delay = (ext.data_delay_minutes || 0) * 60;
@@ -4288,9 +4289,9 @@
       const path = sparkPath((f.spark || []).map((v) => ({ value: v })), 100, 14);
       const col = pct > 0 ? 'var(--up)' : pct < 0 ? 'var(--down)' : 'var(--text-3)';
       const title = `${f.label} futures${f.last != null ? ' ' + f.last : ''}`
-        + (f.base != null ? ` vs ${f.base} at the ${f.base_session} 4 PM ET close` : '')
+        + (f.base != null ? ` vs ${f.base} at the ${f.base_session} ${f.base_close_words ? f.base_close_words + ' ' : ''}close` : '')
         + (f.bar_ts ? ` · last bar ${etClock(Date.parse(isoUtc(f.bar_ts))) || fmtMT(f.bar_ts)}` : '')
-        + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 5 min` : '')
+        + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 6 min` : '')
         + (olSub ? ' · ' + olSub.title
           : e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close${eAt ? ', bar of ' + eAt : ''}` : '');
       return `<div class="ix-cell fut-cell" data-chart="${esc(FUT_CHART[f.symbol] || '')}" tabindex="0" role="button" title="${esc(title)}">`

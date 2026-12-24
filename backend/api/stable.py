@@ -224,7 +224,8 @@ async def get_index_strip():
 @router.get("/futures")
 async def get_futures():
     """Futures, metals, energy and bitcoin (all day, R-IV.1635(e)) + pre/after-hours ETF moves,
-    each measured from the 4 PM ET close of `base_session` (stable_engine/ext_hours.py).
+    each measured from the close of `base_session` -- 4 PM ET, 1 PM ET on a half day; the words
+    are served as `base_label` / `base_close_words` (stable_engine/ext_hours.py).
     ~10 minutes delayed: each row's `minutes_late` is that lateness as read (fetch time minus
     the end of the newest bar). Bitcoin rides in `futures` with kind 'crypto'.
 
@@ -245,10 +246,18 @@ async def get_futures():
     now = datetime.now(timezone.utc)
     market_session = envelope_session_fields(now)["market_session"]
     try:
-        expected_base = str(ext_hours.base_session(now))
+        _eb = ext_hours.base_session(now)
+        expected_base = str(_eb)
+        # R-IV.1637(a): the words come from the session's real close -- "since 1 PM ET Thu" after
+        # a half day, never a hard-coded 4 PM. The desktop bar prints base_label as served.
+        base_words = {"base_label": ext_hours.base_label(_eb),
+                      "base_close_et": ext_hours.close_time(_eb).strftime("%H:%M"),
+                      "base_close_words": ext_hours.close_words(_eb)}
     except Exception:
         expected_base = None
+        base_words = {"base_label": None, "base_close_et": None, "base_close_words": None}
     extra = {
+        **base_words,
         "market_session": market_session,
         "session": "open" if ext_hours.futures_open(now) else "closed",
         "data_delay_minutes": ext_hours.DATA_DELAY_MINUTES,
@@ -276,6 +285,11 @@ async def get_futures():
         d = dict(r)
         d["bar_ts"] = d["bar_ts"].isoformat() if d["bar_ts"] else None
         d["fetched_at"] = d["fetched_at"].isoformat() if d["fetched_at"] else None
+        try:
+            d["base_close_words"] = (ext_hours.close_words(r["base_session"])
+                                     if r["base_session"] else None)
+        except Exception:
+            d["base_close_words"] = None
         d["base_session"] = str(d["base_session"]) if d["base_session"] else None
         try:
             d["spark"] = _json.loads(d["spark"]) if d["spark"] else []
