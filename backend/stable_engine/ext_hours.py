@@ -37,7 +37,11 @@ newest bar stamped 02:28Z). `bar_ts` is the newest bar's own time, never the fet
 time, so the age the screen shows is the real one; the route also serves each row's
 `minutes_late` (fetch time minus the END of the newest bar, see minutes_late()).
 
-LEVELS (R-IV.1635(e)2), for ES, NQ and RTY, from the same 5-minute bars -- see
+LATE, CLOSED OR CURRENT (R-IV.1646(c)2). A row is judged when it is SERVED, not when it was read:
+see row_state(). Measured 2026-12-24 08:26Z: Yahoo returned no futures bar past 23:55 ET, to a
+5-day, a 1-day or a dated request alike, while every row was still being served as current.
+
+LEVELS (R-IV.1635(e)2), for ES, NQ, RTY and YM, from the same 5-minute bars -- see
 night_window(), prior_rth_window() and compute_levels() for the exact rules. The stored
 table has no JSON/detail column (`spark` is the sparkline's list and is read as one), so
 the levels are NOT stored: the loop holds the latest set in memory (levels_for()) and
@@ -93,8 +97,9 @@ ETFS = ["SPY", "QQQ", "IWM", "DIA"]
 # bitcoin's place then). They ride the SAME one yf.download as the futures, so they add no request.
 # Held in memory (credit_now()), never stored: no column holds them and nothing records them.
 CREDIT_SYMBOLS = ("HYG", "IEI")
-# The three index futures that get the night's range and yesterday's regular-hours range.
-LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F")
+# The four index futures that get the night's range and yesterday's regular-hours range (the Dow
+# joined under R-IV.1646(c)5, so its row on the phone has its bar).
+LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F", "YM=F")
 DATA_DELAY_MINUTES = 10
 BAR_MINUTES = 5            # Yahoo's 5-minute bars, labelled by their START
 # A reason that starts with this is a wait, not a failure: the delayed feed has not
@@ -191,6 +196,59 @@ def futures_open(now: datetime) -> bool:
     if wd == 4 and t >= time(17, 0):
         return False
     return not (time(17, 0) <= t < time(18, 0))
+
+
+# ── what a row is at the moment it is served (R-IV.1646(c)2) ─────────────────────────────────
+ROW_FRESH = timedelta(minutes=30)          # the newest bar's END is at most this old: "ok"
+HALF_DAY_GRACE = timedelta(minutes=15)     # CME index futures stop 15 minutes after a half day's close
+#: After a reopening the first bar needs its own 5 minutes, the feed's 10 and one read of the loop.
+#: Until then the closing price is all there can be, so it is still "closed", never "late".
+REOPEN_GRACE = timedelta(minutes=20)
+
+
+def _no_evening_session(next_day: date) -> bool:
+    """The evenings futures do not reopen: before New Year's Day, Christmas Day (or the day either
+    is observed) and Good Friday. `next_day` is the day after the evening asked about."""
+    from .market_calendar import is_market_holiday
+
+    if not is_market_holiday(next_day):
+        return False
+    if (next_day.month, next_day.day) in ((12, 24), (12, 25), (12, 26), (12, 31), (1, 1), (1, 2)):
+        return True
+    return next_day.weekday() == 4 and next_day.month in (3, 4)
+
+
+def futures_shut(now: datetime) -> bool:
+    """Is there no futures trading to be late for? The weekend and the 17:00-18:00 ET halt
+    (futures_open), a full market holiday, a half day from 15 minutes after its close, and the
+    evenings of _no_evening_session. A holiday on which futures do trade for part of the day reads
+    as current while its bars are fresh: row_state asks for freshness first."""
+    from .market_calendar import early_close_time, is_market_holiday
+
+    if not futures_open(now) or not futures_open(now - REOPEN_GRACE):
+        return True
+    et = now.astimezone(ET)
+    d = et.date()
+    if is_market_holiday(d):
+        return True
+    early = early_close_time(d)
+    if early and et >= datetime.combine(d, early, tzinfo=ET) + HALF_DAY_GRACE:
+        return True
+    return et.time() >= NIGHT_OPEN and _no_evening_session(d + timedelta(days=1))
+
+
+def row_state(symbol: str | None, bar_ts: datetime | None, now: datetime) -> str:
+    """"ok", "closed" or "stale" for a futures row at `now`, the moment it is served.
+
+    ok      the newest bar ENDED at most 30 minutes ago
+    closed  older than that, and the market is shut (futures_shut); bitcoin never closes
+    stale   older than that while it should be trading, or a price that carries no time
+    """
+    if bar_ts is not None and now - (bar_ts + timedelta(minutes=BAR_MINUTES)) <= ROW_FRESH:
+        return "ok"
+    if symbol not in CRYPTO and futures_shut(now):
+        return "closed"
+    return "stale"
 
 
 def should_fetch(now: datetime) -> bool:
@@ -438,7 +496,7 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
     Separated from the fetch so it can be exercised on recorded frames. `with_etfs` False
     (the regular session, include_etfs()) builds no ETF rows at all, so store() leaves their
     last extended-hours rows as they are instead of overwriting them with "no bars".
-    `levels` maps ES/NQ/RTY to compute_levels(); it is not stored (no column holds it).
+    `levels` maps LEVEL_SYMBOLS to compute_levels(); it is not stored (no column holds it).
     """
     session = base_session(now)
     close_at = datetime.combine(session, close_time(session), tzinfo=ET)
@@ -505,7 +563,7 @@ def etf_levels_for(symbol: str) -> dict | None:
 
 
 def levels_for(symbol: str) -> dict | None:
-    """The latest levels the loop computed for `symbol` (ES=F, NQ=F, RTY=F), with the fetch time
+    """The latest levels the loop computed for `symbol` (LEVEL_SYMBOLS), with the fetch time
     they were computed at; None before the first read after a restart."""
     lv = _levels.get(symbol)
     if lv is None:

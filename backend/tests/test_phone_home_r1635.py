@@ -34,7 +34,9 @@ def _payloads(session="regular"):
                    "prior_close": pc, "reason": None}
                   for s, v, px, pc in (("SPY", 0.5, 734.2, 730.5), ("QQQ", 1.1, 677.0, 669.6),
                                        ("IWM", -0.2, 266.7, 267.2))]
-    fut = [{"symbol": s, "last": l, "pct": p, "base_session": "2026-12-22", "bar_ts": "2026-12-23T17:50:00+00:00",
+    fut = [{"symbol": s, "last": l, "pct": p, "base_session": "2026-12-22",
+            # ten minutes old at NOW, and at NIGHT: a late row is another tile (R-IV.1646(c)2-3)
+            "bar_ts": "2026-12-23T17:45:00+00:00" if session == "regular" else "2026-12-24T02:45:00+00:00",
             "spark": list(range(40)), "reason": None}
            for s, l, p in (("ES=F", 6900.0, 0.4), ("NQ=F", 25000.0, 0.9), ("RTY=F", 2600.0, -0.1),
                            ("CL=F", 61.2, -1.0))]

@@ -229,7 +229,7 @@ async def get_futures():
     ~10 minutes delayed: each row's `minutes_late` is that lateness as read (fetch time minus
     the end of the newest bar). Bitcoin rides in `futures` with kind 'crypto'.
 
-    ES=F, NQ=F and RTY=F also carry `levels`: the night's high, low and halfway point since
+    ES=F, NQ=F, RTY=F and YM=F also carry `levels`: the night's high, low and halfway point since
     18:00 ET and the prior regular session's high and low (ext_hours.compute_levels states each
     rule). They are not stored -- the table has no column for them -- so they come from the
     loop's memory (`levels_source`) and are null until its first read after a restart.

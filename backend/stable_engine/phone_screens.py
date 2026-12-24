@@ -9,7 +9,7 @@ markup, exit cost and cheapest-and-dearest are build 35. A card that exists but 
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from stable_engine import phone_levels as pl
@@ -60,11 +60,23 @@ FUT_OTHER = (("CL", "CL=F"), ("GC", "GC=F"), ("SI", "SI=F"), ("NG", "NG=F"), ("Z
              ("BTC", "BTC-USD"), ("HG", "HG=F"))
 
 
-def _fut_state(r) -> str:
-    return OK if _f((r or {}).get("pct")) is not None else NO_READING
+def _bar_ts(r) -> Optional[datetime]:
+    try:
+        t = datetime.fromisoformat(str((r or {}).get("bar_ts")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
-def futures_screen(src) -> Dict[str, Any]:
+def _fut_state(r, now: datetime) -> str:
+    """R-IV.1646(c)2: the same rule as Home's tiles, judged as the row is served."""
+    from stable_engine import ext_hours
+    if _f((r or {}).get("pct")) is None:
+        return NO_READING
+    return ext_hours.row_state(r.get("symbol"), _bar_ts(r), now)
+
+
+def futures_screen(src, now: datetime) -> Dict[str, Any]:
     fut = src.get("futures")
     if not isinstance(fut, dict):
         return {"indexes": _nr("no futures read"), "others": _nr("no futures read")}
@@ -72,14 +84,14 @@ def futures_screen(src) -> Dict[str, Any]:
     for name, sym in FUT_INDEX:
         r = _fut(src, sym) or {}
         lv = r.get("levels") or {}
-        idx.append({"symbol": name, "state": _fut_state(r), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
+        idx.append({"symbol": name, "state": _fut_state(r, now), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
                     "night_low": _f(lv.get("overnight_low")), "night_high": _f(lv.get("overnight_high")),
                     "y_low": _f(lv.get("prior_rth_low")), "y_high": _f(lv.get("prior_rth_high")),
                     "close": _f(r.get("base")), "as_of": r.get("bar_ts")})
     oth = []
     for name, sym in FUT_OTHER:
         r = _fut(src, sym) or {}
-        oth.append({"symbol": name, "state": _fut_state(r), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
+        oth.append({"symbol": name, "state": _fut_state(r, now), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
                     "spark": _thin(r.get("spark") or []), "as_of": r.get("bar_ts")})
     late = [r.get("minutes_late") for r in (fut.get("futures") or []) if r.get("minutes_late") is not None]
     return {"indexes": {"state": OK, "rows": idx}, "others": {"state": OK, "rows": oth},
@@ -331,17 +343,25 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
             ln = next((x for x in ol.get("lines") or [] if x.get("symbol") == sym), None)
             if ln and ln.get("state") == OK:
                 live = _f(ln.get("last"))
-        rows.append(pl.level_row(sym, now=now, session=session, in_session=in_session,
-                                 bars=(li.get("bars") or {}).get(sym) or [],
-                                 etf_lv=ext_hours.etf_levels_for(sym),
-                                 events=(li.get("pythia") or {}).get(sym) or [],
-                                 fut_row=_fut(src, fsym), live_price=live))
+        fr = _fut(src, fsym)
+        row = pl.level_row(sym, now=now, session=session, in_session=in_session,
+                           bars=(li.get("bars") or {}).get(sym) or [],
+                           etf_lv=ext_hours.etf_levels_for(sym),
+                           events=(li.get("pythia") or {}).get(sym) or [],
+                           fut_row=fr, live_price=live)
+        if row.get("state") == OK and live is None and row.get("now") is not None:
+            # "now" came from the future's percent, so it is only as current as that future: late
+            # or closed is said, with the bar's own time (the R-IV.1646(c)2 rule).
+            st = _fut_state(fr, now)
+            if st != OK:
+                row.update(state=st, as_of=(fr or {}).get("bar_ts"))
+        rows.append(row)
     return rows
 
 
 def open_map(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     spy = next((r for r in rows if r.get("symbol") == "SPY"), None)
-    if not spy or spy.get("state") != OK:
+    if not spy or spy.get("state") not in (OK, STALE, CLOSED):
         return _nr((spy or {}).get("reason") or "no SPY levels")
     keep = ("state", "word", "y_low", "y_high", "val", "vah", "poc", "close", "now", "on_low",
             "on_high", "on_mid", "as_of", "y_date", "value_late", "value_as_of")
@@ -470,7 +490,10 @@ def alarm_decide(session: str, pct: Optional[float], ud: Optional[float]) -> boo
 def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
     session = _session(src)
     t = next((x for x in tiles or [] if x.get("key") == "spx"), {}) or {}
-    pct, ud = _f(t.get("pct")), _f(t.get("ud"))
+    # R-IV.1646(c)4: a late or closed tile is no evidence of a move happening now. It counts as a
+    # missing reading does: it never switches the alarm on, and two of them running switch it off.
+    live = t.get("state") in (None, OK)
+    pct, ud = (_f(t.get("pct")), _f(t.get("ud"))) if live else (None, None)
     on = alarm_decide(session, pct, ud)
     if not on:
         return {"on": False}
@@ -484,7 +507,8 @@ def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
     b30 = (((yc.get("intraday") or {}).get("tenors") or {}).get("30Y") or {})
     ch = _f(b30.get("change_bp"))
     return {"on": True, "side": "down" if (pct or 0) < 0 else "up",
-            "what": "S&P" if session == "regular" else "ES", "pct": pct,
+            "what": "ES" if t.get("symbol") == "ES=F" or (session != "regular" and not t.get("symbol"))
+                    else "S&P", "pct": pct,
             "usual_x": None if ud is None else round(abs(ud), 1),
             "curve": {"ratio": ratio, "word": None if ratio is None else ("STRESS" if ratio >= 1.0 else "CALM")},
             "sectors": {"word": "ONE TRADE" if same >= 10 else "MIXED", "same_way": same, "of": len(sec)},

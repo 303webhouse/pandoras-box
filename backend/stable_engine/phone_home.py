@@ -318,7 +318,10 @@ def _tile_from_future(name, row, fut, now, unit="", reason_missing=None) -> Dict
         return no_reading(row.get("reason") or "no price in the futures read", name=name,
                           symbol=row.get("symbol"))
     late = (fut or {}).get("data_delay_minutes")
-    out = {"state": OK, "name": name, "symbol": row.get("symbol"), "last": last,
+    from stable_engine import ext_hours
+    # R-IV.1646(c)2: judged now, as it is served -- not "ok" because a read once succeeded.
+    out = {"state": ext_hours.row_state(row.get("symbol"), _ts(row.get("bar_ts")), now),
+           "name": name, "symbol": row.get("symbol"), "last": last,
            "pct": None if pct is None else round(pct, 3),
            # The feed's own words for its base when it serves them (a half day closes at 1 PM,
            # R-IV.1637(a)3); otherwise the session it names, never an assumed "4 PM".
@@ -351,6 +354,15 @@ def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str,
                 "as_of": _iso(as_of), "minutes_late": age}
     out = _tile_from_future(name, _fut_row(fut, fut_sym), fut, now)
     ln = _overnight_line(ol, etf)
+    if out.get("state") == STALE and ln and ln.get("state") == OK and _f(ln.get("last")) is not None:
+        # R-IV.1646(c)3: the future is late and the ETF's own overnight price is not, so the tile IS
+        # the ETF -- its symbol, price, percent and time, never the future's name on the ETF's price.
+        return {"state": OK, "name": name, "symbol": etf, "last": _f(ln["last"]),
+                "pct": None if _f(ln.get("pct")) is None else round(_f(ln["pct"]), 3),
+                "from": "the %s close" % ln["base_date"] if ln.get("base_date") else "the last close",
+                "spark": [], "spark_reason": "the overnight line carries no intraday series",
+                "as_of": _iso(ln.get("price_at")), "minutes_late": _age_min(ln.get("price_at"), now),
+                "instead_of": fut_sym}
     if ln:
         out["etf_overnight"] = {k: ln.get(k) for k in ("symbol", "state", "last", "pct", "base",
                                                        "session", "reason") if k in ln}
@@ -953,7 +965,7 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
             pass
         payload["next"]["dates"] = ps.next_dates(payload["next"], now)[:2]
         screens = {
-            "futures": ps.futures_screen(src),
+            "futures": ps.futures_screen(src, now),
             "flow": ps.flow_screen(payload["tape"], src.get("tide_rows")),
             "sectors": ps.sectors_screen(src, payload["tape"]),
             "rates": ps.rates_screen(src, payload["tiles"]),

@@ -170,9 +170,9 @@ def test_overnight_range_spans_midnight_and_prior_rth_from_synthetic_bars():
     assert lv["overnight_bars"] == 4 and lv["overnight_complete"] is True
     assert lv["prior_rth_session"] == "2026-09-28"
     assert (lv["prior_rth_high"], lv["prior_rth_low"], lv["prior_rth_bars"]) == (120.0, 90.0, 3)
-    # the same figures ride compute_rows for ES, NQ and RTY
+    # the same figures ride compute_rows for ES, NQ, RTY and (R-IV.1646(c)5) YM
     out = eh.compute_rows(_ohlc({"ES=F": es}), None, now)
-    assert set(out["levels"]) == {"ES=F", "NQ=F", "RTY=F"}
+    assert set(out["levels"]) == {"ES=F", "NQ=F", "RTY=F", "YM=F"}
     assert out["levels"]["ES=F"]["overnight_mid"] == 99.0
     assert out["levels"]["NQ=F"]["overnight_high"] is None and out["levels"]["NQ=F"]["overnight_reason"]
 
