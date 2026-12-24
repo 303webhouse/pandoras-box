@@ -31,6 +31,66 @@ HISTORY_DAYS = 365 * 6
 
 _LAST_DATES: Dict[str, str] = {}
 
+# R-IV.1641(c)5: the batched yfinance download took about 2.1 s on every read and nothing was
+# held in front of it. It is now held: 15 minutes in the regular session; outside it, from the
+# close to the next open -- except the first SETTLE_WINDOW_S after a close, still on 15 minutes, so
+# the copy held overnight carries the settled closes (^VIX settles 16:15 ET), not the 16:00 print.
+# A failed download is not held as a figure; the next attempt waits FAIL_RETRY_S.
+SERIES_TTL_RTH_S = 900
+SETTLE_WINDOW_S = 30 * 60
+FAIL_RETRY_S = 300
+_held: Dict[str, Any] = {"series": None, "dates": None, "read_at": None, "until": None,
+                         "retry_at": None}
+_held_lock: Optional[asyncio.Lock] = None
+
+
+def hold_until(now: _dt.datetime) -> _dt.datetime:
+    """When a download read at `now` stops being served (see the note above)."""
+    from stable_engine import sessions
+    from stable_engine.market_calendar import is_trading_day, session_close
+    short = now + _dt.timedelta(seconds=SERIES_TTL_RTH_S)
+    try:
+        if sessions.is_rth(now) is not False:        # in session, or the calendar cannot say
+            return short
+        et = sessions.to_et(now)
+        d = et.date()
+        if is_trading_day(d):
+            close = session_close(d)
+            if close is not None:
+                closed_at = _dt.datetime.combine(d, close, tzinfo=sessions.ET)
+                if closed_at <= et < closed_at + _dt.timedelta(seconds=SETTLE_WINDOW_S):
+                    return short
+        nxt = sessions.next_regular_open(now)
+        return nxt if nxt is not None and nxt > now else short
+    except Exception:                                               # noqa: BLE001
+        return short
+
+
+async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Optional[float]]]:
+    """The download, read at most once per hold. Concurrent readers share one download."""
+    global _held_lock
+    if _held_lock is None:
+        _held_lock = asyncio.Lock()
+    async with _held_lock:
+        now = now or _dt.datetime.now(_dt.timezone.utc)
+        if _held["series"] and _held["until"] and now < _held["until"]:
+            return _held["series"]
+        if _held["retry_at"] and now < _held["retry_at"]:
+            return _held["series"] or {}
+        series = await asyncio.to_thread(_series)
+        if series:
+            _held.update(series=series, dates=dict(_LAST_DATES), read_at=now,
+                         until=hold_until(now), retry_at=None)
+            return series
+        _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
+        return _held["series"] or {}
+
+
+def reset_hold_for_tests() -> None:
+    global _held_lock
+    _held.update(series=None, dates=None, read_at=None, until=None, retry_at=None)
+    _held_lock = None
+
 
 def _series() -> Dict[str, List[Optional[float]]]:
     """One batched yfinance download of every symbol B5 needs. Ascending, always sorted.
@@ -201,7 +261,7 @@ def _mid(r: Dict[str, Any]) -> Optional[float]:
 @router.get("")
 async def get_fear_price() -> Dict[str, Any]:
     try:
-        series = await asyncio.to_thread(_series)
+        series = await held_series()
         if not series:
             return {"live": True, "error": "NoSeries", "gaps": [],
                     "note": "yfinance returned nothing; no cached figure is substituted"}
@@ -244,7 +304,9 @@ async def get_fear_price() -> Dict[str, Any]:
                      "basis": ("percentile rank within %d sessions of ^SKEW's own history"
                                % len(skew_hist))},
             "expected_move": em,
-            "settled_close": _LAST_DATES.get("^VIX"),
+            "settled_close": (_held["dates"] or _LAST_DATES).get("^VIX"),
+            # When the held download was read (R-IV.1641(c)5): `as_of` stays the answer's time.
+            "series_read_at": _held["read_at"].isoformat() if _held["read_at"] else None,
             "caption": "implied minus 20d realized · display only",
             "sources": {
                 "implied": "yfinance ^VIX / ^VXN / ^RVX, one batched daily call",
