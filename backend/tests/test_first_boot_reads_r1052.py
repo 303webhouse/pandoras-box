@@ -59,6 +59,7 @@ STARTUP_FILES = (
     # R-IV.1641(d), (g): their DDL constants run in main.py's boot block; the phone's VOL screen reads both.
     os.path.join("jobs", "iv_snapshot.py"),
     os.path.join("stable_engine", "phone_calls_daily.py"),
+    os.path.join("jobs", "book_daily_job.py"),              # R-IV.1662: BOOK's nightly closes
 )
 
 #: Read paths: the surfaces a consumer reaches. `api` is included because R-IV.1052(b) names

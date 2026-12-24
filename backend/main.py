@@ -424,7 +424,8 @@ async def lifespan(app: FastAPI):
                 from jobs.iv_snapshot import DDL as _IV_DDL
                 from stable_engine.phone_calls_daily import ADD_MARKUP as _PCD_MARKUP
                 from stable_engine.phone_calls_daily import DDL as _PCD_DDL
-                for _ph_sql in (_IV_DDL, _PCD_DDL, _PCD_MARKUP):
+                from jobs.book_daily_job import DDL as _BD_DDL     # R-IV.1662: BOOK reads it
+                for _ph_sql in (_IV_DDL, _PCD_DDL, _PCD_MARKUP, _BD_DDL):
                     await conn.execute(_ph_sql)
             except Exception as _ph_ddl_err:
                 logger.warning("phone VOL tables migration failed: %s: %s",
@@ -2759,6 +2760,8 @@ from api.crowd import router as crowd_router  # B6
 app.include_router(crowd_router, prefix="/api", tags=["crowd"])
 from api.phone_home import router as phone_home_router  # build 30, R-IV.1635(d)
 app.include_router(phone_home_router, prefix="/api", tags=["phone"])
+from api.phone_book import router as phone_book_router  # R-IV.1662: BOOK, signed in only
+app.include_router(phone_book_router, prefix="/api", tags=["phone"])
 from api.book_reality import router as book_reality_router  # B7 — flag OFF, R-IV.1239(e)4
 app.include_router(book_reality_router, prefix="/api", tags=["book-reality"])
 from api.regime_sections import router as regime_sections_router  # B8 §§2-5, R-IV.1246(b)

@@ -232,6 +232,7 @@ def test_EVERY_DEFERRED_IMPORT_IN_B2S_LIVE_PATH_RESOLVES():
         ("integrations.ntfy_push", "send"),
         ("models.position_watch", "bar_is_closed"),
         ("models.position_watch_events", "DDL"),
+        ("services.read_only.phone_book", "note_bars"),          # R-IV.1662
     ]
     for mod, name in deferred:
         m = importlib.import_module(mod)

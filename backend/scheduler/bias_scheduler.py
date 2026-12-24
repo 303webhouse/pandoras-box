@@ -2630,6 +2630,16 @@ async def run_iv_snapshot_job():
         logger.error("IV snapshot job error: %s", e)
 
 
+async def run_book_daily_job():
+    """R-IV.1662: one Yahoo request a night for the names in the book (closes, raw betas, the
+    three-month rate). Records itself per session; a run that finds the session done does nothing."""
+    try:
+        from jobs.book_daily_job import run
+        await run()
+    except Exception as e:
+        logger.error("Book daily job error: %s", type(e).__name__)
+
+
 async def run_b2_cut_alert_job():
     """TA-141 §3 / R-IV.888(c)1: the B2 three-day cut prompt. Runs after the close, because the
     cut is the CLOSE of the third full trading session — a pass during that session would read
@@ -2998,6 +3008,20 @@ async def start_scheduler():
             max_instances=1,
             coalesce=True,
             misfire_grace_time=3600,
+        )
+
+        # BOOK's nightly closes and betas (R-IV.1662) -- 16:50 ET, then again each hour until one
+        # run has the session. By day the same run asks once for a name bought since; with nothing new
+        # it costs two indexed reads.
+        scheduler.add_job(
+            run_book_daily_job,
+            CronTrigger(day_of_week='mon-fri', hour='8-21', minute=50, timezone=ET),
+            id='book_daily',
+            name='BOOK nightly closes and betas',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=1800,
         )
 
         # B2 three-day cut prompt (TA-141 §3) -- 16:15 ET, just after the close the cut is

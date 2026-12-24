@@ -95,6 +95,13 @@ async def _current_regime(conn) -> Optional[Dict[str, Any]]:
         return None
 
 
+def _option_names(book: List[Dict[str, Any]]) -> set:
+    """Every name an open option is written on."""
+    return {str(p.get("ticker") or "").upper() for p in book or []
+            if p.get("ticker") and str(p.get("structure") or "").strip().lower()
+            not in ("", "stock", "shares", "equity", "etf", "long_stock", "stock_long", "short_stock", "stock_short")}
+
+
 def _positions_for(book: List[Dict[str, Any]], underlying: str,
                    via: List[str]) -> List[Dict[str, Any]]:
     """The rows this underlying is being watched FOR, held tickers included.
@@ -152,8 +159,17 @@ async def run_cycle(conn, *, now: Optional[_dt.datetime] = None,
         report["skipped"]["*"] = "Set B is empty: no traded sleeve is open"
         return report
 
-    bars = await asyncio.to_thread(yf_15m.fetch, watch)
+    # R-IV.1662: the names he holds options on ride along in the SAME request (an option on a
+    # leveraged fund is watched through its underlying, so its own price was in no bar), and the
+    # last price of each is kept in memory for BOOK. One call, as before; the loop below still
+    # reads `watch` only.
+    bars = await asyncio.to_thread(yf_15m.fetch, sorted(set(watch) | _option_names(book)))
     report["calls"] = 1
+    try:
+        from services.read_only.phone_book import note_bars
+        note_bars(bars, now)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[pw] BOOK's prices were not kept: %s", type(exc).__name__)
     regime = await _current_regime(conn)
     shown = _shown_regime(regime)
     pushed_today = await pwe.pushes_today(conn, today)
