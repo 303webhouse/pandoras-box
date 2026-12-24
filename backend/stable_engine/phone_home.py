@@ -28,7 +28,7 @@ import asyncio
 import math
 import logging
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as dtime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,8 @@ TTL: Dict[str, float] = {
     "premium": 900, "yields": 60,         # premium: see ttl_for (900 s in session, 3600 s outside)
     "macro": 900, "trend": 300,
     "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120, "tide_rows": 120,
+    # VOL (build 35): EXIT COST every five minutes; the list and PUT MARKUP are settled reads.
+    "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -83,6 +85,7 @@ _failed: Dict[str, Tuple[float, str]] = {}
 _snapshot: Optional[Dict[str, Any]] = None
 _screens: Dict[str, Dict[str, Any]] = {}
 _cache: Dict[str, Tuple[float, Any, Optional[str]]] = {}
+_bg: set = set()                    # build 35: the PUT MARKUP task, held so it is not collected
 
 
 # ── small helpers ─────────────────────────────────────────────────────────────────────────────
@@ -780,6 +783,41 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
                            "rows": (ts or {}).get("data") if isinstance(ts, dict) else ts}
         return out
 
+    async def _vol_exit():
+        from database.postgres_client import get_postgres_client
+        from services.read_only import phone_vol
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            return await phone_vol.exit_cost(conn, vol_session(_now()))
+
+    async def _vol_cd():
+        from database.postgres_client import get_postgres_client
+        from services.read_only import phone_vol
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            return await phone_vol.cheap_and_dear(conn)
+
+    async def _vol_markup():
+        """The newest stored PUT MARKUP card (written once a day by phone_calls_daily)."""
+        import json as _json
+        from database.postgres_client import get_postgres_client
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            try:
+                row = await conn.fetchrow(
+                    """SELECT session_date, put_markup FROM phone_calls_daily
+                        WHERE put_markup IS NOT NULL ORDER BY session_date DESC LIMIT 1""")
+            except Exception as exc:                                # noqa: BLE001
+                if type(exc).__name__ in ("UndefinedTableError", "UndefinedColumnError"):
+                    return None                                     # nothing stored yet
+                raise
+        if not row:
+            return None
+        card = row["put_markup"]
+        card = _json.loads(card) if isinstance(card, str) else dict(card or {})
+        card["stored_for"] = row["session_date"].isoformat()
+        return card
+
     async def _macro():
         rows, err = await event_strip._macro()
         if err:
@@ -809,7 +847,20 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "world": stable.get_world_indexes,
         "levels_in": _levels_in,
         "tide_rows": _tide_rows,
+        "vol_exit": _vol_exit,
+        "vol_cd": _vol_cd,
+        "vol_markup": _vol_markup,
     }
+
+
+def vol_session(now: datetime):
+    """EXIT COST's session: today from the open on a trading day, else the last settled one."""
+    from stable_engine import sessions
+    from stable_engine.market_calendar import is_trading_day, last_settled_session
+    et = sessions.to_et(now)
+    if is_trading_day(et.date()) and et.time() >= dtime(9, 30):
+        return et.date()
+    return last_settled_session(now)
 
 
 async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tuple[Any, Optional[str]]:
@@ -902,7 +953,7 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
             "flow": ps.flow_screen(payload["tape"], src.get("tide_rows")),
             "sectors": ps.sectors_screen(src, payload["tape"]),
             "rates": ps.rates_screen(src, payload["tiles"]),
-            "vol": ps.vol_screen(src, payload["calls"]),
+            "vol": ps.vol_screen(src, payload["calls"], now),
             "levels": {"rows": levels},
             "next": ps.next_screen(src, payload["next"], now),
         }
@@ -950,6 +1001,14 @@ async def run_once() -> None:
         await phone_calls_daily.maybe_write(_now(), _snapshot)
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[phone_home] daily calls row failed: %s", type(exc).__name__)
+    try:                                    # build 35: PUT MARKUP, once a day, off the loop's path
+        from stable_engine import phone_calls_daily
+        if phone_calls_daily.markup_window(_now()) and not phone_calls_daily._mk["running"]:
+            _bg.add(asyncio.ensure_future(phone_calls_daily.maybe_write_markup(_now())))
+            for t in [t for t in _bg if t.done()]:
+                _bg.discard(t)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[phone_home] put markup task failed: %s", type(exc).__name__)
 
 
 async def loop() -> None:

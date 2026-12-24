@@ -278,7 +278,11 @@ def test_build_serves_the_screens_and_home_additions():
     assert ph.screen("rates", now)["s2s10"]["word"] == "flat"
     assert ph.screen("sectors", now)["leads"]["rows"] == [{"key": "small", "value": -0.9}]
     assert ph.screen("vol", now)["premium"]["rows"][0]["implied"] == 16.2
-    assert "movers" not in ph.screen("flow", now) and "put_markup" not in ph.screen("vol", now)
+    assert "movers" not in ph.screen("flow", now)
+    # Build 35's three cards are on the screen; with no source read they say so, never a number.
+    vol = ph.screen("vol", now)
+    assert {k: vol[k]["state"] for k in ("exit_cost", "put_markup", "cheap_dear")} == {
+        "exit_cost": "no_reading", "put_markup": "no_reading", "cheap_dear": "no_reading"}
 
 
 def test_an_unknown_screen_and_a_cold_start():

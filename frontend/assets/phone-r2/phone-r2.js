@@ -884,9 +884,11 @@
       };
       var pv = has(pmk) ? num(pmk.value) : null, us = has(pmk) ? num(pmk.usual) : null;
       var ev = has(ex) ? num(ex.value) : null;
+      // Teal is "notable, no side": the server says so from 1.5 times normal (R-IV.1641(d)).
+      var hot = has(ex) && ex.notable === true;
       out += '<div class="r2-pair">'
         + mini('PUT MARKUP', pmk, pv == null ? '\u2014' : signed(pv, 1), centreBar(pv == null ? 0 : (us ? (pv - us) / Math.max(Math.abs(us), 1) : pv / 10), GREY))
-        + mini('EXIT COST', ex, ev == null ? '\u2014' : ev.toFixed(1) + '\u00d7', fillBar(ev == null ? 0 : ev / 2.5 * 100, ev != null && ev >= 2 ? TEAL : GREY, 40))
+        + mini('EXIT COST', ex, ev == null ? '\u2014' : (hot ? '<span style="color:' + TEAL + '">' : '<span>') + ev.toFixed(1) + '\u00d7</span>', fillBar(ev == null ? 0 : ev / 2.5 * 100, hot ? TEAL : GREY, 40))
         + '</div>';
     }
     var cd = d.cheap_dear;
@@ -896,7 +898,8 @@
       var colh = function (title, rows, colour, tcol) {
         return '<span class="r2-mcol"><span class="m" style="font-size:11px;color:' + tcol + '">' + title + '</span>' + rows.map(function (r) {
           var v = num(r.pct) || 0;
-          return '<span class="r2-mrow"><span class="m r2-msym">' + esc(r.symbol) + '</span><span class="r2-mbar"><i style="width:' + (v / mxp * 100).toFixed(0) + '%;background:' + colour + '"></i></span>'
+          // A grey E: the company reports inside the option's 30 days, so the price has a known reason.
+          return '<span class="r2-mrow"><span class="m r2-msym">' + esc(r.symbol) + (r.earnings ? '<span style="font-size:11px;color:' + GREY + '"> E</span>' : '') + '</span><span class="r2-mbar"><i style="width:' + (v / mxp * 100).toFixed(0) + '%;background:' + colour + '"></i></span>'
             + '<span class="m r2-mval">' + Math.round(v) + '%</span></span>';
         }).join('') + '</span>';
       };

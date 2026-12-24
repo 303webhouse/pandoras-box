@@ -218,9 +218,76 @@ def rates_screen(src, tiles) -> Dict[str, Any]:
     return out
 
 
-# ── VOL (premium and curve; the rest is build 35) ────────────────────────────────────────────
+# ── VOL (premium and curve; EXIT COST, PUT MARKUP and CHEAPEST AND DEAREST are build 35) ─────
 
-def vol_screen(src, calls) -> Dict[str, Any]:
+#: EXIT COST is read from five-minute slots every five minutes; older than this it is stale.
+EXIT_FRESH_S = 15 * 60
+
+
+def _sessions_behind(session_iso: Any, now: datetime) -> Optional[int]:
+    """How many sessions a once-a-day card is behind the newest settled one. None: unknown."""
+    from datetime import date
+    from stable_engine.market_calendar import last_settled_session, trading_days_between
+    try:
+        d, last = date.fromisoformat(str(session_iso)[:10]), last_settled_session(now)
+        return 0 if d >= last else trading_days_between(d, last)
+    except Exception:                                               # noqa: BLE001
+        return None
+
+
+def exit_cost_card(src, now: datetime) -> Dict[str, Any]:
+    """{state, value (times normal), notable, as_of}. Outside the session it is closed."""
+    c = src.get("vol_exit")
+    if not isinstance(c, dict):
+        return _nr("exit cost was not read")
+    v = _f(c.get("value"))
+    if c.get("state") != OK or v is None:
+        return _nr(c.get("reason") or "no exit cost")
+    state = CLOSED
+    if _session(src) == "regular":
+        try:
+            age = (now - datetime.fromisoformat(str(c.get("as_of")))).total_seconds()
+        except (TypeError, ValueError):
+            age = None
+        state = OK if age is not None and age <= EXIT_FRESH_S else STALE
+    return {"state": state, "value": v, "notable": bool(c.get("notable")), "as_of": c.get("as_of")}
+
+
+def _daily_state(session_iso: Any, now: datetime) -> str:
+    """A once-a-day card is current through the session after its own: the next one is written
+    after that session's close."""
+    behind = _sessions_behind(session_iso, now)
+    return OK if behind is not None and behind <= 1 else STALE
+
+
+def put_markup_card(src, now: datetime) -> Dict[str, Any]:
+    """{state, value (volatility points), usual, as_of}: the newest stored daily reading."""
+    c = src.get("vol_markup")
+    if not isinstance(c, dict):
+        return _nr("no put markup is stored yet")
+    v = _f(c.get("value"))
+    if c.get("state") != OK or v is None:
+        return _nr(c.get("reason") or "no put markup")
+    return {"state": _daily_state(c.get("stored_for") or c.get("session"), now), "value": v,
+            "usual": _f(c.get("usual")), "as_of": c.get("as_of")}
+
+
+def cheap_dear_card(src, now: datetime) -> Dict[str, Any]:
+    """{state, universe, cheap, dear}, each row {symbol, pct, earnings}. The names come from the
+    fixed PUBLIC universe only (services.read_only.phone_vol); nothing else is passed on."""
+    c = src.get("vol_cd")
+    if not isinstance(c, dict):
+        return _nr("the list was not read", universe=0, cheap=[], dear=[])
+    rows = {side: [{"symbol": r.get("symbol"), "pct": _f(r.get("pct")), "earnings": r.get("earnings")}
+                   for r in c.get(side) or [] if r.get("symbol") and _f(r.get("pct")) is not None]
+            for side in ("cheap", "dear")}
+    if c.get("state") != OK or not (rows["cheap"] and rows["dear"]):
+        return _nr(c.get("reason") or "no list", universe=c.get("universe") or 0, cheap=[], dear=[])
+    return {"state": _daily_state(c.get("session"), now), "universe": c.get("universe"),
+            "as_of": c.get("as_of"), **rows}
+
+
+def vol_screen(src, calls, now: Optional[datetime] = None) -> Dict[str, Any]:
     fp = src.get("premium") or {}
     prem = (calls or {}).get("premium") or {}
     rows = []
@@ -235,6 +302,10 @@ def vol_screen(src, calls) -> Dict[str, Any]:
     pts = [{"tenor": t, "value": _f(v)} for t, v in zip(cv.get("tenors") or [], cv.get("values") or [])
            if _f(v) is not None]
     out["curve"] = {"state": OK, "points": pts} if pts else _nr("no VIX curve")
+    if now is not None:
+        out["exit_cost"] = exit_cost_card(src, now)
+        out["put_markup"] = put_markup_card(src, now)
+        out["cheap_dear"] = cheap_dear_card(src, now)
     return out
 
 
