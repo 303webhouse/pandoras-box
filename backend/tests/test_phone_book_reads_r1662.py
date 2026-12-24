@@ -359,6 +359,79 @@ def test_the_run_writes_one_row_a_name_and_fails_out_loud_on_a_short_day():
         asyncio.run(job.write_session(C(), day, lambda names: {"AAA": series(90, WAVE)}, lambda: None))
 
 
+def _one_run(monkeypatch, closes, broken=None):
+    """What one nightly run leaves behind: (the job_runs endings, the failures /health would show)."""
+    import database.postgres_client as pg
+    import jobs.job_runs as jr
+    import jobs.stable_jobs as sj
+    from stable_engine import job_status
+    ended, failed = [], []
+
+    class C:
+        async def fetch(self, sql, *a):
+            return [{"ticker": "AAA"}]
+
+        async def execute(self, sql, *a):
+            if broken:
+                raise broken
+
+    class P:
+        def acquire(self):
+            return self
+
+        async def __aenter__(self):
+            return C()
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def pool():
+        return P()
+
+    async def not_done(name, session):
+        return False
+
+    async def start(name, session):
+        return 7
+
+    async def finish(run_id, status, error=None, rows_touched=None):
+        ended.append((status, error))
+
+    async def good(name):
+        return None
+
+    async def bad(name, err):
+        failed.append(err)
+        return False
+    monkeypatch.setattr(pg, "get_postgres_client", pool)
+    monkeypatch.setattr(jr, "has_completed", not_done)
+    monkeypatch.setattr(jr, "start_run", start)
+    monkeypatch.setattr(sj, "_finish_run", finish)
+    monkeypatch.setattr(job_status, "mark_success", good)
+    monkeypatch.setattr(job_status, "mark_failure", bad)
+    monkeypatch.setattr(job.write_session, "__defaults__", (lambda names, yf=None: closes, lambda: 0.04, None))
+    asyncio.run(job.run(datetime(2026, 12, 23, 16, 50, tzinfo=ET)))
+    return ended, failed
+
+
+def test_a_late_yahoo_is_degraded_and_raises_no_alarm(monkeypatch):
+    ended, failed = _one_run(monkeypatch, {"AAA": series(90, WAVE)})
+    assert [e[0] for e in ended] == ["degraded"] and "no SPY bar" in ended[0][1] and failed == []
+
+
+def test_an_error_is_recorded_without_the_name_it_quotes(monkeypatch):
+    """/health is open and shows a job's last error."""
+    row = ValueError('null value in column "close"\nDETAIL:  Failing row contains (AAA, 2026-12-23, null)')
+    ended, failed = _one_run(monkeypatch, {"AAA": series(90, WAVE), "SPY": series(90, WAVE)}, broken=row)
+    assert ended == [("error", "book_daily 2026-12-23: ValueError")]
+    assert failed == ["RuntimeError: book_daily 2026-12-23: ValueError"]
+
+
+def test_a_good_run_is_ok(monkeypatch):
+    ended, failed = _one_run(monkeypatch, {"AAA": series(90, WAVE), "SPY": series(90, WAVE)})
+    assert ended == [("ok", None)] and failed == []
+
+
 def test_it_is_made_at_startup_and_scheduled_after_the_close():
     main = (BACK / "main.py").read_text(encoding="utf-8")
     assert "from jobs.book_daily_job import DDL as _BD_DDL" in main and "_PCD_MARKUP, _BD_DDL)" in main

@@ -14,9 +14,12 @@ A NAME BOUGHT TODAY does not wait for tonight: the hourly run asks once for the 
 row for the last session (and SPY), and does nothing when every name has one.
 
 A SHORT DAY IS NOT WRITTEN AS A WHOLE ONE. Each row carries the date of its OWN newest bar. When
-SPY's newest bar is not the session asked for, nothing is written and the run is retried.
+SPY's newest bar is not the session asked for, nothing is written and the run is retried. That run
+is recorded `degraded`, as the nightly's is: Yahoo being late is not this job being broken, and two
+`error` runs in a row would raise the flatline alarm.
 
 The table names what he holds, so it is read only behind the sign-in (services.read_only.phone_book).
+The job's own record must not name it either: /health shows a job's last error to anyone.
 """
 from __future__ import annotations
 
@@ -167,7 +170,8 @@ async def write_session(conn, session: date, fetcher: Callable[[Sequence[str]], 
         return {"rows_touched": 0, "names": 0}
     rows = rows_from(await asyncio.to_thread(fetcher, names), session)
     if not rows:
-        raise RuntimeError("book_daily %s: Yahoo has no SPY bar for the session yet" % session)
+        from jobs.stable_jobs import NightlyDegraded
+        raise NightlyDegraded("book_daily %s: Yahoo has no SPY bar for the session yet" % session)
     r = await asyncio.to_thread(rate)
     for x in rows:
         await conn.execute(UPSERT, x["ticker"], x["session_date"], x["close"], x["prev_close"],
@@ -191,7 +195,7 @@ async def run(now: Optional[datetime] = None) -> Dict[str, Any]:
     after that, only the names that came into the book since."""
     from database.postgres_client import get_postgres_client
     from jobs.job_runs import has_completed
-    from jobs.stable_jobs import _record
+    from jobs.stable_jobs import NightlyDegraded, _record
 
     session = session_due((now or datetime.now(ET)).astimezone(ET))
     if await has_completed(JOB_NAME, session) is True:
@@ -203,8 +207,14 @@ async def run(now: Optional[datetime] = None) -> Dict[str, Any]:
             return {"session": session.isoformat(), "new": await write_session(conn, session, names=names)}
 
     async def _one():
-        pool = await get_postgres_client()
-        async with pool.acquire() as conn:
-            return await write_session(conn, session)
+        try:
+            pool = await get_postgres_client()
+            async with pool.acquire() as conn:
+                return await write_session(conn, session)
+        except NightlyDegraded:
+            raise
+        except Exception as exc:                                    # noqa: BLE001
+            # A database error quotes the row it failed on, name and all. Only its kind is kept.
+            raise RuntimeError("book_daily %s: %s" % (session, type(exc).__name__)) from None
 
     return {"session": session.isoformat(), "result": await _record(JOB_NAME, _one, session_date=session)}
