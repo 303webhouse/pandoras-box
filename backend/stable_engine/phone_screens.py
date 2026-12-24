@@ -357,6 +357,10 @@ def vol_screen(src, calls, now: Optional[datetime] = None) -> Dict[str, Any]:
     for g in fp.get("gaps") or []:
         sym = g.get("symbol") or g.get("ticker")
         if sym in ("SPY", "QQQ", "IWM"):
+            # R-IV.1649(c)3: Yahoo has given ^RVX no value since at least 12-04. IWM's row is left out
+            # while that lasts and comes back by itself; SPY's and QQQ's still say "no reading".
+            if sym == "IWM" and _f(g.get("implied")) is None:
+                continue
             rows.append({"symbol": sym, "state": OK if _f(g.get("implied")) is not None else NO_READING,
                          "implied": _f(g.get("implied")), "realized": _f(g.get("realized"))})
     out = {"premium": ({"state": prem.get("state", OK), "word": prem.get("word"), "rows": rows}

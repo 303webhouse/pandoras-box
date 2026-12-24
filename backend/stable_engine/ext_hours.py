@@ -23,9 +23,9 @@ docstring says "4 PM" or "15:55", read "1 PM" and "12:55" on a half day:
              00:00 UTC). Its base is taken exactly like a future's: the close of ITS
              5-minute bar stamped 15:55 ET on the same last completed US regular session
              -- the bitcoin price at that 4 PM, so its percent is "since the stock market
-             closed", like every other line. It is read inside the same window as the rest
-             (window_open): Friday 20:05 ET to Sunday 17:55 ET it is not read, and its row
-             keeps Friday evening's price with that bar's own age.
+             closed", like every other line. It never closes, so while the rest is not read
+             (window_open False: Friday 20:05 ET to Sunday 17:55 ET) it is read ALONE, one
+             request on the same 360 s clock (fetch_crypto, R-IV.1649(c)1).
     ETFs     the official daily close; the same 15:55-bar close only when the
              vendor's daily frame skipped the session (strip.py documents that gap).
 
@@ -254,7 +254,7 @@ def row_state(symbol: str | None, bar_ts: datetime | None, now: datetime) -> str
 
 def should_fetch(now: datetime) -> bool:
     """Does the loop read now? R-IV.1635(e)1: in EVERY session, the regular one included --
-    the only gate left is window_open (the weekend, when everything here is shut)."""
+    the only gate left is window_open (the weekend, when only bitcoin trades: fetch_crypto)."""
     return window_open(now)
 
 
@@ -491,13 +491,14 @@ def _row(symbol, kind, label, leads, last, base, bar_ts, base_session_d, reason,
     }
 
 
-def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
+def compute_rows(intra, daily, now: datetime, with_etfs: bool = True, only=None) -> dict:
     """Pure: build the stored rows from a 5-minute prepost frame and a daily frame.
 
     Separated from the fetch so it can be exercised on recorded frames. `with_etfs` False
     (the regular session, include_etfs()) builds no ETF rows at all, so store() leaves their
     last extended-hours rows as they are instead of overwriting them with "no bars".
     `levels` maps LEVEL_SYMBOLS to compute_levels(); it is not stored (no column holds it).
+    `only` keeps the read to those symbols of FUTURES, with no levels (fetch_crypto).
     """
     session = base_session(now)
     close_at = datetime.combine(session, close_time(session), tzinfo=ET)
@@ -507,6 +508,8 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
     single = len(syms) == 1
 
     for sym, (label, leads) in FUTURES.items():
+        if only is not None and sym not in only:
+            continue
         kind = "crypto" if sym in CRYPTO else "future"
         c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
         if c.empty:
@@ -540,7 +543,7 @@ def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
         rows.append(_row(sym, "etf", sym, None, float(after.iloc[-1]), base,
                          last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
                          ext_session=_ext_session(last_ts, session)))
-    levels = {sym: compute_levels(intra, sym, now, single) for sym in LEVEL_SYMBOLS}
+    levels = {sym: compute_levels(intra, sym, now, single) for sym in LEVEL_SYMBOLS if only is None}
     return {"rows": rows, "base_session": session, "levels": levels,
             "base_label": base_label(session)}
 
@@ -729,6 +732,34 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
     return out
 
 
+def fetch_crypto(now: datetime | None = None, yf=None) -> dict:
+    """R-IV.1649(c)1: bitcoin alone, for the hours the rest is not read (window_open False). ONE
+    request. Its row is the only one that can move then, and the only one this returns, so store()
+    leaves the others with their own prices and ages; the levels, the daily frame, live credit and
+    what futures_quote holds are not touched. A rate-limit answer backs the loop off as in fetch()."""
+    if yf is None:
+        import yfinance as yf
+
+    now = now or datetime.now(timezone.utc)
+    empty = {"rows": [], "base_session": None, "fetched_at": now}
+    if backoff_active(now):
+        return dict(empty, backing_off=True)
+    try:
+        base_session(now)
+    except CalendarHorizonError as e:
+        logger.error("[stable_ext] market calendar horizon exceeded: %s", e)
+        return empty
+    intra, limited = _download(yf, sorted(CRYPTO), period="5d", interval="5m", prepost=True,
+                               auto_adjust=True, group_by="ticker", progress=False, threads=False,
+                               actions=False)
+    if limited:
+        return dict(empty, rate_limited=True, backoff_until=note_rate_limit(now))
+    note_clear()
+    if intra is None or getattr(intra, "empty", True):
+        return empty
+    return dict(compute_rows(intra, None, now, with_etfs=False, only=CRYPTO), fetched_at=now)
+
+
 def compute_credit(intra, now: datetime, single: bool = False, divs: dict | None = None) -> dict:
     """Pure: HYG's percent since the base close minus IEI's, each with today's dividend added back
     (a payout on the ex-day is not selling). Returns {} when either side has no bar."""
@@ -789,8 +820,9 @@ def store(result: dict) -> int:
     return len(payload)
 
 
-def run_ext_hours_update() -> dict:
-    result = fetch()
+def run_ext_hours_update(read=None) -> dict:
+    """Read and store. `read` is fetch, or fetch_crypto in the hours only bitcoin trades."""
+    result = (read or fetch)()
     stored = store(result)
     unresolved = [r["symbol"] for r in result.get("rows") or [] if r["pct"] is None]
     logger.info("[stable_ext] stored %d rows (base=%s, unresolved=%s)",

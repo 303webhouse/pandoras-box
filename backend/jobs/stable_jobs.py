@@ -369,6 +369,16 @@ async def run_ext_hours() -> dict:
     return await asyncio.to_thread(_ext_hours_work)
 
 
+def _weekend_crypto_work() -> dict:
+    from stable_engine import ext_hours
+    return ext_hours.run_ext_hours_update(ext_hours.fetch_crypto)
+
+
+async def run_weekend_crypto() -> dict:
+    """R-IV.1649(c)1: bitcoin alone while the futures loop rests, one request."""
+    return await asyncio.to_thread(_weekend_crypto_work)
+
+
 async def run_world_indexes() -> dict:
     """Build 27: read the five indexes, store them, then the alert check (OFF: it returns at once)."""
     from stable_engine import world_indexes
@@ -380,8 +390,8 @@ async def run_world_indexes() -> dict:
 
 
 # Futures, metals, energy, bitcoin and pre/after-hours ETFs (stable_engine/ext_hours.py), zero UW.
-# R-IV.1635(e): it reads in EVERY session now, the regular one included (only the weekend window
-# stops it), on its OWN clock of EXT_HOURS_REFRESH_SECONDS. 360 s, not the old 300 s, is what
+# R-IV.1635(e): it reads in EVERY session now, the regular one included (in the weekend window it
+# reads bitcoin alone, one request, R-IV.1649(c)1), on its OWN clock of EXT_HOURS_REFRESH_SECONDS. 360 s, not the old 300 s, is what
 # keeps Yahoo's hourly count at or under what this loop sent before: per read it sends ONE
 # yf.download of 15 symbols (11 in the regular session, when the ETFs are left out), and yfinance
 # makes one chart request per symbol inside that call. Before: 2 calls of 10 + 4 symbols every
@@ -410,12 +420,18 @@ async def _ext_hours_tick(state: dict, now: datetime, mono: float) -> dict:
     """One pass of the loop: what ran. Separated so the schedule can be checked on a fake clock."""
     from stable_engine import ext_hours
 
-    ran = {"ext_hours": False, "world_indexes": False, "held": ext_hours.backoff_active(now)}
+    ran = {"ext_hours": False, "crypto": False, "world_indexes": False,
+           "held": ext_hours.backoff_active(now)}
     if _ext_loop_due(state, "ext_hours", mono, EXT_HOURS_REFRESH_SECONDS):
-        # In the regular session too (R-IV.1635(e)1); held only by the weekend or a back-off.
-        if not ran["held"] and ext_hours.should_fetch(now):
-            await _record("ext_hours", run_ext_hours)
-            ran["ext_hours"] = True
+        # In the regular session too (R-IV.1635(e)1); at the weekend bitcoin alone (R-IV.1649(c)1);
+        # held only by a back-off.
+        if not ran["held"]:
+            if ext_hours.should_fetch(now):
+                await _record("ext_hours", run_ext_hours)
+                ran["ext_hours"] = True
+            else:
+                await _record("ext_hours", run_weekend_crypto)
+                ran["crypto"] = True
     # Build 27 (R-IV.1614(c)3): other markets ride the same loop on their OWN clock -- the
     # five exchanges' calendars, not the US session -- so Europe's morning is read in RTH too.
     if _ext_loop_due(state, "world_indexes", mono, WORLD_INDEXES_REFRESH_SECONDS):
@@ -431,7 +447,7 @@ async def _ext_hours_tick(state: dict, now: datetime, mono: float) -> dict:
 
 
 async def stable_ext_hours_loop():
-    """Refresh futures, metals, energy and bitcoin every 6 min in every session but the weekend."""
+    """Refresh futures, metals, energy and bitcoin every 6 min; at the weekend, bitcoin alone."""
     import time as _time
 
     await asyncio.sleep(90)  # let the DB pool settle after boot
