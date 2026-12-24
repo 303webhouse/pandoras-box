@@ -128,8 +128,28 @@ async def _straddle(spy_spot: Optional[float]) -> Dict[str, Any]:
 
 
 def _next_friday_on_or_after(d: _dt.date) -> _dt.date:
-    """SPY has daily expiries, but a Friday is the one every chain reliably carries."""
-    return d + _dt.timedelta(days=(4 - d.weekday()) % 7)
+    """The week's WEEKLY expiry at or after `d`: its Friday, or -- when that Friday is not a
+    trading day -- the last trading day before it (R-IV.1635(g)1: Fri 12-25 and Fri 01-01 are
+    holidays, so those weeks' expiries are Thu 12-24 and Thu 12-31). Taken from the market
+    calendar. SPY has daily expiries, but the weekly is the one every chain reliably carries.
+
+    The holiday step never goes back before `d` itself: when it would, the NEXT week's expiry is
+    taken, so the answer is always at or after `d`. A calendar that cannot answer leaves the
+    Friday as it was (the chain call then names that date in its reason)."""
+    from stable_engine import market_calendar as mc
+
+    fri = d + _dt.timedelta(days=(4 - d.weekday()) % 7)
+    for _ in range(3):
+        exp = fri
+        try:
+            while mc.is_trading_day_or_none(exp) is False and exp > fri - _dt.timedelta(days=4):
+                exp -= _dt.timedelta(days=1)
+        except Exception:                                           # noqa: BLE001
+            return fri
+        if exp >= d and mc.is_trading_day_or_none(exp) is not False:
+            return exp
+        fri += _dt.timedelta(days=7)
+    return fri
 
 
 def _atm_mids(chain: Dict[str, Any], spot: Optional[float]):
