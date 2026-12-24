@@ -509,6 +509,15 @@ async def fetch_page(ticker: str, session: date, cursor: Optional[str],
         if "QUOTA_EXCEEDED" in detail or "quota" in detail.lower():
             budget.stop(detail)
         return None, detail
+    # R-IV.1646(e)4: A CALL THAT FAILED IS NOT AN EMPTY ANSWER. `_uw_request` returns None after an
+    # HTTP error or when every retry failed, and until 2026-12-24 that reached collect_one as "no
+    # more rows": the ticker-session was marked exhausted, and DONE_SQL never let it be walked again.
+    # Only the vendor's own empty list means there are no more rows. Anything else is an error, so
+    # the session stays open with the reason and the next walk resumes where this one stopped.
+    if resp is None:
+        return None, "the vendor call failed (an HTTP error, or no answer after its retries)"
+    if not isinstance(resp.get("data"), list):
+        return None, "the vendor's answer carried no data list"
     return resp, None
 
 
