@@ -72,21 +72,29 @@
       "pin": 1,
       "sha256": "bc4f4c204883a73c8230cc28457e4332f3aa1e3bf43283f0304b355c8e521769"
     },
+    "assets/phone-r2/desk-r2.css": {
+      "pin": 1,
+      "sha256": "52fda8a18abdd327eb11d8b2b202aac05a1117801fa771e78c300d0e9f84c78a"
+    },
+    "assets/phone-r2/desk-r2.js": {
+      "pin": 1,
+      "sha256": "0d748646bdbb54f40d4a9387b2b4e95c9d6d09ce52d794221f5831175f7b248d"
+    },
     "assets/phone-r2/phone-r2-book.css": {
       "pin": 1,
       "sha256": "38acd0cc9674e84fc721ead965e315fe94d2eca681b40cc41f350fe4dcda35fc"
     },
     "assets/phone-r2/phone-r2-book.js": {
-      "pin": 1,
-      "sha256": "3ff90135a3fee37bbecf79bc0a43b533cbec942073935bbe14be7f3f08c958d4"
+      "pin": 2,
+      "sha256": "8b0dac538dd05efec8ecdd1d31b66ce8dbbcb20cbfd2605f136c88d68c0c3993"
     },
     "assets/phone-r2/phone-r2.css": {
       "pin": 4,
       "sha256": "58955d4213a5a6dac2a2f23dedfab792923d3f3f0dedd5227f78908123407b3f"
     },
     "assets/phone-r2/phone-r2.js": {
-      "pin": 7,
-      "sha256": "e6649df3f869b80969d73631ad636e126777ae8a2898d550827a20cdf02a4259"
+      "pin": 8,
+      "sha256": "c044efd1faf914b1b80b2f2c48246ba3200445247c43ff7d220015c47dc50530"
     },
     "assets/phone-v2/phone-v2.css": {
       "pin": 11,

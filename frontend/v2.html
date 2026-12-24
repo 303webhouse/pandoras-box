@@ -13,8 +13,12 @@
          starts everything it held when the window widens or BOOK is opened. */
       window.pv2PhoneHeld = function () {
         var q = new URLSearchParams(location.search).get('phone');
-        return q !== 'classic' && q !== 'peek' && window.matchMedia('(max-width: 768px)').matches;
+        return window.pv2Wide || (q !== 'classic' && q !== 'peek' && window.matchMedia('(max-width: 768px)').matches);
       };
+      /* R-IV.1664: the same look on a wide window, all of it at once. Only at ?wide=next until Nick has
+         approved the drawing; the older desktop is then held back too, and not shown while it loads. */
+      window.pv2Wide = /[?&]wide=next\b/.test(location.search) && !window.matchMedia('(max-width: 768px)').matches;
+      if (window.pv2Wide) document.documentElement.classList.add('r2w-on');
     </script>
     <script>
       /* R-IV.1635(f)4: the phone's own two files are fetched at once, so they do not queue behind the
@@ -32,7 +36,7 @@
           document.head.appendChild(l);
         }
         pre(next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
-        pre(next ? '/assets/phone-r2/phone-r2.js?v=7' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=8' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
         if (!next) return;
         /* R-IV.1652: the look's own copy of its letters, and Home's first answer, asked for at the same
            moment as the look itself. phone-r2.js uses this answer once, then reads Home as always. */
@@ -100,7 +104,8 @@
         setTimeout(window.pv2DeskStyles, 8000);
       })();
     </script>
-    <style>html.pv2-wait, html.pv2-wait body { background: #050810; } html.pv2-wait body > :not(#r2) { visibility: hidden; }</style>
+    <style>html.pv2-wait, html.pv2-wait body { background: #050810; } html.pv2-wait body > :not(#r2) { visibility: hidden; }
+      html.r2w-on, html.r2w-on body { background: #050810; } html.r2w-on .v2-topbar, html.r2w-on .v2-page, html.r2w-on .deck-bar { display: none; }</style>
 </head>
 <body>
     <header class="v2-topbar">
@@ -538,19 +543,28 @@
           var next = q !== 'old' && q !== 'mock';
           /* R-IV.1662: BOOK in this look, fetched by its script once Home is drawn. Only at ?book=next until
              Nick has approved the drawing; without these files BOOK opens the older panel. */
-          if (next && /[?&]book=next\b/.test(location.search)) {
-            window.r2BookFiles = ['/assets/phone-r2/phone-r2-book.js?v=1', '/assets/phone-r2/phone-r2-book.css?v=1'];
+          if (next && (window.pv2Wide || /[?&]book=next\b/.test(location.search))) {
+            window.r2BookFiles = ['/assets/phone-r2/phone-r2-book.js?v=2', '/assets/phone-r2/phone-r2-book.css?v=1'];
           }
           var l = document.createElement('link'); l.rel = 'stylesheet';
           l.href = next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=7' : '/assets/phone-v2/phone-v2.js?v=20';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=8' : '/assets/phone-v2/phone-v2.js?v=20';
+            if (window.pv2Wide) s.onload = function () {
+              var d = document.createElement('script'); d.src = '/assets/phone-r2/desk-r2.js?v=1';
+              d.onerror = function () { location.replace('/app'); };
+              document.body.appendChild(d);
+            };
             document.body.appendChild(s);
           };
           document.head.appendChild(l);
+          if (window.pv2Wide) {
+            var w = document.createElement('link'); w.rel = 'stylesheet'; w.href = '/assets/phone-r2/desk-r2.css?v=1'; document.head.appendChild(w);
+            narrow.addEventListener('change', function () { location.reload(); });      // a window made narrow is the phone
+          }
         }
-        if (narrow.matches) load();
+        if (narrow.matches || window.pv2Wide) load();
         else if (narrow.addEventListener) narrow.addEventListener('change', function (e) { if (e.matches) load(); });
       })();
     </script>

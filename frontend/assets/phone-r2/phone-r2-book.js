@@ -278,8 +278,10 @@
   }
 
   /* ── State ── */
+  /* R-IV.1664: on the wide page BOOK is a column of its own, always there, and no address changes. */
+  var WIDE = !!K.column;
   function isOpen() { return !!box && !box.hidden; }
-  function level() { var m = /^#book(\/1)?$/.exec(location.hash || ''); return !m ? 0 : m[1] && sel ? 2 : 1; }
+  function level() { if (WIDE) return sel ? 2 : 1; var m = /^#book(\/1)?$/.exec(location.hash || ''); return !m ? 0 : m[1] && sel ? 2 : 1; }
   function lineBy(id) { return ((data && data.lines) || []).filter(function (l) { return l.id === id; })[0]; }
   function paint() {
     if (!isOpen()) return;
@@ -302,6 +304,7 @@
     }, function (e) { if (e && e.status === 401) { data = null; sel = null; } failed = !data; paint(); });
   }
   function sync() {
+    if (WIDE) { paint(); return; }
     var on = level() > 0 && document.documentElement.classList.contains('r2-on');
     if (on === isOpen()) { paint(); return; }
     box.hidden = !on;
@@ -312,7 +315,11 @@
     if (on) { K.closeKey(); paint(); read(false); timer = setInterval(function () { if (Date.now() - asked > 14000) read(false); }, 15000); }
     else { sel = null; box.innerHTML = ''; }
   }
-  function go(hash) { history.pushState(null, '', location.pathname + location.search + hash); sync(); }
+  function go(hash) {
+    if (WIDE) { paint(); return; }
+    history.pushState(null, '', location.pathname + location.search + hash);
+    sync();
+  }
   function open() { if (!isOpen()) go('#book'); }
   function close() { if (isOpen()) go(''); }
   /* A close is recorded in the older panel's own form: open that position there, then its form. */
@@ -325,14 +332,15 @@
   }
 
   box = document.createElement('div');
-  box.className = 'r2-bookbox'; box.hidden = true;
-  root.querySelector('.r2-main').insertBefore(box, root.querySelector('.r2-keybox'));
+  box.className = 'r2-bookbox'; box.hidden = !WIDE;
+  if (WIDE) K.column().appendChild(box);
+  else root.querySelector('.r2-main').insertBefore(box, root.querySelector('.r2-keybox'));
   box.addEventListener('click', function (e) {
     var t = e.target.closest('[data-b-acct],[data-b-line],[data-b-back],[data-b-old],[data-b-close]');
     if (!t) return;
     if (t.hasAttribute('data-b-acct')) { acct = t.getAttribute('data-b-acct'); paint(); }
     else if (t.hasAttribute('data-b-line')) { sel = t.getAttribute('data-b-line'); go('#book/1'); box.scrollTop = 0; }
-    else if (t.hasAttribute('data-b-back')) history.back();
+    else if (t.hasAttribute('data-b-back')) { if (WIDE) { sel = null; paint(); } else history.back(); }
     else if (t.hasAttribute('data-b-old')) location.hash = '#positions';
     else recordClose(Number(t.getAttribute('data-b-close')));
   });
@@ -342,4 +350,5 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) read(false); });
   window.r2Book = { open: open, close: close, isOpen: isOpen, key: keyHtml, sync: sync };
   sync();
+  if (WIDE) { read(false); setInterval(function () { if (Date.now() - asked > 14000) read(false); }, 15000); }
 })();

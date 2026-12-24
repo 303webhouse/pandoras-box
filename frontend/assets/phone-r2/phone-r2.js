@@ -1166,16 +1166,17 @@
   }
   function ageWords(s) { return s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; }
   /* (b)2: BREAKER needs the room, so the name becomes its first letter: still 44 px, still Home. */
-  function setBrand(armed) {
-    var el = root.querySelector('.r2-brand');
+  function setBrand(top, armed) {
+    var el = top.querySelector('.r2-brand');
     el.textContent = armed ? 'P' : 'PANDORA';
     el.style.minWidth = armed ? '44px' : '';
   }
-  function paintHeader() {
-    var home = live.home;
-    var pill = root.querySelector('.r2-pill-s'), brk = root.querySelector('.r2-breaker');
-    var dot = root.querySelector('.r2-dot'), age = root.querySelector('.r2-agew');
-    if (!has(home) || home.state !== 'ok') { pill.hidden = true; brk.hidden = true; setBrand(false); age.textContent = ''; dot.style.background = AMBER; return; }
+  function paintHeader() { headerInto(root, live.home); }
+  /* R-IV.1664: the wide page has the same pill, breaker, dot and age, and room for the whole name. */
+  function headerInto(top, home, wide) {
+    var pill = top.querySelector('.r2-pill-s'), brk = top.querySelector('.r2-breaker');
+    var dot = top.querySelector('.r2-dot'), age = top.querySelector('.r2-agew');
+    if (!has(home) || home.state !== 'ok') { pill.hidden = true; brk.hidden = true; setBrand(top, false); age.textContent = ''; dot.style.background = AMBER; return; }
     var regular = inSession(home);
     var word = PILL_WORD[home.session] || '';
     if (regular && halfDay(home)) word = 'HALF DAY';
@@ -1186,7 +1187,7 @@
     var ks = home.kill_switch;
     /* (e): the BREAKER pill must never be hidden while the kill switch is armed. */
     brk.hidden = !(has(ks) && (ks.active === true || (ks.display_state && !/^CLEAR/i.test(ks.display_state))));
-    setBrand(!brk.hidden);
+    setBrand(top, !brk.hidden && !wide);
     /* R-IV.1661: a closed market is not late. While the three index tiles are closed the dot is grey and
        the time beside it is the hub's own, how long ago this answer was made; amber still means that
        the hub has gone quiet. */
@@ -1293,12 +1294,12 @@
     if (window.r2Book) window.r2Book.open();
     else location.hash = '#positions';                 // the page's own Positions panel opens on this address
   }
-  function loadBook() {
+  function loadBook() { fetchBook({ root: function () { return root; }, track: function () { return track; }, closeKey: closeKey }); }
+  function fetchBook(kit) {
     var files = window.r2BookFiles;
     if (!files || window.r2kit) return;
-    window.r2kit = { root: function () { return root; }, track: function () { return track; }, closeKey: closeKey, getJson: getJson,
-      esc: esc, num: num, has: has, clamp: clamp, signed: signed, lateTime: lateTime, hd: hd, usualBar: usualBar,
-      colours: { LIME: LIME, RED: RED, TEAL: TEAL, AMBER: AMBER, WHITE: WHITE, GREY: GREY, DIM: DIM, CARD: CARD, TRACK2: TRACK2 } };
+    window.r2kit = Object.assign(kit, { getJson: getJson, esc: esc, num: num, has: has, clamp: clamp, signed: signed, lateTime: lateTime, hd: hd, usualBar: usualBar,
+      colours: { LIME: LIME, RED: RED, TEAL: TEAL, AMBER: AMBER, WHITE: WHITE, GREY: GREY, DIM: DIM, CARD: CARD, TRACK2: TRACK2 } });
     var l = document.createElement('link'), s = document.createElement('script');
     l.rel = 'stylesheet'; l.href = files[1]; document.head.appendChild(l);
     s.src = files[0]; document.head.appendChild(s);
@@ -1370,4 +1371,9 @@
   if (NARROW.addEventListener) NARROW.addEventListener('change', sync);
   else NARROW.addListener(sync);
   sync();
+  /* R-IV.1664: the wide page (desk-r2.js) draws these same cards from the same answers. Each function gives
+     back the words of its card; nothing here is drawn twice in two ways. */
+  window.r2draw = { live: live, PAINT: PAINT, empty: emptyScreen, calls: callsHtml, tile: tileHtml, tileMap: tileMap, inSession: inSession, world: worldCard,
+    alarm: function (a) { return alarmBand(a) + triad(a, a.side === 'down'); }, header: headerInto, fitWords: fitWords, getJson: getJson, key: keyHtml, box: box, times: times, book: fetchBook,
+    HOME_MS: HOME_MS, SCREEN_MS: SCREEN_MS };
 })();

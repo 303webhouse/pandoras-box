@@ -1,0 +1,50 @@
+/* The wide page (R-IV.1664; drawing: rulings\phone-r2\desk). The cards bring their own look from phone-r2.css
+   and phone-r2-book.css; here are only the columns, the strip on top and the header. Every rule hangs on
+   html.r2w-on, which only desk-r2.js sets, so no other page is touched. */
+html.r2w-on, html.r2w-on body { background: #050810; margin: 0; }
+html.r2w-on .v2-topbar, html.r2w-on .v2-page, html.r2w-on .deck-bar { display: none !important; }
+html.r2w-on.r2w-keyed body { overflow: hidden; }
+html.r2w-on #r2.r2-desk {
+  display: block; min-height: 100vh; background: #050810; color: #e2e8f0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+#r2.r2-desk .r2-top { position: sticky; top: 0; z-index: 5; height: 46px; padding: 0 16px; gap: 10px; }
+#r2.r2-desk .r2-brand { flex: none; font-size: 17px; letter-spacing: 4px; margin-right: 18px; }
+#r2.r2-desk .r2-q { width: 32px; min-height: 32px; margin-right: 0; }
+#r2.r2-desk .r2w-decks { display: flex; gap: 8px; }
+#r2.r2-desk .r2-deck { flex: none; min-height: 32px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 12px; letter-spacing: 1.5px; }
+#r2.r2-desk .r2-deck:hover { color: #e2e8f0; }
+
+#r2.r2-desk .r2w-alarm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; padding: 10px 16px 0; }
+#r2.r2-desk .r2w-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1.75fr)) repeat(9, minmax(0, 1fr)); gap: 8px; padding: 10px 16px 0; }
+#r2.r2-desk .r2w-strip .r2-calls { display: contents; }
+#r2.r2-desk .r2w-strip .r2-tile { min-height: 82px; border-radius: 10px; padding: 8px 9px 7px; }
+
+#r2.r2-desk .r2w-cols { display: grid; gap: 12px; padding: 8px 16px 14px; align-items: start; }
+#r2.r2-desk .r2w-col, #r2.r2-desk .r2w-sec, #r2.r2-desk .r2w-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+#r2.r2-desk .r2w-h { display: flex; align-items: center; gap: 10px; height: 20px; margin: 0; font-size: 11px; font-weight: 400; letter-spacing: 2px; color: #14b8a6; }
+#r2.r2-desk .r2w-h::after { content: ''; flex: 1; height: 1px; background: #1b2745; }
+#r2.r2-desk .r2w-sec[data-w="world"] .r2w-h { display: none; }      /* the card says WORLD itself */
+#r2.r2-desk .r2-legend { padding: 1px 0 2px; }
+
+/* A card leads nowhere here: everything it could lead to is on the screen already. */
+#r2.r2-desk .r2w-strip button, #r2.r2-desk .r2w-sec:not([data-w="book"]) button, #r2.r2-desk .r2w-alarm button { cursor: default; }
+#r2.r2-desk .r2-bookbox { position: static; padding: 0; gap: 8px; overflow: visible; background: none; }
+#r2.r2-desk .r2b-tabs > * { min-height: 34px; }
+#r2.r2-desk .r2b-tabs > :not([aria-selected="true"]):hover, #r2.r2-desk .r2b-more:hover { color: #e2e8f0; border-color: #33466e !important; }
+#r2.r2-desk .r2b-row:hover { background: #0d152b; box-shadow: 0 0 0 4px #0d152b; }
+#r2.r2-desk .r2b-x:hover, #r2.r2-desk .r2b-act:hover { border-color: #14b8a6 !important; }
+
+#r2.r2-desk .r2w-key { position: fixed; inset: 46px 0 0; z-index: 6; background: #050810; overflow-y: auto; padding: 12px 16px 16px; box-sizing: border-box; }
+#r2.r2-desk .r2w-keys { columns: 340px; column-gap: 12px; }
+#r2.r2-desk .r2w-keys > * { break-inside: avoid; margin-bottom: 12px; }
+#r2.r2-desk .r2w-key .r2-close { display: flex; width: 240px; margin: 4px auto 0; }
+
+@media (max-width: 1499px) {
+  #r2.r2-desk .r2w-strip { grid-template-columns: repeat(36, minmax(0, 1fr)); }
+  #r2.r2-desk .r2w-strip .r2-call { grid-column: span 9; }
+  #r2.r2-desk .r2w-strip .r2-tile { grid-column: span 4; min-height: 67px; }
+}
+@media (max-width: 979px) {
+  #r2.r2-desk .r2w-strip .r2-call { grid-column: span 18; }
+  #r2.r2-desk .r2w-strip .r2-tile { grid-column: span 12; }
+}
