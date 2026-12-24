@@ -103,7 +103,7 @@ def headline(gaps: Sequence[Optional[float]]) -> Tuple[Optional[str], Optional[s
     if avg >= RICH_AT:
         return "PREMIUM RICH", "bear", "implied over realized by %.1f points, %s" % (avg, n)
     if avg <= CHEAP_AT:
-        return "PREMIUM CHEAP", "bull", "implied under realized by %.1f points, %s" % (-avg, n)
+        return "PREMIUM CHEAP", "notable", "implied under realized by %.1f points, %s" % (-avg, n)
     return "PREMIUM FAIR", "neutral", "implied within %.1f points of realized, %s" % (
         abs(avg), n)
 

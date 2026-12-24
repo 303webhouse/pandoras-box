@@ -43,7 +43,7 @@ MOJI_ARROW = 'â†’'      # "→" the same way
 
 
 def fear(mock=False, basis='implied under realized by 11.2 points, 2 of 3 indices'):
-    return {'live': True, 'headline': 'PREMIUM CHEAP', 'headline_lean': 'bull', 'headline_basis': basis,
+    return {'live': True, 'headline': 'PREMIUM CHEAP', 'headline_lean': 'notable', 'headline_basis': basis,
             'gaps': [{'ticker': 'SPY', 'pts': -6.2}, {'ticker': 'QQQ', 'pts': 3.4}, {'ticker': 'IWM', 'pts': None}],
             'curve': {'label': 'UPWARD', 'tenors': ['9D', '1M', '3M', '6M'], 'values': [22.3, 21.28, 22.0, 23.1]},
             'skew': {'value': 155.07, 'pct': 90, 'pct_label': '90th'},
@@ -132,8 +132,9 @@ with sync_playwright() as p:
     fc, cc = (cards + ['', ''])[:2]
     check('fear card: the word and its basis', 'PREMIUM CHEAP' in fc and 'implied under realized by 11.2 points' in fc, fc)
     col = pg.evaluate("() => Array.from(document.querySelectorAll('" + SCR + " .pv2-card .pv2-word')).map(w => getComputedStyle(w).color)")
-    check('fear word in lime for a bull lean, crowd word in teal for a crowded side',
-          col == ['rgb(124, 255, 107)', 'rgb(20, 184, 166)'], col)
+    # R-IV.1637(d): PREMIUM CHEAP is tagged notable by the backend, so it is teal, never lime.
+    check('fear word in teal for PREMIUM CHEAP (notable), crowd word in teal for a crowded side',
+          col == ['rgb(20, 184, 166)', 'rgb(20, 184, 166)'], col)
     bars = pg.evaluate("""() => Array.from(document.querySelectorAll('""" + SCR + """ .pv2-card')[0].querySelectorAll('.pv2-bars-row'))
       .map(r => [r.innerText.replace(/\\s+/g, ' ').trim(), (r.querySelector('i').getAttribute('style') || '')])""")
     check('three gap rows: SPY and QQQ with their points, IWM kept with a dash',

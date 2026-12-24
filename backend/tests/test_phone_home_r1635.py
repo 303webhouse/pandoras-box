@@ -61,7 +61,7 @@ def _payloads(session="regular"):
                  "as_of": "2026-12-23T17:55:00+00:00", "market_session": session},
         "kill": {"kill_switch": {"active": False, "display_state": "CLEAR"},
                  "as_of": "2026-12-23T17:00:00+00:00"},
-        "premium": {"headline": "PREMIUM CHEAP", "headline_lean": "bull",
+        "premium": {"headline": "PREMIUM CHEAP", "headline_lean": "notable",
                     "gaps": [{"pts": -5.1}, {"pts": -9.2}, {"pts": None}],
                     "curve": {"tenors": ["9D", "1M", "3M", "6M"], "values": [12.7, 16.2, 18.4, 20.6]},
                     "settled_close": "2026-12-22", "as_of": "2026-12-23T17:00:00+00:00"},
@@ -298,3 +298,12 @@ def test_the_lamp_lights_with_a_state():
     from models import regime_sections_b8 as rs
     lamp = rs.lamps_block(kill_state="CLEAR")["kill"]
     assert lamp["available"] is True and lamp["state"] == "CLEAR"
+
+
+# ── R-IV.1637(d): PREMIUM CHEAP is notable (teal), never bull ───────────────────────────────
+
+def test_premium_cheap_is_tagged_notable():
+    from models.fear_price_b5 import headline
+    word, lean, _ = headline([-6.0, -4.0])
+    assert word == "PREMIUM CHEAP" and lean == "notable"
+    assert headline([6.0, 4.0])[1] == "bear"            # RICH unchanged

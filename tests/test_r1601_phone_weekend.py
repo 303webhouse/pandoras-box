@@ -82,7 +82,7 @@ def divergence(session='closed'):
 
 
 def fear():
-    return {'live': True, 'headline': 'PREMIUM CHEAP', 'headline_lean': 'bull',
+    return {'live': True, 'headline': 'PREMIUM CHEAP', 'headline_lean': 'notable',
             'headline_basis': 'implied under realized by 9.2 points, 2 of 3 indices',
             'gaps': [{'ticker': 'SPY', 'pts': -6.0}, {'ticker': 'QQQ', 'pts': -12.5}, {'ticker': 'IWM', 'pts': None}],
             'curve': {'label': 'UPWARD'}, 'skew': {'pct_label': '84th'},
