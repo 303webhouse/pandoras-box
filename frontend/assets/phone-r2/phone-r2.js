@@ -879,15 +879,21 @@
     if (has(pmk) || has(ex)) {
       var mini = function (label, o, val, bar) {
         if (!has(o)) return '';
-        var right = stateRight(o) || val;
-        return '<span class="r2-mini"><span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-mv">' + right + '</span></span>' + (o.state === 'no_reading' ? '' : bar) + '</span>';
+        /* The contract's states. Stale: the number stays, in grey, and its time takes the bar's
+           place. Missing: a dash, and "no reading" in the bar's place. */
+        var stale = o.state === 'stale', bad = o.state === 'no_reading';
+        var right = bad ? '\u2014' : stale ? '<span style="color:' + GREY + '">' + val + '</span>' : stateRight(o) || val;
+        var under = bad ? '<span class="r2-ts">' + MISSING + '</span>'
+          : stale ? '<span class="r2-ts" style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>' : bar;
+        return '<span class="r2-mini"><span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-mv">' + right + '</span></span>' + under + '</span>';
       };
       var pv = has(pmk) ? num(pmk.value) : null, us = has(pmk) ? num(pmk.usual) : null;
       var ev = has(ex) ? num(ex.value) : null;
       // Teal is "notable, no side": the server says so from 1.5 times normal (R-IV.1641(d)).
-      var hot = has(ex) && ex.notable === true;
+      var hot = has(ex) && ex.notable === true && ex.state !== 'stale';
       out += '<div class="r2-pair">'
-        + mini('PUT MARKUP', pmk, pv == null ? '\u2014' : signed(pv, 1), centreBar(pv == null ? 0 : (us ? (pv - us) / Math.max(Math.abs(us), 1) : pv / 10), GREY))
+        // The bar runs from its own usual. With no usual yet (under eight days stored) there is none.
+        + mini('PUT MARKUP', pmk, pv == null ? '\u2014' : signed(pv, 1), pv == null || us == null ? '' : centreBar((pv - us) / Math.max(Math.abs(us), 1), GREY))
         + mini('EXIT COST', ex, ev == null ? '\u2014' : (hot ? '<span style="color:' + TEAL + '">' : '<span>') + ev.toFixed(1) + '\u00d7</span>', fillBar(ev == null ? 0 : ev / 2.5 * 100, hot ? TEAL : GREY, 40))
         + '</div>';
     }
