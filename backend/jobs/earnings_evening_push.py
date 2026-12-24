@@ -23,6 +23,13 @@ Rank = its newest row's market cap.
 
 AT MOST ONE AN EVENING: a `job_runs` row per MT date; a completed one (ok or
 completed_defective) stops a second send, across restarts and deploys.
+
+NOTHING TO SAY, NOTHING SENT (R-IV.1665(c), R-IV.1666(b)). A push goes out when it can name a company
+that matters, one of his or one of the ten largest, or when the feed is at fault. Nothing in between:
+  * no company tonight and none for the next session: the row records "none tonight, none Mon 12-28";
+  * companies report, but none that matters: the row records how many there were;
+  * a calendar without a single row for the coming ten days is a fault, and then the push says that
+    the feed is empty. On 2026-12-24 it said so in an ordinary quiet week.
 """
 from __future__ import annotations
 
@@ -40,6 +47,7 @@ CALLER_TAG = "earnings_push"
 SEND_FROM_MT = time(15, 0)
 SEND_UNTIL_MT = time(16, 0)
 TOP_N = 10
+LOOK_AHEAD = timedelta(days=10)
 NO_AH = "after-hours move not yet available"
 FEED_EMPTY = "earnings feed empty"
 TITLE = "Pandora: earnings tonight"
@@ -232,12 +240,31 @@ async def run_evening_push(now: Optional[datetime] = None, *, send=None, fetch=N
         if rows is None:
             await finish_run(run_id, STATUS_ERROR, error="earnings_calendar unreadable")
             return {"sent": False, "reason": "earnings_calendar unreadable"}
+        feed_empty = False
+        if not any(r["report_date"] == nxt or (r["report_date"] == tonight and r.get("timing") != "BMO")
+                   for r in rows):
+            ahead = await (fetch or earn.fetch_earnings)(nxt, nxt + LOOK_AHEAD)
+            if ahead is None:
+                await finish_run(run_id, STATUS_ERROR, error="earnings_calendar unreadable")
+                return {"sent": False, "reason": "earnings_calendar unreadable"}
+            if ahead:
+                none = ("none tonight, " if tonight else "") + "none " + nxt.strftime("%a %m-%d")
+                await finish_run(run_id, STATUS_OK, rows_touched=0, skip_reason=none)
+                logger.info("[earnings_push] nothing sent for %s: %s", today, none)
+                return {"sent": False, "reason": none}
+            feed_empty = True
         tops = await (top or top_members)()
         if tops is None:
             await finish_run(run_id, STATUS_ERROR, error="top-10 read failed")
             return {"sent": False, "reason": "top-10 read failed"}
-        feed_empty = not any(r["report_date"] == nxt for r in rows)
         amc_rows, bmo = select(rows, tonight, nxt, tops)
+        if not amc_rows and not bmo and not feed_empty:
+            n = sum(1 for r in rows if r["report_date"] == nxt or (r["report_date"] == tonight and r.get("timing") != "BMO"))
+            none = "none of his or the %d largest among %d reporting %s%s" % (
+                TOP_N, n, "tonight or " if tonight else "", nxt.strftime("%a %m-%d"))
+            await finish_run(run_id, STATUS_OK, rows_touched=0, skip_reason=none)
+            logger.info("[earnings_push] nothing sent for %s: %s", today, none)
+            return {"sent": False, "reason": none}
         amc = []
         for r in amc_rows:
             amc.append((r, await (ah or ah_move)(r["ticker"], tonight)))

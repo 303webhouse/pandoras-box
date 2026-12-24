@@ -94,10 +94,11 @@ def test_monday_11_02_aapl_and_pltr_yours(runs):
 
 
 def test_sunday_lists_only_mondays_before_the_open(runs):
-    res, sent = _run(datetime(2026, 11, 1, 15, 0, tzinfo=MT))
+    rows = ROWS + [_row("MSFT", MON, "BMO", 4.0, cap=4 * 10**12)]
+    res, sent = _run(datetime(2026, 11, 1, 15, 0, tzinfo=MT), rows=rows)
     text = sent[0]["text"]
-    assert "Tonight" not in text and text.startswith("Mon 11-02 before the open:")
-    assert "none of your names or the 10 largest." in text and "MAR" not in text
+    assert "Tonight" not in text and text.startswith("Mon 11-02 before the open:\nMSFT BMO")
+    assert "MAR" not in text and "AAPL" not in text
 
 
 def test_a_bmo_name_in_the_top_ten_is_listed_with_no_after_hours_clause(runs):
@@ -106,10 +107,71 @@ def test_a_bmo_name_in_the_top_ten_is_listed_with_no_after_hours_clause(runs):
     assert "Tue 11-03 before the open:\nMSFT BMO implied ±4.0%\n" in sent[0]["text"]
 
 
-def test_an_empty_feed_says_so(runs):
+# ── R-IV.1665(c): nothing to say, nothing sent ─────────────────────────────────────────────
+
+LATER = _row("QQQQ", date(2026, 11, 5), "AMC", 5.0)
+
+
+@pytest.mark.parametrize("now, rows, why", [
+    # Thursday 2026-12-24's case: one name reported that morning, the next one two days on
+    (datetime(2026, 11, 2, 15, 0, tzinfo=MT), [_row("AAAA", MON, "BMO", 3.0), LATER], "none tonight, none Tue 11-03"),
+    (datetime(2026, 11, 1, 15, 0, tzinfo=MT), [LATER], "none Mon 11-02")])                 # a Sunday has no tonight
+def test_a_quiet_evening_sends_nothing_and_the_row_says_why(runs, now, rows, why):
+    res, sent = _run(now, rows=rows)
+    assert sent == [] and res == {"sent": False, "reason": why}
+    assert runs["rows"] == [{"job": jr.JOB_EARNINGS_PUSH, "date": now.date(), "status": jr.STATUS_OK, "skip": why, "error": None}]
+
+
+def test_a_feed_without_a_row_for_ten_days_is_a_fault_and_says_so(runs):
+    eleven = _row("QQQQ", date(2026, 11, 14), "AMC", 5.0)               # the next session plus eleven days
+    _, sent = _run(datetime(2026, 11, 2, 15, 0, tzinfo=MT), rows=[eleven])
+    assert sent[0]["text"] == "earnings feed empty: no rows for Tue 11-03 or tonight."
+    assert runs["rows"][0]["status"] == jr.STATUS_OK
+
+
+@pytest.mark.parametrize("fails_at", [1, 2])
+def test_a_feed_that_cannot_be_read_is_an_error_and_not_a_quiet_evening(runs, fails_at):
+    n, sent = [0], []
+
+    async def fetch(start, end, ticker=None):
+        n[0] += 1
+        return None if n[0] == fails_at else []
+
+    async def send(*a, **k):
+        sent.append(a)
+
+    async def tops():
+        return TOP
+    res = asyncio.run(ep.run_evening_push(datetime(2026, 11, 2, 22, 0, tzinfo=timezone.utc), send=send, fetch=fetch, top=tops))
+    assert sent == [] and res["reason"] == "earnings_calendar unreadable" and n[0] == fails_at
+    assert runs["rows"][0]["status"] == jr.STATUS_ERROR                    # not completed: it is tried again
+
+
+def test_names_tonight_and_none_tomorrow_is_still_a_list(runs):
     rows = [r for r in ROWS if r["report_date"] != TUE]
     _, sent = _run(datetime(2026, 11, 2, 15, 0, tzinfo=MT), rows=rows)
-    assert sent[0]["text"] == "earnings feed empty: no rows for Tue 11-03 or tonight."
+    assert sent[0]["text"].startswith("Tonight after the close (Mon 11-02):\nPLTR AMC")
+    assert "Tue 11-03 before the open:\nnone of your names or the 10 largest." in sent[0]["text"]
+
+
+# R-IV.1666(b): a push goes out when it can name a company that matters, or when the feed is at fault
+
+@pytest.mark.parametrize("now, rows, why", [
+    (datetime(2026, 11, 2, 15, 0, tzinfo=MT), [_row("YYYY", MON, "AMC", 3.0), _row("ZZZZ", TUE, "BMO", 3.0), _row("WWWW", TUE, "AMC", 3.0)],
+     "none of his or the 10 largest among 3 reporting tonight or Tue 11-03"),
+    (datetime(2026, 11, 1, 15, 0, tzinfo=MT), [_row("ZZZZ", MON, "BMO", 3.0)], "none of his or the 10 largest among 1 reporting Mon 11-02"),
+    # one that matters, but at an hour the list does not carry: tomorrow after the close is tomorrow's push
+    (datetime(2026, 11, 2, 15, 0, tzinfo=MT), [_row("AAPL", TUE, "AMC", 3.7)], "none of his or the 10 largest among 1 reporting tonight or Tue 11-03")])
+def test_companies_that_do_not_matter_send_nothing(runs, now, rows, why):
+    res, sent = _run(now, rows=rows)
+    assert sent == [] and res == {"sent": False, "reason": why}
+    assert runs["rows"][0]["status"] == jr.STATUS_OK and runs["rows"][0]["skip"] == why
+
+
+@pytest.mark.parametrize("name", [_row("MSFT", TUE, "BMO", 4.0), _row("ZZZZ", TUE, "BMO", 3.0, yours=True), _row("PLTR", MON, "AMC", 9.0, yours=True)])
+def test_one_company_that_matters_is_enough(runs, name):
+    _, sent = _run(datetime(2026, 11, 2, 15, 0, tzinfo=MT), rows=[_row("YYYY", MON, "AMC", 3.0), _row("XXXX", TUE, "BMO", 3.0), name])
+    assert len(sent) == 1 and name["ticker"] in sent[0]["text"] and "YYYY" not in sent[0]["text"] and "XXXX" not in sent[0]["text"]
 
 
 def test_at_most_one_an_evening(runs):
