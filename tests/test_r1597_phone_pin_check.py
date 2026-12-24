@@ -122,7 +122,8 @@ with sync_playwright() as p:
     # 1. Unchanged pins.
     ctx, pg, st, loads, errs = load(b)
     pins = pg.evaluate("() => window.pv2PinsLoaded")
-    check('the page read its own three pins', bool(pins) and pins.count('|') == 2 and pins.split('|')[1] == JS_PIN, pins)
+    # Five pins since R-IV.1638 build 33: v2.js, phone-v2.js, phone-v2.css, phone-r2.js, phone-r2.css.
+    check('the page read its own five pins', bool(pins) and pins.count('|') == 4 and pins.split('|')[1] == JS_PIN, pins)
     check('unchanged: the load reads /app once', st['pin_checks'] == 1, st)
     pg.evaluate("() => { window.__mark = 1; }")
     pg.evaluate(AWAY_AND_BACK)
@@ -145,7 +146,7 @@ with sync_playwright() as p:
           pg.evaluate("() => window.pv2PinsLoaded").split('|')[1] == str(int(JS_PIN) + 1), pg.evaluate("() => window.pv2PinsLoaded"))
     check('old at load: no bar on the fresh page', pg.evaluate(BAR) is None, pg.evaluate(BAR))
     stored = pg.evaluate("() => sessionStorage.getItem('pv2-reloaded-for')")
-    check('old at load: the reload is recorded against the new pins', bool(stored) and stored.count('|') == 2, stored)
+    check('old at load: the reload is recorded against the new pins', bool(stored) and stored.count('|') == 4, stored)
     check('old at load: no page errors', not errs, errs)
     ctx.close()
 
