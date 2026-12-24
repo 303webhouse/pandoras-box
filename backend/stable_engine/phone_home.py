@@ -673,6 +673,19 @@ def kill_block(k: Optional[dict], err: Optional[str]) -> Dict[str, Any]:
 
 # ── the sources: the route handlers themselves ───────────────────────────────────────────────
 
+def recent_sessions_start(now: datetime, n: int = IV_RECENT_SESSIONS) -> date:
+    """The oldest of the last `n` settled sessions.
+
+    Walked BACK one session at a time. `add_trading_days` only goes forward and raises on a
+    negative count, which is how the implied-volatility read failed on every try from the moment
+    build 34 went live (2026-12-24 05:31Z): each index tile's usual day fell back to VIX."""
+    from stable_engine.market_calendar import last_settled_session, previous_trading_day
+    d = last_settled_session(now)
+    for _ in range(n - 1):
+        d = previous_trading_day(d)
+    return d
+
+
 def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
     from api import stable, board_state, fear_price, crowd as crowd_api, yield_curve, bias
     from api import event_strip
@@ -687,8 +700,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
     async def _iv():
         from database.postgres_client import get_postgres_client
         pool = await get_postgres_client()
-        from stable_engine.market_calendar import add_trading_days, last_settled_session
-        since = add_trading_days(last_settled_session(_now()), -(IV_RECENT_SESSIONS - 1))
+        since = recent_sessions_start(_now())
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 """SELECT DISTINCT ON (ticker) ticker, session_date, iv_30d FROM iv_snapshots
