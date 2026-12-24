@@ -53,7 +53,8 @@ class TestTheAgeAdvances:
     def test_a_cached_field_reports_the_age_it_has_not_the_age_it_had(self):
         now = datetime.now(timezone.utc)
         body = _body(now)
-        assert body["derivatives"]["mark"]["age_s"] == 0.0
+        # The envelope reads the clock itself, a tick after `now`: on 12-24 it said 0.001 once in the gate.
+        assert 0.0 <= body["derivatives"]["mark"]["age_s"] < 0.05
         reage(body, now + timedelta(seconds=7.5))
         assert body["derivatives"]["mark"]["age_s"] == 7.5
 
