@@ -24,6 +24,14 @@ HOW A FILE IS PROVEN COPIED. SHA-256 of every file on BOTH sides, every run:
 A FILE MISSING FROM THE SOURCE IS LISTED, NEVER DELETED FROM THE DRIVE (ONLY_ON_DRIVE). The drive
 is the second copy; a file vanishing from F: is exactly the case a second copy exists for.
 
+A FILE THAT CHANGED KEEPS ITS OLD COPY (R-IV.1658(f)): before the new one takes its place, the copy on
+the drive is moved to mirror\\replaced\\<run>\\<route>\\<path>, a rename on the same drive. Nothing under
+replaced\\ is ever deleted, and it lies outside every mirrored tree. `kept_at` in the run's file says
+where each one went. The one exception is the database archive's day files (db-archive\\...parquet):
+one is written over only when the account guard has just taken a column out of it, and keeping the
+old copy would keep what was taken out. A day Postgres changed is kept by the archive itself, as a
+new dated file beside the first (db_archive.py --rearchive).
+
 THE F: WRITE LOCK (scripts/f_lock.py) is held for the whole run, so the export and the bars task
 cannot replace a file while it is being read. A run that cannot get the lock exits 6, as the gate does.
 
@@ -86,7 +94,10 @@ CHUNK = 1 << 20
 
 LEDGER_COLS = ("run", "started_utc", "ended_utc", "exit", "verdict", "files", "bytes", "same",
                "copied", "mismatch", "source_changed", "errors", "only_on_drive", "links_skipped",
-               "routes_missing")
+               "routes_missing", "kept_files", "kept_bytes")
+RUN_COLS = ("route", "path", "bytes", "sha_src", "sha_dst", "action", "status", "kept_at")
+#: Where replaced copies go, under the drive root (R-IV.1658(f)).
+REPLACED = r"mirror\replaced"
 
 
 class Route:
@@ -131,8 +142,23 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def copy_hashed(src: str, dst: str) -> str:
-    """Copy src to dst through a temp name; return the SHA-256 of the bytes that were copied."""
+def keeps_old(route: "Route", rel: str) -> bool:
+    """False only for the database archive's day files; see the docstring."""
+    return not (route.dest == "db-archive" and rel.lower().endswith(".parquet"))
+
+
+def _free_name(path: str) -> str:
+    n, out = 1, path
+    while os.path.exists(_long(out)):
+        n += 1
+        out = "%s.%d" % (path, n)
+    return out
+
+
+def copy_hashed(src: str, dst: str, keep: Optional[str] = None) -> str:
+    """Copy src to dst through a temp name; return the SHA-256 of the bytes that were copied. With
+    `keep`, the file dst holds now is moved there first, once the new copy is written in full: cut
+    off between the two renames, the old copy is safe and the next run copies the new one."""
     os.makedirs(_long(os.path.dirname(dst)), exist_ok=True)
     tmp = dst + TMP_SUFFIX
     h = hashlib.sha256()
@@ -142,6 +168,9 @@ def copy_hashed(src: str, dst: str) -> str:
             fo.write(b)
         fo.flush()
         os.fsync(fo.fileno())
+    if keep:
+        os.makedirs(_long(os.path.dirname(keep)), exist_ok=True)
+        os.rename(_long(dst), _long(keep))            # refuses to write over anything
     os.replace(_long(tmp), _long(dst))
     try:
         shutil.copystat(_long(src), _long(dst))
@@ -184,11 +213,12 @@ def walk_files(root: str, exclude_top: Optional[re.Pattern] = None):
                 yield "file", rel
 
 
-def mirror_route(route: Route, drive_root: str, rows: List[dict]) -> dict:
-    """Mirror one route; append one row per file to `rows`; return the route's totals."""
+def mirror_route(route: Route, drive_root: str, rows: List[dict], run: str = "manual") -> dict:
+    """Mirror one route; append one row per file to `rows`; return the route's totals. A replaced
+    copy goes under mirror\\replaced\\<run>."""
     tot = {"route": route.dest, "source": route.src, "files": 0, "bytes": 0, "same": 0, "copied": 0,
            "mismatch": 0, "source_changed": 0, "errors": 0, "only_on_drive": 0, "links_skipped": 0,
-           "missing": False, "by_top": {}}
+           "kept_files": 0, "kept_bytes": 0, "missing": False, "by_top": {}}
     if not os.path.isdir(route.src):
         tot["missing"] = True
         rows.append({"route": route.dest, "path": "", "bytes": "", "sha_src": "", "sha_dst": "",
@@ -239,7 +269,14 @@ def mirror_route(route: Route, drive_root: str, rows: List[dict]) -> dict:
             else:
                 row["action"] = "copy" if dst_size is None else "recopy"
             if row["action"] in ("copy", "recopy"):
-                copied = copy_hashed(src, dst)
+                keep = None
+                if row["action"] == "recopy" and keeps_old(route, rel):
+                    keep = _free_name(os.path.join(drive_root, REPLACED, run, route.dest, rel))
+                copied = copy_hashed(src, dst, keep)
+                if keep:
+                    row["kept_at"] = os.path.relpath(keep, drive_root)
+                    tot["kept_files"] += 1
+                    tot["kept_bytes"] += dst_size
                 d = sha256_file(dst)
                 s = sha256_file(src)
                 row.update(sha_src=s, sha_dst=d)
@@ -289,20 +326,33 @@ def _utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _widen_ledger(path: str) -> None:
+    """A ledger from before the kept_* columns gets them in its header, and "" in its old lines."""
+    with open(path, encoding="utf-8", newline="") as f:
+        lines = f.read().splitlines()
+    had = lines[0].split("\t") if lines else []
+    if had == list(LEDGER_COLS) or tuple(had) != LEDGER_COLS[:len(had)]:
+        return
+    pad = "\t" * (len(LEDGER_COLS) - len(had))
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(["\t".join(LEDGER_COLS)] + [ln + pad for ln in lines[1:]]) + "\n")
+    os.replace(path + ".tmp", path)
+
+
 def write_record(drive_root: str, run: str, started: str, code: int, word: str,
                  totals: List[dict], rows: List[dict], last_run: str = LAST_RUN) -> dict:
     ended = _utc()
     rec_dir = os.path.join(drive_root, "mirror")
     runs_dir = os.path.join(rec_dir, "runs")
     os.makedirs(runs_dir, exist_ok=True)
-    cols = ("route", "path", "bytes", "sha_src", "sha_dst", "action", "status")
+    cols = RUN_COLS
     # Every whole-file write here is temp-then-rename (Convention #45's form), so a run cut off
     # mid-write leaves the old file or none, never half of one.
     run_tsv = os.path.join(runs_dir, run + ".tsv")
     with open(run_tsv + ".tmp", "w", encoding="utf-8", newline="\n") as f:
         f.write("\t".join(cols) + "\n")
         for r in rows:
-            f.write("\t".join(str(r[c]) for c in cols) + "\n")
+            f.write("\t".join(str(r.get(c, "")) for c in cols) + "\n")
     os.replace(run_tsv + ".tmp", run_tsv)
     s = lambda k: sum(t[k] for t in totals)  # noqa: E731
     summary = {"run": run, "started_utc": started, "ended_utc": ended, "exit": code, "verdict": word,
@@ -310,6 +360,7 @@ def write_record(drive_root: str, run: str, started: str, code: int, word: str,
                "copied": s("copied"), "mismatch": s("mismatch"), "source_changed": s("source_changed"),
                "errors": s("errors"), "only_on_drive": s("only_on_drive"),
                "links_skipped": s("links_skipped"),
+               "kept_files": s("kept_files"), "kept_bytes": s("kept_bytes"),
                "routes_missing": [t["route"] for t in totals if t["missing"]], "routes": totals}
     run_json = os.path.join(runs_dir, run + ".json")
     with open(run_json + ".tmp", "w", encoding="utf-8", newline="\n") as f:
@@ -317,6 +368,8 @@ def write_record(drive_root: str, run: str, started: str, code: int, word: str,
     os.replace(run_json + ".tmp", run_json)
     ledger = os.path.join(rec_dir, "ledger.tsv")
     new = not os.path.exists(ledger)
+    if not new:
+        _widen_ledger(ledger)
     with open(ledger, "a", encoding="utf-8", newline="\n") as f:
         if new:
             f.write("\t".join(LEDGER_COLS) + "\n")
@@ -355,11 +408,11 @@ def run(*, find_root: Callable[[], str] = pandora_drive.find_root,
         rows: List[dict] = []
         totals = []
         for r in rs:
-            t = mirror_route(r, drive_root, rows)
-            say("%-32s files %6d  bytes %13d  same %6d  copied %6d  mismatch %d  changed %d  "
+            t = mirror_route(r, drive_root, rows, run_id)
+            say("%-32s files %6d  bytes %13d  same %6d  copied %6d  kept %d  mismatch %d  changed %d  "
                 "errors %d  only-on-drive %d%s" % (r.dest, t["files"], t["bytes"], t["same"],
-                                                   t["copied"], t["mismatch"], t["source_changed"],
-                                                   t["errors"], t["only_on_drive"],
+                                                   t["copied"], t["kept_files"], t["mismatch"],
+                                                   t["source_changed"], t["errors"], t["only_on_drive"],
                                                    "  SOURCE MISSING" if t["missing"] else ""))
             totals.append(t)
         code, word = verdict(totals)
@@ -371,9 +424,9 @@ def run(*, find_root: Callable[[], str] = pandora_drive.find_root,
             say("INCOMPLETE: the run's record could not be written to %s: %s"
                 % (drive_root, type(e).__name__))
             return EXIT_INCOMPLETE
-        say("%s: %d files, %d bytes, %d copied, %d same, %d mismatch; run %s"
+        say("%s: %d files, %d bytes, %d copied, %d same, %d mismatch, %d old copies kept (%d bytes); run %s"
             % (word, summary["files"], summary["bytes"], summary["copied"], summary["same"],
-               summary["mismatch"], run_id))
+               summary["mismatch"], summary["kept_files"], summary["kept_bytes"], run_id))
         return code
     finally:
         if token is not None:

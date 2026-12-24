@@ -1,6 +1,8 @@
 """db_archive.py -- build 29 (R-IV.1614(d)7): the database archive, one Parquet per table per day.
 
   F:\\pandora-db-archive\\<table>\\<yyyy>\\<yyyy-mm-dd>.parquet   the rows of that day
+  F:\\pandora-db-archive\\<table>\\<yyyy>\\<yyyy-mm-dd>.asof-<yyyy-mm-dd>.parquet
+                                                         the same day again, as Postgres had it then
   F:\\pandora-db-archive\\ledger.tsv                           one line per file written or refused
   F:\\pandora-db-archive\\rechecks.tsv                         one line per re-check (>= 7 days later)
   F:\\pandora-db-archive\\plan.json                            the tables, in the order they are archived
@@ -28,11 +30,16 @@ THE RE-CHECK (--recheck), at least 7 days after a day was written: the file's SH
 ledger (the file is unchanged), its day hash read again, Postgres's day hash again (the rows are
 unchanged), and the copy on D: against the same SHA-256. A row Postgres has changed since is
 DB_CHANGED; a day Postgres no longer holds at all is DB_GONE (flow_events' own 90-day delete, which
-the app runs at every start, is the known case). Neither is re-archived: re-writing a DB_GONE day
-would put an empty file over the only copy, and a DB_CHANGED day (the dark-pool collector re-collects
-a (ticker, session) by deleting its pages first) waits for a ruling, so the copy taken stays as it
-was. The re-check reads at most --minutes and resumes the next night; a day is re-checked once per
-archive (R-IV.1628(c)3).
+the app runs at every start, is the known case). The re-check reads at most --minutes and resumes the
+next night; a day is re-checked once per archive (R-IV.1628(c)3).
+
+A CHANGED DAY AGAIN (--rearchive, R-IV.1658(f)): each day whose latest archive was re-checked
+DB_CHANGED is archived once more under a dated name beside the first file, never over it. signals does
+this to nearly every day: outcomes are written for weeks after a row. The new file is the day's
+latest VERIFIED line, so it is re-checked in its turn 7 days later and may be followed by another.
+A DB_GONE day is never taken (the file would be empty), nor a day that now holds fewer rows than its
+last archive (the dark-pool collector deletes a session's pages before it writes them again): that
+one is named FEWER ROWS and asked for again the next time.
 
 PURGE-READY (--status; R-IV.1628(c)2). A day is ready only when its latest VERIFIED archive was
 re-checked MATCH with the D: copy found and equal (drive "ok"). A MATCH with D: not found is not
@@ -62,6 +69,7 @@ first.
   python scripts/db_archive.py --plan                 measure growth, write plan.json
   python scripts/db_archive.py --run [--minutes 60]   archive pending days, oldest first
   python scripts/db_archive.py --recheck [--minutes 60]  re-check days written >= 7 days ago
+  python scripts/db_archive.py --rearchive [--minutes 60]  the changed days again, beside the first copy
   python scripts/db_archive.py --status               per table: verified, due, re-checked, purge-ready
   python scripts/db_archive.py --discover NAME        a VIEWS archive: the keys the guard still trips on
 Exit: 0 done, 1 a mismatch, 2 an error, 3 F: not found, 4 guard unavailable,
@@ -301,6 +309,16 @@ def file_path(root: str, table: str, day: date) -> str:
     return os.path.join(root, table, "%04d" % day.year, day.isoformat() + ".parquet")
 
 
+def version_path(root: str, table: str, day: date, asof: date) -> str:
+    """A later archive of the same day: a name of its own, never one that is taken."""
+    base = file_path(root, table, day)[:-len(".parquet")] + ".asof-" + asof.isoformat()
+    n, path = 1, base + ".parquet"
+    while os.path.exists(path):
+        n += 1
+        path = "%s-%d.parquet" % (base, n)
+    return path
+
+
 # ── ledger ────────────────────────────────────────────────────────────────────────────────────
 
 def _append(path: str, cols: Sequence[str], row: dict) -> None:
@@ -456,10 +474,12 @@ def tripping_keys(matcher, value: Optional[str]) -> set:
 # ── parquet ───────────────────────────────────────────────────────────────────────────────────
 
 def write_day(path: str, columns: Sequence[str], types: Dict[str, str],
-              rows: Sequence[Sequence[Optional[str]]], meta: dict) -> Tuple[str, str, int]:
+              rows: Sequence[Sequence[Optional[str]]], meta: dict,
+              expect: Optional[Tuple[int, Optional[str]]] = None) -> Tuple[str, str, int]:
     """mkstemp -> write -> READ BACK -> day hash from the file -> os.replace.
-    Returns (file day hash, sha256, bytes). The file only takes its name once it has been read
-    back; the caller compares the hash with Postgres's before trusting it."""
+    Returns (file day hash, sha256, bytes). With `expect` (Postgres's row count and day hash) the
+    file takes its name only when both agree; otherwise it is set aside as <name>.mismatch and a
+    good file already under that name stays (R-IV.1658(f))."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
@@ -476,7 +496,8 @@ def write_day(path: str, columns: Sequence[str], types: Dict[str, str],
         got = list(zip(*[back.column(c).to_pylist() for c in columns])) if columns else []
         fmd5 = day_md5(got)
         sha, size = sha256_file(tmp), os.path.getsize(tmp)
-        os.replace(tmp, path)
+        good = expect is None or (len(rows), fmd5) == tuple(expect)
+        os.replace(tmp, path if good else path + ".mismatch")
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -557,8 +578,10 @@ def table_shape(cur, table: str, excluded: Dict[str, str]):
 
 
 def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date,
-                  matcher, run: str, say=print, now=None) -> Dict[str, int]:
-    """One snapshot: Postgres's day hashes, then the rows, day by day, each file verified."""
+                  matcher, run: str, say=print, now=None, at_least: Optional[int] = None) -> Dict[str, int]:
+    """One snapshot: Postgres's day hashes, then the rows, day by day, each file verified.
+    `at_least` is --rearchive's: the files get dated names of their own, and with fewer rows than
+    that in Postgres nothing is written (FEWER_ROWS)."""
     if in_market_window(now() if now else None):
         raise WindowOpen()
     excluded = excluded_for(root, table)
@@ -568,6 +591,8 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
         cols, types, pk = table_shape(cur, table, excluded)
         cur.execute(day_hash_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
         want = {r[0]: (int(r[1]), r[2]) for r in cur.fetchall()}
+        if at_least is not None and sum(n for n, _h in want.values()) < max(at_least, 1):
+            return dict(tally, FEWER_ROWS=1)
 
         def flush(d, rows):
             if in_market_window(now() if now else None):
@@ -575,14 +600,13 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
             n_pg, h_pg = want.get(d, (0, None))
             guard_rows(matcher, cols, rows)
             check_redacted(table, cols, rows)
-            path = file_path(root, table, d)
+            path = (file_path(root, table, d) if at_least is None else
+                    version_path(root, table, d, (now() if now else datetime.now(UTC)).date()))
             meta = {"table": table, "day": d.isoformat(), "partition": part, "pk": pk,
                     "excluded": excluded, "run": run}
-            fmd5, sha, size = write_day(path, cols, types, rows, meta)
+            fmd5, sha, size = write_day(path, cols, types, rows, meta, expect=(n_pg, h_pg))
             ok = (fmd5 == h_pg and len(rows) == n_pg)
             status = "VERIFIED" if ok else "MISMATCH"
-            if not ok:
-                os.replace(path, path + ".mismatch")
             _append(os.path.join(root, "ledger.tsv"), LEDGER_COLS, {
                 "archived_utc": _utc(), "run": run, "table": table, "day": d.isoformat(),
                 "rows": len(rows), "pg_md5": h_pg, "file_md5": fmd5, "sha256": sha, "bytes": size,
@@ -673,28 +697,65 @@ def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run:
             if clock() - t0 > minutes * 60:
                 totals["stopped"] = "time budget"
                 return _verdict(totals), totals
-            for attempt in range(1, MAX_GUARD_RETRIES + 1):
-                try:
-                    t = archive_chunk(conn, root, table, part, start, end, matcher, run,
-                                      say=say, now=now)
-                    for k in ("VERIFIED", "MISMATCH", "EMPTY"):
-                        totals[k] += t[k]
-                    break
-                except GuardHit as hit:
-                    if table in VIEWS:
-                        # Leaving the column out would leave the archive empty: a key is missing
-                        # from REDACT_KEYS. Nothing of this chunk's day was written.
-                        say("  GUARD: %s.%s still trips it; name its keys with --discover %s"
-                            % (table, hit.column, table))
-                        raise
-                    # The column is left out from now on; the chunk is read again without it.
-                    add_guard_exclusion(root, table, hit.column)
-                    totals["guard_columns"].append("%s.%s" % (table, hit.column))
-                    say("  GUARD: %s.%s holds a full account number; the column is left out"
-                        % (table, hit.column))
-                    if attempt == MAX_GUARD_RETRIES:
-                        raise
+            t = _guarded_chunk(conn, root, table, part, start, end, matcher, run, totals, say, now)
+            for k in ("VERIFIED", "MISMATCH", "EMPTY"):
+                totals[k] += t[k]
             say("  %s %s..%s done" % (table, start, end - timedelta(days=1)))
+    return _verdict(totals), totals
+
+
+def _guarded_chunk(conn, root, table, part, start, end, matcher, run, totals, say, now,
+                   at_least: Optional[int] = None) -> Dict[str, int]:
+    """archive_chunk, read again without a column each time the account guard names one."""
+    for attempt in range(1, MAX_GUARD_RETRIES + 1):
+        try:
+            return archive_chunk(conn, root, table, part, start, end, matcher, run,
+                                 say=say, now=now, at_least=at_least)
+        except GuardHit as hit:
+            if table in VIEWS:
+                # Leaving the column out would leave the archive empty: a key is missing
+                # from REDACT_KEYS. Nothing of this chunk's day was written.
+                say("  GUARD: %s.%s still trips it; name its keys with --discover %s"
+                    % (table, hit.column, table))
+                raise
+            # The column is left out from now on; the chunk is read again without it.
+            add_guard_exclusion(root, table, hit.column)
+            totals["guard_columns"].append("%s.%s" % (table, hit.column))
+            say("  GUARD: %s.%s holds a full account number; the column is left out"
+                % (table, hit.column))
+            if attempt == MAX_GUARD_RETRIES:
+                raise
+
+
+def changed_days(root: str) -> List[Tuple[str, date, dict]]:
+    """(table, day, its latest VERIFIED line) for every day whose LATEST archive was re-checked
+    DB_CHANGED. A day archived again since is not one until its own re-check says so."""
+    said = {(c["table"], c["day"], c["archived_utc"]): c.get("status")
+            for c in read_tsv(os.path.join(root, "rechecks.tsv"))}
+    return [(t, date.fromisoformat(d), r) for (t, d), r in sorted(_latest_verified(root).items())
+            if said.get((t, d, r["archived_utc"])) == "DB_CHANGED" and t in TABLES and t not in HELD]
+
+
+def rearchive(conn, root: str, matcher, minutes: float, run: str,
+              say=print, now=None, clock=_time.monotonic) -> Tuple[int, dict]:
+    """Every changed day once more, each in its own snapshot, beside the copy that is there."""
+    t0 = clock()
+    totals = {"VERIFIED": 0, "MISMATCH": 0, "EMPTY": 0, "guard_columns": [], "fewer_rows": [],
+              "left": 0, "stopped": None}
+    todo = changed_days(root)
+    for i, (table, day, last) in enumerate(todo):
+        if clock() - t0 > minutes * 60:
+            totals.update(stopped="time budget", left=len(todo) - i)
+            break
+        t = _guarded_chunk(conn, root, table, TABLES[table], day, day + timedelta(days=1), matcher,
+                           run, totals, say, now, at_least=int(last["rows"]))
+        for k in ("VERIFIED", "MISMATCH"):
+            totals[k] += t[k]
+        if t.get("FEWER_ROWS"):
+            totals["fewer_rows"].append("%s %s" % (table, day))
+            say("  FEWER ROWS %s %s: Postgres holds fewer than the last file; nothing written" % (table, day))
+        else:
+            say("  %s %s again" % (table, day))
     return _verdict(totals), totals
 
 
@@ -876,6 +937,7 @@ def main(argv=None) -> int:
     g.add_argument("--plan", action="store_true")
     g.add_argument("--run", action="store_true")
     g.add_argument("--recheck", action="store_true")
+    g.add_argument("--rearchive", action="store_true", help="the changed days again, beside the first file")
     g.add_argument("--status", action="store_true")
     g.add_argument("--discover", choices=sorted(VIEWS), help="a VIEWS archive: name the keys still tripping the guard")
     ap.add_argument("--minutes", type=float, default=60.0)
@@ -938,6 +1000,8 @@ def main(argv=None) -> int:
                             lim = date.fromisoformat(str(fd)) + timedelta(days=a.max_days - 1)
                             p["_last"] = lim.isoformat()
                 code, info = run_archive(conn, ROOT, plan, matcher, a.minutes, run)
+            if a.rearchive:
+                code, info = rearchive(conn, ROOT, matcher, a.minutes, run)
             if a.recheck:
                 drive = None
                 try:

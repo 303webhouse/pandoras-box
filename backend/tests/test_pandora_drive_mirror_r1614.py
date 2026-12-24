@@ -279,9 +279,9 @@ def test_the_mirror_takes_and_releases_the_f_lock(world, monkeypatch, tmp_path):
     seen = {}
     real = pm.mirror_route
 
-    def spy(route, root, rows):
+    def spy(route, root, rows, run):
         seen.setdefault("held", json.loads(lock_path.read_text(encoding="utf-8"))["holder"])
-        return real(route, root, rows)
+        return real(route, root, rows, run)
     monkeypatch.setattr(pm, "mirror_route", spy)
     code = pm.run(find_root=lambda: str(drive), route_list=rlist, lock=True,
                   last_run=str(last), say=lambda *a: None)
