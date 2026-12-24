@@ -8,7 +8,8 @@ The load-bearing assertions:
   * a delayed feed that has not reached the close yet waits, it does not serve an
     afternoon move under an overnight label;
   * ETFs use the official daily close, read by DATE (not shifted through UTC);
-  * the loop and the flatline check are quiet exactly when futures are shut.
+  * the flatline check is quiet only over the weekend window (R-IV.1635(e): the loop
+    now reads in the regular session too).
 """
 
 import sys
@@ -149,7 +150,10 @@ def test_no_bars_is_a_reason_never_a_zero():
 
 
 # ── flatline ──────────────────────────────────────────────────────────────────
-def test_off_hours_flatline_quiet_in_session_and_weekend(monkeypatch):
+def test_futures_flatline_quiet_only_over_the_weekend(monkeypatch):
+    """R-IV.1635(e) changed this: the feed now reads in the regular session too, so quiet in
+    RTH (and across the 16:00 close) is a dead feed, not an expected pause. Only the weekend
+    window and the minutes after the Sunday open stay exempt."""
     from stable_engine import job_status as js
 
     class _Fixed(datetime):
@@ -160,12 +164,15 @@ def test_off_hours_flatline_quiet_in_session_and_weekend(monkeypatch):
             return cls.now_value.astimezone(tz) if tz else cls.now_value
 
     monkeypatch.setattr(js, "datetime", _Fixed)
-    _Fixed.now_value = _et(2026, 9, 29, 11, 0)             # regular session
-    assert js.feed_flatline("ext_hours", 99999) is False
+    _Fixed.now_value = _et(2026, 9, 29, 11, 0)             # regular session, quiet for a day
+    assert js.feed_flatline("ext_hours", 99999) is True
+    assert js.feed_flatline("ext_hours", 300) is False
     _Fixed.now_value = _et(2026, 10, 3, 12, 0)             # Saturday
     assert js.feed_flatline("ext_hours", 99999) is False
-    _Fixed.now_value = _et(2026, 9, 29, 16, 10)            # 10 min after the close
+    _Fixed.now_value = _et(2026, 10, 4, 18, 10)            # 15 min after the Sunday window opened
     assert js.feed_flatline("ext_hours", 99999) is False
+    _Fixed.now_value = _et(2026, 9, 29, 16, 10)            # 10 min after the close, quiet a day
+    assert js.feed_flatline("ext_hours", 99999) is True
     _Fixed.now_value = _et(2026, 9, 29, 23, 0)             # overnight, quiet 1h
     assert js.feed_flatline("ext_hours", 3600) is True
     assert js.feed_flatline("ext_hours", 300) is False

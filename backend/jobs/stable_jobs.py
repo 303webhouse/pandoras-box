@@ -367,36 +367,69 @@ async def run_world_indexes() -> dict:
     return res
 
 
-# Overnight futures + pre/after-hours ETFs. Two batched yfinance requests per tick,
-# zero UW. Runs only OUTSIDE the regular session (THE calendar, sessions.session_at,
-# not this file's weekday is_rth): inside it the regular strip is the live read.
-EXT_HOURS_REFRESH_SECONDS = 300
+# Futures, metals, energy, bitcoin and pre/after-hours ETFs (stable_engine/ext_hours.py), zero UW.
+# R-IV.1635(e): it reads in EVERY session now, the regular one included (only the weekend window
+# stops it), on its OWN clock of EXT_HOURS_REFRESH_SECONDS. 360 s, not the old 300 s, is what
+# keeps Yahoo's hourly count at or under what this loop sent before: per read it sends ONE
+# yf.download of 15 symbols (11 in the regular session, when the ETFs are left out), and yfinance
+# makes one chart request per symbol inside that call. Before: 2 calls of 10 + 4 symbols every
+# 300 s = 12 x 14 = 168 symbol requests (24 calls) an hour. After: at most 10 reads an hour =
+# 10 x 15 = 150, plus the ETFs' daily frame only when due (at most 2 x 4 = 8) = 158 (12 calls);
+# 10 x 11 = 110 (10 calls) in the regular session. On a rate-limit answer this loop backs off
+# (ext_hours.note_rate_limit) -- the futures read AND the world indexes beside it -- so the
+# nightly run and the registered shadow keep the vendor.
+EXT_HOURS_REFRESH_SECONDS = 360
+# Build 27's world indexes keep their own 300 s check, unchanged.
+WORLD_INDEXES_REFRESH_SECONDS = 300
+EXT_LOOP_TICK_SECONDS = 60
+
+
+def _ext_loop_due(state: dict, key: str, mono: float, period: float) -> bool:
+    """Is `key` due at monotonic time `mono`? Due on the first tick, then once `period` seconds
+    have passed since it last ran; marks it as run. Never more often than once per period."""
+    last = state.get(key)
+    if last is not None and mono - last < period:
+        return False
+    state[key] = mono
+    return True
+
+
+async def _ext_hours_tick(state: dict, now: datetime, mono: float) -> dict:
+    """One pass of the loop: what ran. Separated so the schedule can be checked on a fake clock."""
+    from stable_engine import ext_hours
+
+    ran = {"ext_hours": False, "world_indexes": False, "held": ext_hours.backoff_active(now)}
+    if _ext_loop_due(state, "ext_hours", mono, EXT_HOURS_REFRESH_SECONDS):
+        # In the regular session too (R-IV.1635(e)1); held only by the weekend or a back-off.
+        if not ran["held"] and ext_hours.should_fetch(now):
+            await _record("ext_hours", run_ext_hours)
+            ran["ext_hours"] = True
+    # Build 27 (R-IV.1614(c)3): other markets ride the same loop on their OWN clock -- the
+    # five exchanges' calendars, not the US session -- so Europe's morning is read in RTH too.
+    if _ext_loop_due(state, "world_indexes", mono, WORLD_INDEXES_REFRESH_SECONDS):
+        try:
+            from stable_engine import world_indexes
+            if (not ext_hours.backoff_active(datetime.now(timezone.utc))
+                    and world_indexes.fetch_due(datetime.now(timezone.utc), world_indexes._last_fetch)):
+                await _record("world_indexes", run_world_indexes)
+                ran["world_indexes"] = True
+        except Exception as e:
+            logger.warning("[stable_jobs] world-indexes error: %s", type(e).__name__)
+    return ran
 
 
 async def stable_ext_hours_loop():
-    """Refresh overnight futures every 5 min whenever the regular session is not open."""
-    from stable_engine import ext_hours
-    from stable_engine.sessions import REGULAR, session_at
+    """Refresh futures, metals, energy and bitcoin every 6 min in every session but the weekend."""
+    import time as _time
 
     await asyncio.sleep(90)  # let the DB pool settle after boot
+    state: dict = {}
     while True:
         try:
-            now = datetime.now(timezone.utc)
-            # None (calendar cannot answer) fetches anyway: a wasted request is
-            # cheaper than a dark overnight bar.
-            if session_at(now) != REGULAR and ext_hours.window_open(now):
-                await _record("ext_hours", run_ext_hours)
+            await _ext_hours_tick(state, datetime.now(timezone.utc), _time.monotonic())
         except Exception as e:
             logger.warning("[stable_jobs] ext-hours loop error: %s", e)
-        # Build 27 (R-IV.1614(c)3): other markets ride the same loop on their OWN clock -- the
-        # five exchanges' calendars, not the US session -- so Europe's morning is read in RTH too.
-        try:
-            from stable_engine import world_indexes
-            if world_indexes.fetch_due(datetime.now(timezone.utc), world_indexes._last_fetch):
-                await _record("world_indexes", run_world_indexes)
-        except Exception as e:
-            logger.warning("[stable_jobs] world-indexes error: %s", type(e).__name__)
-        await asyncio.sleep(EXT_HOURS_REFRESH_SECONDS)
+        await asyncio.sleep(EXT_LOOP_TICK_SECONDS)
 
 
 # Build 23 (R-IV.1613(c)): the overnight line. One UW /stock-state read per name (SPY, QQQ,

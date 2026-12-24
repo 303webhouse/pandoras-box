@@ -1,26 +1,52 @@
-"""Overnight futures + pre/after-hours ETF moves, measured from the 4 PM ET close.
+"""Futures, metals, energy and bitcoin all day, plus pre/after-hours ETF moves, measured
+from the 4 PM ET close.
 
-yfinance-only (zero UW calls). Feeds the Agora index strip outside regular hours,
-when the regular strip (strip.py) is correctly frozen at the close.
+yfinance-only (zero UW calls). Feeds the Agora index strip outside regular hours, when the
+regular strip (strip.py) is correctly frozen at the close -- and, since R-IV.1635(e), reads
+through the REGULAR session too, so the futures, gold, silver, copper, natural gas and bitcoin
+lines never go dark at 09:30.
 
 WHAT THE BASE IS, and why it is not the exchange settlement. Day traders read
 "futures are up 0.4%" as the move since the stock market closed, so every percent
-here is divided by the price AT 16:00 ET of the last completed regular session:
+here is divided by the price AT 16:00 ET of the last completed regular session
+(in the regular session that is YESTERDAY's 4 PM; from 16:00 on it is today's):
 
     futures  the close of the 5-minute bar that ENDS at 16:00 (Yahoo labels bars
              by their start, so that is the bar stamped 15:55). Measured
              2026-09-29: ES 15:55-bar close 7732.50; the CME settlement Yahoo
              reports as chartPreviousClose was 7732.00 -- close, and not the same
              number, which is why the base is named on the surface.
+    bitcoin  BTC-USD trades 24/7 and has no close of its own (Yahoo's daily bar ends at
+             00:00 UTC). Its base is taken exactly like a future's: the close of ITS
+             5-minute bar stamped 15:55 ET on the same last completed US regular session
+             -- the bitcoin price at that 4 PM, so its percent is "since the stock market
+             closed", like every other line. It is read inside the same window as the rest
+             (window_open): Friday 20:05 ET to Sunday 17:55 ET it is not read, and its row
+             keeps Friday evening's price with that bar's own age.
     ETFs     the official daily close; the same 15:55-bar close only when the
              vendor's daily frame skipped the session (strip.py documents that gap).
 
-The base is recomputed from the bars on EVERY tick rather than stored, so a
+The futures base is recomputed from the bars on EVERY tick rather than stored, so a
 restart, a missed tick or a late-arriving 15:55 bar cannot leave a stale base.
 
 DELAY. Yahoo's futures bars run ~10 minutes behind (measured 2026-09-30 02:38Z:
 newest bar stamped 02:28Z). `bar_ts` is the newest bar's own time, never the fetch
-time, so the age the screen shows is the real one.
+time, so the age the screen shows is the real one; the route also serves each row's
+`minutes_late` (fetch time minus the END of the newest bar, see minutes_late()).
+
+LEVELS (R-IV.1635(e)2), for ES, NQ and RTY, from the same 5-minute bars -- see
+night_window(), prior_rth_window() and compute_levels() for the exact rules. The stored
+table has no JSON/detail column (`spark` is the sparkline's list and is read as one), so
+the levels are NOT stored: the loop holds the latest set in memory (levels_for()) and
+/api/stable/futures serves them. After a restart there are none until the first read.
+
+YAHOO LOAD (R-IV.1635(e)3). One yf.download per cycle for the 5-minute bars (all symbols in
+one call; yfinance itself still sends one chart request per symbol inside it), and the ETFs'
+daily frame only when it is due (daily_due()), not every cycle. In the regular session the
+four ETFs are left out of the read: their extended-hours rows mean nothing then and keep
+their last pre-market reading. The loop runs this every EXT_HOURS_REFRESH_SECONDS (360 s),
+on its own clock (jobs/stable_jobs.py). On a rate-limit answer this loop BACKS OFF
+(note_rate_limit()) so the nightly run and the registered shadow keep their share.
 
 NOT HANDLED, stated: a quarterly contract roll inside the window (ES=F switches
 contract) shows up as a jump of about the calendar spread, four times a year.
@@ -30,7 +56,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -49,15 +75,40 @@ FUTURES = {
     "YM=F": ("Dow", "DIA"),
     "CL=F": ("Crude oil", None),
     "ZN=F": ("10Y note", None),
+    # R-IV.1635(e)1: metals, natural gas and bitcoin, on the same read.
+    "GC=F": ("Gold", None),
+    "SI=F": ("Silver", None),
+    "HG=F": ("Copper", None),
+    "NG=F": ("Natural gas", None),
+    "BTC-USD": ("Bitcoin", None),
 }
+# Not a future: stored with kind 'crypto' so nothing reads it as one. Its base is the
+# same 4 PM bar (module docstring, "bitcoin").
+CRYPTO = {"BTC-USD"}
 ETFS = ["SPY", "QQQ", "IWM", "DIA"]
+# The three index futures that get the night's range and yesterday's regular-hours range.
+LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F")
 DATA_DELAY_MINUTES = 10
+BAR_MINUTES = 5            # Yahoo's 5-minute bars, labelled by their START
 # A reason that starts with this is a wait, not a failure: the delayed feed has not
 # reached the close yet. The read does not degrade on it (it clears within a tick).
 WAITING = "waiting for the first bar"
 SPARK_POINTS = 48          # sparkline resolution; the series is downsampled to at most this
 CLOSE = time(16, 0)
 BASE_BAR = time(15, 55)    # the 5-min bar that ends at 16:00
+NIGHT_OPEN = time(18, 0)   # CME Globex reopens after the 17:00-18:00 ET halt
+RTH_OPEN = time(9, 30)
+
+# Yahoo load (R-IV.1635(e)3). The daily frame (ETF official closes) is re-read only when due:
+# never more often than DAILY_MIN_GAP, and not at all once it holds every ETF's close for the
+# base session read at or after DAILY_SETTLED_AFTER on that session's date.
+DAILY_MIN_GAP = timedelta(minutes=30)
+DAILY_SETTLED_AFTER = time(16, 30)
+# Back-off on a rate-limit answer: the first wait is two cycles, doubling per consecutive
+# rate-limit answer, never longer than an hour. Any read without one clears it.
+BACKOFF_FIRST_SECONDS = 720
+BACKOFF_MAX_SECONDS = 3600
+RATE_LIMIT_MARKERS = ("yfratelimiterror", "too many requests", "rate limited", "429")
 
 
 def base_session(now: datetime):
@@ -105,6 +156,30 @@ def futures_open(now: datetime) -> bool:
     return not (time(17, 0) <= t < time(18, 0))
 
 
+def should_fetch(now: datetime) -> bool:
+    """Does the loop read now? R-IV.1635(e)1: in EVERY session, the regular one included --
+    the only gate left is window_open (the weekend, when everything here is shut)."""
+    return window_open(now)
+
+
+def include_etfs(now: datetime) -> bool:
+    """Are the four ETFs part of this read? Not in the regular session (THE calendar): their
+    rows are extended-hours moves, the regular strip is the live read then, and leaving them
+    out keeps the Yahoo count down. None (the calendar cannot answer) includes them."""
+    from .sessions import REGULAR, session_at
+
+    return session_at(now) != REGULAR
+
+
+def minutes_late(bar_ts: datetime | None, fetched_at: datetime | None) -> float | None:
+    """How late Yahoo's newest bar was when it was read: the fetch time minus the END of that
+    bar (its start + 5 minutes), in minutes to one decimal. ~10 for the futures."""
+    if bar_ts is None or fetched_at is None:
+        return None
+    end = bar_ts + timedelta(minutes=BAR_MINUTES)
+    return round((fetched_at - end).total_seconds() / 60.0, 1)
+
+
 def _series(data, symbol: str, single: bool) -> pd.Series:
     """Close series for one symbol, indexed in ET."""
     try:
@@ -125,6 +200,107 @@ def _series(data, symbol: str, single: bool) -> pd.Series:
     # the oldest bar as the newest. An unsorted frame here would take an overnight percent from
     # a bar hours old and report it as current, with nothing raising.
     return c.sort_index().astype(float)
+
+
+def _high_low(data, symbol: str, single: bool) -> pd.DataFrame:
+    """High and low per 5-minute bar for one symbol, indexed in ET and sorted, from the SAME
+    frame the closes come from. A frame without High/Low columns falls back to the close for
+    both (a range from closes is narrower than the true one, never wider)."""
+    try:
+        sub = data if single else (data[symbol] if isinstance(data.columns, pd.MultiIndex) else data)
+        close = sub["Close"]
+        high = sub["High"] if "High" in sub.columns else close
+        low = sub["Low"] if "Low" in sub.columns else close
+        df = pd.DataFrame({"high": high, "low": low}).dropna()
+    except Exception:
+        return pd.DataFrame(columns=["high", "low"], dtype=float)
+    if df.empty:
+        return df
+    idx = df.index
+    if idx.tz is None:
+        idx = idx.tz_localize("UTC")
+    df.index = idx.tz_convert(ET)
+    return df.sort_index().astype(float)
+
+
+def night_window(now: datetime) -> tuple[datetime, datetime]:
+    """The overnight session the levels read: [start, end) in ET.
+
+    start  the most recent 18:00 ET at or before `now` on a SUNDAY-to-THURSDAY evening -- the
+           evenings CME equity-index futures reopen (Friday 17:00 to Sunday 18:00 they are
+           shut). So Monday's night starts SUNDAY 18:00; Friday evening, Saturday and Sunday
+           before 18:00 all read the night that started THURSDAY 18:00 (the last one).
+    end    09:30 ET the next calendar morning (the regular open), so the night spans midnight.
+
+    Before 18:00 on a weekday (the regular session, the afternoon) that is the night that
+    ended at 09:30 this morning; from 18:00 it is the night in progress. Exchange holidays are
+    not modelled (as in futures_open): a window with no bars says so rather than guessing.
+    """
+    et = now.astimezone(ET)
+    d = et.date() if et.time() >= NIGHT_OPEN else et.date() - timedelta(days=1)
+    while d.weekday() in (4, 5):          # Friday, Saturday evening: no session opens
+        d -= timedelta(days=1)
+    start = datetime.combine(d, NIGHT_OPEN, tzinfo=ET)
+    end = datetime.combine(d + timedelta(days=1), RTH_OPEN, tzinfo=ET)
+    return start, end
+
+
+def prior_rth_window(now: datetime) -> tuple[date, datetime, datetime]:
+    """Yesterday's regular hours: [09:30, close) ET of base_session(now) -- the last regular
+    session whose 4 PM close has passed (the session every percent here is measured from).
+    In the regular session and before it that is the previous trading day; from 16:00 on it is
+    the session that just closed. The close is market_calendar.session_close: 16:00, or 13:00
+    on a listed half day."""
+    from .market_calendar import session_close
+
+    session = base_session(now)
+    close = session_close(session) or CLOSE
+    return (session, datetime.combine(session, RTH_OPEN, tzinfo=ET),
+            datetime.combine(session, close, tzinfo=ET))
+
+
+def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> dict:
+    """The night's range and yesterday's regular-hours range for one symbol, from the 5-minute
+    bars already fetched. A bar counts when its START (Yahoo's label) is inside the window, so
+    the night takes the 18:00 bar through the 09:25 bar, and the regular hours the 09:30 bar
+    through the 15:55 bar (12:55 on a half day) -- each bar's whole 5 minutes inside.
+
+      overnight_high  the highest bar HIGH in night_window(now), up to the newest bar Yahoo
+                      has delivered (~10 min late; `overnight_complete` is False while the
+                      night is still running)
+      overnight_low   the lowest bar LOW in that window
+      overnight_mid   (overnight_high + overnight_low) / 2 -- the halfway point
+      prior_rth_high  the highest bar HIGH in prior_rth_window(now)
+      prior_rth_low   the lowest bar LOW in that window
+
+    A window with no bars gives None with a reason, never a zero.
+    """
+    hl = _high_low(intra, symbol, single) if intra is not None else pd.DataFrame()
+    n_start, n_end = night_window(now)
+    session, r_start, r_end = prior_rth_window(now)
+    out = {
+        "overnight_from": n_start.isoformat(), "overnight_to": n_end.isoformat(),
+        "overnight_high": None, "overnight_low": None, "overnight_mid": None,
+        "overnight_bars": 0, "overnight_complete": now >= n_end, "overnight_reason": None,
+        "prior_rth_session": session.isoformat(),
+        "prior_rth_from": r_start.isoformat(), "prior_rth_to": r_end.isoformat(),
+        "prior_rth_high": None, "prior_rth_low": None, "prior_rth_bars": 0,
+        "prior_rth_reason": None,
+    }
+    night = hl[(hl.index >= n_start) & (hl.index < n_end)] if not hl.empty else hl
+    if night.empty:
+        out["overnight_reason"] = "no bars since %s 18:00 ET" % n_start.date()
+    else:
+        hi, lo = float(night["high"].max()), float(night["low"].min())
+        out.update(overnight_high=round(hi, 4), overnight_low=round(lo, 4),
+                   overnight_mid=round((hi + lo) / 2.0, 4), overnight_bars=int(len(night)))
+    rth = hl[(hl.index >= r_start) & (hl.index < r_end)] if not hl.empty else hl
+    if rth.empty:
+        out["prior_rth_reason"] = "no bars in the %s regular session" % session
+    else:
+        out.update(prior_rth_high=round(float(rth["high"].max()), 4),
+                   prior_rth_low=round(float(rth["low"].min()), 4), prior_rth_bars=int(len(rth)))
+    return out
 
 
 def _daily_close(data, symbol: str, session) -> float | None:
@@ -197,10 +373,13 @@ def _row(symbol, kind, label, leads, last, base, bar_ts, base_session_d, reason,
     }
 
 
-def compute_rows(intra, daily, now: datetime) -> dict:
+def compute_rows(intra, daily, now: datetime, with_etfs: bool = True) -> dict:
     """Pure: build the stored rows from a 5-minute prepost frame and a daily frame.
 
-    Separated from the fetch so it can be exercised on recorded frames.
+    Separated from the fetch so it can be exercised on recorded frames. `with_etfs` False
+    (the regular session, include_etfs()) builds no ETF rows at all, so store() leaves their
+    last extended-hours rows as they are instead of overwriting them with "no bars".
+    `levels` maps ES/NQ/RTY to compute_levels(); it is not stored (no column holds it).
     """
     session = base_session(now)
     close_at = datetime.combine(session, CLOSE, tzinfo=ET)
@@ -209,9 +388,10 @@ def compute_rows(intra, daily, now: datetime) -> dict:
     single = len(syms) == 1
 
     for sym, (label, leads) in FUTURES.items():
+        kind = "crypto" if sym in CRYPTO else "future"
         c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
         if c.empty:
-            rows.append(_row(sym, "future", label, leads, None, None, None, session,
+            rows.append(_row(sym, kind, label, leads, None, None, None, session,
                              "the vendor returned no bars"))
             continue
         base = _bar_close_at_4pm(c, session)
@@ -222,11 +402,11 @@ def compute_rows(intra, daily, now: datetime) -> dict:
             # an afternoon move served under an overnight label.
             base, reason = None, (WAITING + " at or after the %s 4 PM ET close "
                                   "(the feed runs ~%d min behind)" % (session, DATA_DELAY_MINUTES))
-        rows.append(_row(sym, "future", label, leads, last, base,
+        rows.append(_row(sym, kind, label, leads, last, base,
                          last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
                          spark=_spark(c, base, close_at) if base else []))
 
-    for sym in ETFS:
+    for sym in (ETFS if with_etfs else []):
         c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
         official = _daily_close(daily, sym, session) if daily is not None else None
         base = official if official else _bar_close_at_4pm(c, session)
@@ -240,38 +420,161 @@ def compute_rows(intra, daily, now: datetime) -> dict:
         rows.append(_row(sym, "etf", sym, None, float(after.iloc[-1]), base,
                          last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
                          ext_session=_ext_session(last_ts, session)))
-    return {"rows": rows, "base_session": session}
+    levels = {sym: compute_levels(intra, sym, now, single) for sym in LEVEL_SYMBOLS}
+    return {"rows": rows, "base_session": session, "levels": levels}
 
 
-def fetch() -> dict:
-    """Two batched Yahoo requests: 5-minute bars with extended hours, and the
-    daily frame for the ETFs' official closes."""
-    import yfinance as yf
+# ── in-process state: the levels the route serves, the back-off, the daily frame ─────────────
+# One uvicorn worker (Procfile), and the loop runs in it, so the route reads the same memory.
+_levels: dict = {}
+_levels_at: datetime | None = None
+_backoff = {"level": 0, "until": None, "last_hit": None}
+_daily_cache = {"session": None, "frame": None, "fetched_at": None}
 
-    now = datetime.now(timezone.utc)
+
+def levels_for(symbol: str) -> dict | None:
+    """The latest levels the loop computed for `symbol` (ES=F, NQ=F, RTY=F), with the fetch time
+    they were computed at; None before the first read after a restart."""
+    lv = _levels.get(symbol)
+    if lv is None:
+        return None
+    return dict(lv, computed_at=_levels_at.isoformat() if _levels_at else None)
+
+
+def is_rate_limit(err) -> bool:
+    """A Yahoo rate-limit answer: YFRateLimitError, HTTP 429 or "Too Many Requests", whether
+    raised or recorded by yf.download in yf.shared._ERRORS (it records per-symbol failures
+    there as repr strings rather than raising)."""
+    if err is None:
+        return False
+    text = ((type(err).__name__ + " ") if isinstance(err, BaseException) else "") + str(err)
+    text = text.lower()
+    return any(m in text for m in RATE_LIMIT_MARKERS)
+
+
+def note_rate_limit(now: datetime) -> datetime:
+    """Back off: hold this loop's reads for BACKOFF_FIRST_SECONDS, doubling per consecutive
+    rate-limit answer (720 s, 1440 s, 2880 s), capped at BACKOFF_MAX_SECONDS (3600 s)."""
+    _backoff["level"] += 1
+    wait = min(BACKOFF_FIRST_SECONDS * (2 ** (_backoff["level"] - 1)), BACKOFF_MAX_SECONDS)
+    _backoff["until"] = now + timedelta(seconds=wait)
+    _backoff["last_hit"] = now
+    logger.warning("[stable_ext] Yahoo rate limit: holding reads for %d s (level %d)",
+                   wait, _backoff["level"])
+    return _backoff["until"]
+
+
+def note_clear() -> None:
+    _backoff["level"] = 0
+    _backoff["until"] = None
+
+
+def backoff_active(now: datetime) -> bool:
+    until = _backoff["until"]
+    return until is not None and now < until
+
+
+def backoff_state() -> dict:
+    return {"level": _backoff["level"],
+            "until": _backoff["until"].isoformat() if _backoff["until"] else None,
+            "last_hit": _backoff["last_hit"].isoformat() if _backoff["last_hit"] else None}
+
+
+def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
+    """Is the ETFs' daily frame worth another request? No if one was made within DAILY_MIN_GAP.
+    Otherwise yes when none is held, when it was read for a different base session, when it
+    lacks any ETF's close for this session, or when it was read before DAILY_SETTLED_AFTER
+    (16:30 ET) on the session's date (Yahoo's first daily close can be provisional)."""
+    cache = _daily_cache if cache is None else cache
+    at = cache.get("fetched_at")
+    if at is None:
+        return True
+    if now - at < DAILY_MIN_GAP:
+        return False
+    frame = cache.get("frame")
+    if cache.get("session") != session or frame is None:
+        return True
+    if any(_daily_close(frame, s, session) is None for s in ETFS):
+        return True
+    return at < datetime.combine(session, DAILY_SETTLED_AFTER, tzinfo=ET)
+
+
+def _download(yf, syms: list, **kw):
+    """One yf.download call for `syms` (all of them in the one call). Returns (frame or None,
+    rate_limited)."""
     try:
-        base_session(now)
+        frame = yf.download(syms, **kw)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[stable_ext] fetch failed: %s", type(e).__name__)
+        return None, is_rate_limit(e)
+    wanted = {s.upper() for s in syms}
+    errs = getattr(getattr(yf, "shared", None), "_ERRORS", None) or {}
+    try:
+        limited = any(is_rate_limit(v) for k, v in dict(errs).items() if str(k).upper() in wanted)
+    except Exception:  # noqa: BLE001
+        limited = False
+    return frame, limited
+
+
+def request_plan(now: datetime, cache: dict | None = None) -> dict:
+    """What one read will ask Yahoo for: the 5-minute symbols, and whether the daily frame is
+    due (and for which symbols). Exposed so the hourly count can be checked without a fetch."""
+    etfs = include_etfs(now)
+    intra = list(FUTURES) + (ETFS if etfs else [])
+    try:
+        session = base_session(now)
+    except CalendarHorizonError:
+        session = None
+    daily = list(ETFS) if (etfs and session is not None and daily_due(now, session, cache)) else []
+    return {"intraday": intra, "daily": daily}
+
+
+def fetch(now: datetime | None = None, yf=None) -> dict:
+    """One read: the 5-minute bars (extended hours) for every symbol in ONE yf.download call,
+    and the ETFs' daily frame only when daily_due(). Nothing at all while backing off from a
+    rate-limit answer; on one, back off and keep the last stored reading."""
+    if yf is None:
+        import yfinance as yf
+
+    global _levels_at
+    now = now or datetime.now(timezone.utc)
+    if backoff_active(now):
+        return {"rows": [], "base_session": None, "fetched_at": now, "backing_off": True}
+    try:
+        session = base_session(now)
     except CalendarHorizonError as e:
         logger.error("[stable_ext] market calendar horizon exceeded: %s", e)
         return {"rows": [], "base_session": None, "fetched_at": now}
 
-    syms = list(FUTURES) + ETFS
-    intra = daily = None
-    try:
-        intra = yf.download(syms, period="5d", interval="5m", prepost=True, auto_adjust=True,
-                            group_by="ticker", progress=False, threads=True, actions=False)
-    except Exception as e:
-        logger.warning("[stable_ext] intraday fetch failed: %s", e)
-    try:
-        daily = yf.download(ETFS, period="10d", interval="1d", auto_adjust=True,
-                            group_by="ticker", progress=False, threads=True, actions=False)
-    except Exception as e:
-        logger.warning("[stable_ext] daily fetch failed: %s", e)
+    plan = request_plan(now)
+    with_etfs = include_etfs(now)
+    intra, limited = _download(yf, plan["intraday"], period="5d", interval="5m", prepost=True,
+                               auto_adjust=True, group_by="ticker", progress=False, threads=True,
+                               actions=False)
+    if limited:
+        until = note_rate_limit(now)
+        return {"rows": [], "base_session": None, "fetched_at": now, "rate_limited": True,
+                "backoff_until": until}
+    if plan["daily"]:
+        daily, limited = _download(yf, plan["daily"], period="10d", interval="1d",
+                                   auto_adjust=True, group_by="ticker", progress=False,
+                                   threads=True, actions=False)
+        _daily_cache["fetched_at"] = now
+        if daily is not None and not getattr(daily, "empty", True):
+            _daily_cache["frame"], _daily_cache["session"] = daily, session
+        if limited:
+            note_rate_limit(now)
+    else:
+        limited = False
+    if not limited:
+        note_clear()
     if intra is None or getattr(intra, "empty", True):
         # Keep the last stored reading (with its honest age) rather than blanking it.
         return {"rows": [], "base_session": None, "fetched_at": now}
-    out = compute_rows(intra, daily, now)
+    out = compute_rows(intra, _daily_cache["frame"] if with_etfs else None, now, with_etfs=with_etfs)
     out["fetched_at"] = now
+    _levels.update(out.get("levels") or {})
+    _levels_at = now
     return out
 
 
@@ -314,4 +617,5 @@ def run_ext_hours_update() -> dict:
     logger.info("[stable_ext] stored %d rows (base=%s, unresolved=%s)",
                 stored, result.get("base_session"), unresolved)
     return {"stored": stored, "base_session": str(result.get("base_session")),
-            "unresolved": unresolved}
+            "unresolved": unresolved,
+            "rate_limited": bool(result.get("rate_limited") or result.get("backing_off"))}

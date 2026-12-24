@@ -29,7 +29,7 @@ SLO_SECONDS = {
     "nightly": 26 * 3600,   # close theme scores: nightly recompute every ~24h (+2h grace)
     "strip": 30 * 60,       # index/rates/fx live strip: 10-min cadence, 30-min SLO (RTH)
     "movers": 30 * 60,      # movers screener: 10-min cadence, 30-min SLO (RTH)
-    "ext_hours": 30 * 60,   # overnight futures: 5-min cadence, 30-min SLO (outside RTH)
+    "ext_hours": 30 * 60,   # futures/metals/bitcoin: 6-min cadence, 30-min SLO (every session, R-IV.1635(e))
     # R-IV.864(d): Hermes phase 2's session alarm. 60-second cadence, 10-minute SLO (RTH) --
     # wide enough that a handful of failed UW marks is not an incident, tight enough that an
     # alarm which has stopped evaluating is noticed inside the session it stopped in. An alarm
@@ -38,8 +38,9 @@ SLO_SECONDS = {
     "hermes_session": 10 * 60,
 }
 RTH_ONLY_FEEDS = {"strip", "movers", "hermes_session"}
-# The mirror image: written only while the regular session is SHUT (and not over
-# the weekend, when futures themselves are shut). Quiet during RTH is expected.
+# Written whenever the futures window is open -- since R-IV.1635(e) the regular session
+# included -- and never over the weekend, when futures themselves are shut. Quiet over the
+# weekend is expected; quiet in RTH no longer is. (The name is historical.)
 OFF_HOURS_FEEDS = {"ext_hours"}
 FAILURE_ALERT_THRESHOLD = 2  # consecutive failures before a flatline alert fires
 
@@ -131,22 +132,21 @@ def feed_flatline(feed: str, age_seconds: float | None, dt_et: datetime | None =
 
 
 def _off_hours_flatline(age_seconds: float | None, slo: float) -> bool:
-    """An off-hours feed is dead only when it should be flowing and has not: the
-    regular session is shut (THE calendar), the fetch window is open, and the
-    feed has been quiet past its SLO -- measured from when the window last
-    re-opened, so the first minutes after the close or the Sunday open never
-    read as dead. An unreadable calendar exempts rather than accuses."""
+    """The futures feed is dead only when it should be flowing and has not: the fetch
+    window is open (every session since R-IV.1635(e), the regular one included) and the
+    feed has been quiet past its SLO -- measured from when the window last re-opened,
+    so the first minutes after the Sunday open never read as dead. An unreadable
+    calendar exempts rather than accuses."""
     try:
         from stable_engine.ext_hours import window_open
-        from stable_engine.sessions import REGULAR, session_at
+        from stable_engine.sessions import session_at
         now = datetime.now(timezone.utc)
-        s = session_at(now)
-        if s is None or s == REGULAR or not window_open(now):
+        if session_at(now) is None or not window_open(now):
             return False
-        # Quiet time that falls inside the regular session or the weekend is
-        # expected; only the part since the flow window re-opened counts.
+        # Quiet time that falls inside the weekend is expected; only the part since
+        # the flow window re-opened counts.
         since = now - timedelta(seconds=slo)
-        if session_at(since) == REGULAR or not window_open(since):
+        if not window_open(since):
             return False
     except Exception:
         return False

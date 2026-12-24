@@ -223,8 +223,15 @@ async def get_index_strip():
 
 @router.get("/futures")
 async def get_futures():
-    """Overnight futures + pre/after-hours ETF moves, each measured from the 4 PM ET
-    close of `base_session` (stable_engine/ext_hours.py). ~10 minutes delayed.
+    """Futures, metals, energy and bitcoin (all day, R-IV.1635(e)) + pre/after-hours ETF moves,
+    each measured from the 4 PM ET close of `base_session` (stable_engine/ext_hours.py).
+    ~10 minutes delayed: each row's `minutes_late` is that lateness as read (fetch time minus
+    the end of the newest bar). Bitcoin rides in `futures` with kind 'crypto'.
+
+    ES=F, NQ=F and RTY=F also carry `levels`: the night's high, low and halfway point since
+    18:00 ET and the prior regular session's high and low (ext_hours.compute_levels states each
+    rule). They are not stored -- the table has no column for them -- so they come from the
+    loop's memory (`levels_source`) and are null until its first read after a restart.
 
     `market_session` is THE calendar's answer (sessions.session_at) for right now;
     the Agora index strip flips to this read whenever it is not 'regular'. `session`
@@ -246,6 +253,8 @@ async def get_futures():
         "session": "open" if ext_hours.futures_open(now) else "closed",
         "data_delay_minutes": ext_hours.DATA_DELAY_MINUTES,
         "base_session_expected": expected_base,
+        "levels_source": "computed by the loop from its 5-minute bars; held in memory, not stored",
+        "backoff": ext_hours.backoff_state(),
     }
     try:
         pool = await get_postgres_client()
@@ -272,8 +281,11 @@ async def get_futures():
             d["spark"] = _json.loads(d["spark"]) if d["spark"] else []
         except (TypeError, ValueError):
             d["spark"] = []
+        d["minutes_late"] = ext_hours.minutes_late(r["bar_ts"], r["fetched_at"])
+        if d["symbol"] in ext_hours.LEVEL_SYMBOLS:
+            d["levels"] = ext_hours.levels_for(d["symbol"])
         out.append(d)
-    futures = [d for d in out if d["kind"] == "future"]
+    futures = [d for d in out if d["kind"] in ("future", "crypto")]
     etfs = [d for d in out if d["kind"] == "etf"]
     # The feed's age is its newest FUTURES bar -- the data's own time, not the fetch.
     stamps = [r["bar_ts"] for r in rows if r["kind"] == "future" and r["bar_ts"]]
