@@ -1,0 +1,402 @@
+"""R-IV.1638(h): the seven swipe screens' reads, and the Home additions build 33 draws (its contract is
+C:\\lane-state\\phone-r2\\CONTRACT.md). Built in the same 15-second cycle as the Home read, from the
+same in-memory source reads (stable_engine.phone_home._sources), so a screen request is a dict
+lookup: no vendor call, no query.
+
+A card whose data does not exist yet is LEFT OUT (key absent): FLOW's movers and prints, VOL's put
+markup, exit cost and cheapest-and-dearest are build 35. A card that exists but has nothing now is
+{"state": "no_reading", "reason": ...}. Display only throughout.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+from stable_engine import phone_levels as pl
+
+OK, STALE, CLOSED, NO_READING = "ok", "stale", "closed", "no_reading"
+SECTORS = ("XLK", "XLF", "XLV", "XLY", "XLP", "XLE", "XLI", "XLB", "XLU", "XLRE", "XLC")
+SPARK_MAX = 40
+TIDE_POINTS = 80
+
+
+def _f(v) -> Optional[float]:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return x if x == x else None
+
+
+def _nr(reason: str, **extra) -> Dict[str, Any]:
+    d = {"state": NO_READING, "reason": reason}
+    d.update(extra)
+    return d
+
+
+def _thin(xs: List[Any], n: int = SPARK_MAX) -> List[float]:
+    vals = [v for v in (_f(x if not isinstance(x, dict) else x.get("value")) for x in xs or []) if v is not None]
+    if len(vals) <= n:
+        return [round(v, 4) for v in vals]
+    step = (len(vals) - 1) / (n - 1)
+    return [round(vals[round(i * step)], 4) for i in range(n)]
+
+
+def _fut(src, sym) -> Optional[dict]:
+    fut = src.get("futures") or {}
+    return next((r for r in (fut.get("futures") or []) + (fut.get("etfs") or [])
+                 if (r or {}).get("symbol") == sym), None)
+
+
+def _session(src) -> str:
+    ix = src.get("index_strip") or {}
+    return ix.get("market_session") or ix.get("session") or "unknown"
+
+
+# ── FUTURES ──────────────────────────────────────────────────────────────────────────────────
+
+FUT_INDEX = (("ES", "ES=F"), ("NQ", "NQ=F"), ("RTY", "RTY=F"), ("YM", "YM=F"))
+FUT_OTHER = (("CL", "CL=F"), ("GC", "GC=F"), ("SI", "SI=F"), ("NG", "NG=F"), ("ZN", "ZN=F"),
+             ("BTC", "BTC-USD"), ("HG", "HG=F"))
+
+
+def _fut_state(r) -> str:
+    return OK if _f((r or {}).get("pct")) is not None else NO_READING
+
+
+def futures_screen(src) -> Dict[str, Any]:
+    fut = src.get("futures")
+    if not isinstance(fut, dict):
+        return {"indexes": _nr("no futures read"), "others": _nr("no futures read")}
+    idx = []
+    for name, sym in FUT_INDEX:
+        r = _fut(src, sym) or {}
+        lv = r.get("levels") or {}
+        idx.append({"symbol": name, "state": _fut_state(r), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
+                    "night_low": _f(lv.get("overnight_low")), "night_high": _f(lv.get("overnight_high")),
+                    "y_low": _f(lv.get("prior_rth_low")), "y_high": _f(lv.get("prior_rth_high")),
+                    "close": _f(r.get("base")), "as_of": r.get("bar_ts")})
+    oth = []
+    for name, sym in FUT_OTHER:
+        r = _fut(src, sym) or {}
+        oth.append({"symbol": name, "state": _fut_state(r), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
+                    "spark": _thin(r.get("spark") or []), "as_of": r.get("bar_ts")})
+    late = [r.get("minutes_late") for r in (fut.get("futures") or []) if r.get("minutes_late") is not None]
+    return {"indexes": {"state": OK, "rows": idx}, "others": {"state": OK, "rows": oth},
+            "minutes_late": int(round(max(late))) if late else fut.get("data_delay_minutes")}
+
+
+# ── FLOW (tide only; movers and prints are build 35) ────────────────────────────────────────
+
+_tide_day: Dict[str, Any] = {"day": None, "calls": [], "puts": [], "last_as_of": None}
+
+
+def hold_tide(src, today: date) -> None:
+    """R-IV.1638(h): the day's own tide readings, held in memory from the same read."""
+    td = (src.get("tide") or {})
+    t = td.get("tide") or {}
+    nc, np_ = _f(t.get("net_call_premium")), _f(t.get("net_put_premium"))
+    if _tide_day["day"] != today:
+        _tide_day.update(day=today, calls=[], puts=[], last_as_of=None)
+    if nc is None or np_ is None or td.get("as_of") == _tide_day["last_as_of"]:
+        return
+    _tide_day["calls"].append(round(nc))
+    _tide_day["puts"].append(round(np_))
+    _tide_day["last_as_of"] = td.get("as_of")
+
+
+def flow_screen(home_tape: Dict[str, Any]) -> Dict[str, Any]:
+    tide = dict((home_tape or {}).get("tide") or _nr("no tide reading"))
+    if tide.get("state") == OK:
+        tide["calls"] = _thin(_tide_day["calls"], TIDE_POINTS)
+        tide["puts"] = _thin(_tide_day["puts"], TIDE_POINTS)
+        tide.pop("net_means", None)
+    return {"tide": tide}
+
+
+# ── SECTORS ──────────────────────────────────────────────────────────────────────────────────
+
+LEADS = {"RSP/SPY": "equal", "IWM/SPY": "small", "XLY/XLP": "spenders", "SMH/SPY": "chips",
+         "COPPER/GOLD": "copper"}
+
+
+def breadth_block(src) -> Dict[str, Any]:
+    br = src.get("breadth") or {}
+    b = br.get("breadth") or {}
+    if _f(b.get("pct_above_50dma")) is None:
+        return _nr("no breadth reading")
+    return {"state": STALE if br.get("flatline") else OK, "d20": _f(b.get("pct_above_20dma")),
+            "d50": _f(b.get("pct_above_50dma")), "d200": _f(b.get("pct_above_200dma")),
+            "date": br.get("metrics_date"), "as_of": br.get("as_of")}
+
+
+def sectors_screen(src, home_tape) -> Dict[str, Any]:
+    sec = (home_tape or {}).get("sectors") or {}
+    if sec.get("state") == OK:
+        today = {"state": OK, "spy": {"pct": sec.get("spy")},
+                 "rows": [{"symbol": r["symbol"], "pct": r["pct"], "vs_spy_20d": None}
+                          for r in sec.get("rows") or []], "as_of": sec.get("as_of")}
+    else:
+        today = {"state": sec.get("state_hint") or sec.get("state") or NO_READING}
+    out = {"today": today, "above": breadth_block(src)}
+    lead = ((src.get("sections") or {}).get("leadership") or {})
+    if lead.get("available"):
+        rows = [{"key": LEADS[r["name"]], "value": _f(r.get("change_pct"))}
+                for r in lead.get("rows") or [] if r.get("name") in LEADS and r.get("available")]
+        if rows:
+            out["leads"] = {"state": OK, "rows": rows}
+    return out
+
+
+# ── RATES ────────────────────────────────────────────────────────────────────────────────────
+
+def rates_screen(src, tiles) -> Dict[str, Any]:
+    yc = src.get("yields") or {}
+    by = {t.get("tenor"): t for t in yc.get("tenors") or []}
+    intr = ((yc.get("intraday") or {}).get("tenors") or {})
+
+    def tenor(k):
+        t = by.get(k)
+        if not t or _f(t.get("level_pct")) is None:
+            return _nr("no %s yield" % k)
+        live = intr.get(k) or {}
+        pct = _f(live.get("last_pct")) if _f(live.get("last_pct")) is not None else _f(t["level_pct"])
+        return {"state": OK, "pct": round(pct, 3), "change_bp": _f(t.get("change_bp")),
+                "as_of": t.get("as_of")}
+
+    tile = {t.get("key"): t for t in tiles or []}
+    out = {"ten": dict(tenor("10Y"), ud=(tile.get("tnx") or {}).get("ud")),
+           "two": tenor("2Y"), "thirty": tenor("30Y"),
+           "curve": ({"state": OK, "tenors": [{"tenor": k, "today": _f(by[k].get("level_pct")),
+                                               "month_ago": _f(by[k].get("month_ago_pct"))}
+                                              for k in ("3M", "2Y", "5Y", "10Y", "30Y") if k in by]}
+                     if by else _nr("no yield curve"))}
+    s = (yc.get("spreads") or {}).get("2s10s") or {}
+    if _f(s.get("bp")) is not None:
+        bp = _f(s["bp"])
+        out["s2s10"] = {"state": OK, "bp": bp,
+                        "word": "inverted" if bp < 0 else "flat" if bp < 25 else "steep"}
+    secs = src.get("sections") or {}
+    cr = secs.get("credit") or {}
+    if cr.get("available"):
+        out["credit"] = {"state": OK, "bp": _f(cr.get("bp")), "change_20d_bp": _f(cr.get("change_20d_bp")),
+                         "as_of": cr.get("as_of")}
+    for r in (secs.get("rates") or {}).get("rows") or []:
+        key = {"real_10y": "real", "breakeven_10y": "breakeven"}.get(r.get("key"))
+        if key and r.get("available"):
+            out[key] = {"state": OK, "pct": _f(r.get("pct")), "change_20d_bp": _f(r.get("change_20d_bp")),
+                        "as_of": r.get("as_of")}
+    d = tile.get("dxy") or {}
+    if d:
+        out["dollar"] = {"state": d.get("state"), "last": d.get("last"), "pct": d.get("pct"), "ud": d.get("ud")}
+    jpy = next((r for r in (src.get("fx") or {}).get("fx") or [] if r.get("symbol") == "USDJPY"), None)
+    if jpy and _f(jpy.get("level")) is not None:
+        out["yen"] = {"state": OK, "last": _f(jpy["level"]), "pct": _f(jpy.get("day_change_pct"))}
+    g = tile.get("gold") or {}
+    if g:
+        out["gold"] = {"state": g.get("state"), "last": g.get("last"), "pct": g.get("pct"), "ud": g.get("ud")}
+    return out
+
+
+# ── VOL (premium and curve; the rest is build 35) ────────────────────────────────────────────
+
+def vol_screen(src, calls) -> Dict[str, Any]:
+    fp = src.get("premium") or {}
+    prem = (calls or {}).get("premium") or {}
+    rows = []
+    for g in fp.get("gaps") or []:
+        sym = g.get("symbol") or g.get("ticker")
+        if sym in ("SPY", "QQQ", "IWM"):
+            rows.append({"symbol": sym, "state": OK if _f(g.get("implied")) is not None else NO_READING,
+                         "implied": _f(g.get("implied")), "realized": _f(g.get("realized"))})
+    out = {"premium": ({"state": prem.get("state", OK), "word": prem.get("word"), "rows": rows}
+                       if rows else _nr("no premium rows"))}
+    cv = fp.get("curve") or {}
+    pts = [{"tenor": t, "value": _f(v)} for t, v in zip(cv.get("tenors") or [], cv.get("values") or [])
+           if _f(v) is not None]
+    out["curve"] = {"state": OK, "points": pts} if pts else _nr("no VIX curve")
+    return out
+
+
+# ── LEVELS and the open map ──────────────────────────────────────────────────────────────────
+
+def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
+    from stable_engine import ext_hours
+    li = src.get("levels_in") or {}
+    try:
+        session = ext_hours.base_session(now)
+    except Exception:                                               # noqa: BLE001
+        return [_nr("the market calendar cannot name yesterday", symbol=s) for s in pl.FUT_OF]
+    in_session = _session(src) == "regular"
+    ix = src.get("index_strip") or {}
+    ol = src.get("overnight") or {}
+    rows = []
+    for sym, fsym in pl.FUT_OF.items():
+        live = None
+        if in_session:
+            r = next((x for x in ix.get("indices") or [] if x.get("symbol") == sym), None)
+            live = _f((r or {}).get("extra"))
+        else:
+            ln = next((x for x in ol.get("lines") or [] if x.get("symbol") == sym), None)
+            if ln and ln.get("state") == OK:
+                live = _f(ln.get("last"))
+        rows.append(pl.level_row(sym, now=now, session=session, in_session=in_session,
+                                 bars=(li.get("bars") or {}).get(sym) or [],
+                                 etf_lv=ext_hours.etf_levels_for(sym),
+                                 events=(li.get("pythia") or {}).get(sym) or [],
+                                 fut_row=_fut(src, fsym), live_price=live))
+    return rows
+
+
+def open_map(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    spy = next((r for r in rows if r.get("symbol") == "SPY"), None)
+    if not spy or spy.get("state") != OK:
+        return _nr((spy or {}).get("reason") or "no SPY levels")
+    keep = ("state", "word", "y_low", "y_high", "val", "vah", "poc", "close", "now", "on_low",
+            "on_high", "on_mid", "as_of", "y_date")
+    return {k: spy.get(k) for k in keep}
+
+
+# ── NEXT ─────────────────────────────────────────────────────────────────────────────────────
+
+def _sessions_after(d: date, n: int) -> List[date]:
+    from stable_engine import market_calendar as mc
+    out, cur = [], d
+    while len(out) < n:
+        cur = cur + timedelta(days=1)
+        try:
+            if mc.is_trading_day_or_none(cur):
+                out.append(cur)
+        except Exception:                                           # noqa: BLE001
+            break
+        if (cur - d).days > 30:
+            break
+    return out
+
+
+def next_screen(src, home_next: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    from stable_engine import market_calendar as mc
+    li = src.get("levels_in") or {}
+    term = li.get("term") or {}
+    asof = term.get("session_date")
+    out: Dict[str, Any] = {}
+    events = {e["date"] for e in (home_next or {}).get("events") or []}
+    if isinstance(asof, date):
+        sess = _sessions_after(asof, pl.NEXT_N)
+        sizes = pl.session_sizes(term.get("rows") or [], asof, sess)
+        flags = pl.notable_flags(sizes)
+        out["days"] = [{"date": s.isoformat(), "size_pct": z,
+                        "kind": "half_day" if mc.early_close_time(s) else "normal",
+                        "notable": fl, "event": s.isoformat() in events}
+                       for s, z, fl in zip(sess, sizes, flags)]
+        out["asof"] = asof.isoformat()
+    out["dates"] = next_dates(home_next, now)
+    return out
+
+
+def next_dates(home_next: Dict[str, Any], now: datetime, n: int = 5) -> List[Dict[str, Any]]:
+    """Half days and closed days in the next 30 days, and the reports, soonest first."""
+    from stable_engine import market_calendar as mc
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    today = now.astimezone(et).date()
+    rows = []
+    for i in range(0, 31):
+        d = today + timedelta(days=i)
+        try:
+            if d.weekday() < 5 and mc.is_market_holiday(d):
+                rows.append({"date": d.isoformat(), "kind": "closed"})
+            elif mc.early_close_time(d):
+                t = mc.early_close_time(d)
+                rows.append({"date": d.isoformat(), "kind": "half_day",
+                             "close_at": datetime.combine(d, t, tzinfo=et).isoformat()})
+        except Exception:                                           # noqa: BLE001
+            break
+    for e in (home_next or {}).get("events") or []:
+        rows.append({"date": e["date"], "kind": "report", "label": e["label"]})
+    op = (home_next or {}).get("opex") or {}
+    if op.get("state") == OK:
+        rows.append({"date": op["date"], "kind": "report", "label": "OpEx"})
+    rows.sort(key=lambda r: r["date"])
+    seen, out = set(), []
+    for r in rows:
+        k = (r["date"], r.get("label") or r["kind"])
+        if k not in seen and r["date"] >= today.isoformat():
+            seen.add(k)
+            out.append(r)
+    return out[:n]
+
+
+# ── WORLD (Home, outside the session) ────────────────────────────────────────────────────────
+
+WORLD_NAME = {"^N225": ("NIKKEI", "Tokyo"), "^HSI": ("H.SENG", "Hong Kong"), "^GDAXI": ("DAX", "Frankfurt"),
+              "^FTSE": ("FTSE", "London"), "^STOXX50E": ("STOXX", "Europe")}
+
+
+def world_block(src) -> Dict[str, Any]:
+    w = src.get("world") or {}
+    rows = []
+    for ln in w.get("lines") or []:
+        nm = WORLD_NAME.get(ln.get("symbol"))
+        if nm and _f(ln.get("pct")) is not None:
+            rows.append({"name": nm[0], "city": nm[1], "pct": _f(ln["pct"]), "open": ln.get("status") == "open",
+                         "state": STALE if ln.get("state") == "stale" else OK})
+    return {"state": OK, "rows": rows, "as_of": w.get("as_of")} if rows else _nr("no world markets read")
+
+
+# ── WHEN SOMETHING BIG MOVES (R-IV.1638(g)) ─────────────────────────────────────────────────
+
+ALARM_ON = {"regular": 2.5, "other": 1.5}
+ALARM_OFF = {"regular": 2.0, "other": 1.2}
+ALARM_PCT = 4.0
+_alarm: Dict[str, Any] = {"on": False, "run_on": 0, "run_off": 0, "session": None}
+
+
+def alarm_decide(session: str, pct: Optional[float], ud: Optional[float]) -> bool:
+    """ON at 2.5 usual days in the session (1.5 outside) or 4% whatever a usual day is, two reads
+    running; OFF under 2.0 (1.2), two reads running, and at every session change."""
+    kind = "regular" if session == "regular" else "other"
+    if _alarm["session"] != session:
+        _alarm.update(on=False, run_on=0, run_off=0, session=session)
+    big = (ud is not None and abs(ud) >= ALARM_ON[kind]) or (pct is not None and abs(pct) >= ALARM_PCT)
+    small = (ud is None or abs(ud) < ALARM_OFF[kind]) and (pct is None or abs(pct) < ALARM_PCT)
+    if not _alarm["on"]:
+        _alarm["run_on"] = _alarm["run_on"] + 1 if big else 0
+        if _alarm["run_on"] >= 2:
+            _alarm.update(on=True, run_off=0)
+    else:
+        _alarm["run_off"] = _alarm["run_off"] + 1 if small else 0
+        if _alarm["run_off"] >= 2:
+            _alarm.update(on=False, run_on=0)
+    return _alarm["on"]
+
+
+def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
+    session = _session(src)
+    t = next((x for x in tiles or [] if x.get("key") == "spx"), {}) or {}
+    pct, ud = _f(t.get("pct")), _f(t.get("ud"))
+    on = alarm_decide(session, pct, ud)
+    if not on:
+        return {"on": False}
+    vix = next((x for x in tiles or [] if x.get("key") == "vix"), {}) or {}
+    ratio = _f(vix.get("curve_ratio"))
+    sec = ((home_tape or {}).get("sectors") or {}).get("rows") or []
+    up = sum(1 for r in sec if (r.get("pct") or 0) >= 0.5)
+    down = sum(1 for r in sec if (r.get("pct") or 0) <= -0.5)
+    same = max(up, down)
+    yc = src.get("yields") or {}
+    b30 = (((yc.get("intraday") or {}).get("tenors") or {}).get("30Y") or {})
+    ch = _f(b30.get("change_bp"))
+    return {"on": True, "side": "down" if (pct or 0) < 0 else "up",
+            "what": "S&P" if session == "regular" else "ES", "pct": pct,
+            "usual_x": None if ud is None else round(abs(ud), 1),
+            "curve": {"ratio": ratio, "word": None if ratio is None else ("STRESS" if ratio >= 1.0 else "CALM")},
+            "sectors": {"word": "ONE TRADE" if same >= 10 else "MIXED", "same_way": same, "of": len(sec)},
+            # The 30-year yield falling is long Treasuries rising (no 20-year ETF is read).
+            "bonds": {"word": None if ch is None else ("CUSHION" if (ch < 0 and (pct or 0) < 0) else "FALLING TOO"),
+                      "yield_30y_change_bp": ch}}
+
+
+def reset_for_tests() -> None:
+    _tide_day.update(day=None, calls=[], puts=[], last_as_of=None)
+    _alarm.update(on=False, run_on=0, run_off=0, session=None)

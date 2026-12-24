@@ -344,7 +344,9 @@ def test_the_schedule_reads_at_most_ten_times_an_hour():
 
 @pytest.mark.parametrize("start,max_symbols,max_calls", [
     (_et(2026, 9, 29, 20, 0), 158, 12),   # outside the regular session: 10 x 15 + 2 x 4 daily
-    (_et(2026, 9, 29, 10, 0), 110, 10),   # regular session: 10 x 11, no ETFs, no daily frame
+    # regular session: 10 x 13 -- the 11 futures plus HYG and IEI for live credit, the two extra
+    # Yahoo symbols R-IV.1637(b) allows (was 10 x 11 = 110); no ETFs, no daily frame.
+    (_et(2026, 9, 29, 10, 0), 130, 10),
 ])
 def test_requests_per_hour_not_increased(start, max_symbols, max_calls):
     # An EMPTY daily frame is the worst case: it is never "settled", so it is re-asked for as

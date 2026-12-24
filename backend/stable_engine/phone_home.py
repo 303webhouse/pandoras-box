@@ -49,6 +49,7 @@ TTL: Dict[str, float] = {
     "bias": 60, "regime_strategy": 60, "breadth": 60, "sectors": 60, "crowd": 60,
     "premium": 900, "yields": 60,         # premium: see ttl_for (900 s in session, 3600 s outside)
     "macro": 900, "trend": 300,
+    "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -65,8 +66,14 @@ def ttl_for(name: str) -> float:
     return TTL.get(name, 0)
 
 
+IV_TICKERS = ("SPY", "QQQ", "IWM")
+LEVEL_TICKERS = ("SPY", "QQQ", "IWM")
+SCREENS = ("futures", "flow", "sectors", "rates", "vol", "levels", "next")
+RIBBON_N = 40       # R-IV.1638(f)1: the last 40 sessions (the card serves 40)
+
 _failed: Dict[str, Tuple[float, str]] = {}
 _snapshot: Optional[Dict[str, Any]] = None
+_screens: Dict[str, Dict[str, Any]] = {}
 _cache: Dict[str, Tuple[float, Any, Optional[str]]] = {}
 
 
@@ -190,7 +197,7 @@ def regime(rs: Optional[dict], err: Optional[str], now: datetime, ix: Optional[d
         return no_reading(err or (rs or {}).get("reason") or "the regime card has no label")
     key = rs.get("regime_key")
     ribbon = [s.get("label") for s in ((rs.get("ribbon") or {}).get("sessions") or [])
-              if isinstance(s, dict)][-30:]
+              if isinstance(s, dict)][-RIBBON_N:]
     fresh = rs.get("data_freshness") or {}
     state = STALE if fresh.get("stale") else OK
     pos = (REGIME_LADDER.index(key) / (len(REGIME_LADDER) - 1) * 100.0) if key in REGIME_LADDER else None
@@ -338,6 +345,21 @@ def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str,
     return out
 
 
+#: R-IV.1638(f)2: VIX / VIX3M under 0.92 is CALM, to 1.00 FLAT, 1.00 and above STRESS.
+CURVE_CALM_BELOW, CURVE_STRESS_AT = 0.92, 1.00
+
+
+def curve_word(tenors, values) -> Tuple[Optional[str], Optional[float]]:
+    try:
+        one, three = _f(values[tenors.index("1M")]), _f(values[tenors.index("3M")])
+    except (ValueError, IndexError):
+        return None, None
+    if one is None or not three:
+        return None, None
+    r = one / three
+    return ("CALM" if r < CURVE_CALM_BELOW else "STRESS" if r >= CURVE_STRESS_AT else "FLAT"), round(r, 3)
+
+
 def vix_tile(fp, err, now) -> Dict[str, Any]:
     """The fear-price card's own ^VIX: its curve's 1M tenor (yfinance ^VIX daily)."""
     cv = (fp or {}).get("curve") or {}
@@ -345,10 +367,14 @@ def vix_tile(fp, err, now) -> Dict[str, Any]:
     v = _f(values[tenors.index("1M")]) if "1M" in tenors and tenors.index("1M") < len(values) else None
     if v is None:
         return no_reading(err or "the fear-price curve has no 1M (^VIX) reading", name="VIX")
+    word, ratio = curve_word(tenors, values)
     return {"state": OK, "name": "VIX", "symbol": "^VIX", "last": v, "pct": None,
             "pct_reason": "the fear-price card carries the level only", "from": "the daily ^VIX read",
             "spark": [], "settled": (fp or {}).get("settled_close"), "as_of": (fp or {}).get("as_of"),
-            "minutes_late": None}
+            "minutes_late": None,
+            # R-IV.1638(f)2: the curve's word from VIX over 3-month VIX; tenors and values for VOL.
+            "curve": {"word": word, "ratio": ratio, "tenors": tenors, "values": values}
+                     if word else None}
 
 
 def ten_year_tile(yc, err, now) -> Dict[str, Any]:
@@ -374,9 +400,88 @@ def dxy_tile(fx, err, now) -> Dict[str, Any]:
             "minutes_late": _age_min(row.get("as_of"), now)}
 
 
+def credit_tile(cr: Optional[dict], now: datetime, sections: Optional[dict] = None) -> Dict[str, Any]:
+    """R-IV.1637(b)2: HYG's percent today minus IEI's, dividend days added back. The small line is
+    the high-yield spread (FRED BAMLH0A0HYM2, the regime card's own read) when it is served."""
+    if not cr or cr.get("state") != OK or _f(cr.get("pct")) is None:
+        return no_reading((cr or {}).get("reason") or "no live credit read yet this session",
+                          name="Credit")
+    spread = ((sections or {}).get("credit") or {})
+    legs = cr.get("legs") or {}
+    stamp = (legs.get("HYG") or {}).get("bar_ts")
+    return {"state": OK, "name": "Credit", "symbol": "HYG-IEI", "last": None, "pct": _f(cr["pct"]),
+            "unit": "%", "from": "the %s close" % cr.get("base_session"), "spark": [],
+            "legs": {k: {"pct": v.get("pct"), "dividend": v.get("dividend")} for k, v in legs.items()},
+            "as_of": stamp, "minutes_late": _age_min(stamp, now) if stamp else None,
+            "spread_bp": _f(spread.get("bp")) if spread.get("available") else None}
+
+
+#: Home tile name -> (usual-day key, the rule, the move field and its unit).
+USUAL_OF = {
+    "S&P": ("SPY", "options"), "Nasdaq": ("QQQ", "options"), "Russell": ("IWM", "options"),
+    "VIX": ("VIX", "history"), "10-year yield": ("TNX", "history"), "Dollar index": ("DXY", "history"),
+    "Crude": ("CL", "history"), "Gold": ("GC", "history"), "Bitcoin": ("BTC", "history"),
+    "Credit": ("CREDIT", "history"),
+}
+
+
+#: The phone's stable tile identity (build 33's contract).
+KEY_OF = {"S&P": "spx", "Nasdaq": "ndx", "Russell": "rut", "VIX": "vix", "10-year yield": "tnx",
+          "Dollar index": "dxy", "Crude": "oil", "Gold": "gold", "Bitcoin": "btc", "Credit": "credit"}
+
+
+def attach_usual(tile: Dict[str, Any], iv: Dict[str, Any], hist: Dict[str, Any]) -> Dict[str, Any]:
+    """R-IV.1637(b)1: one ordinary day for this tile, and today's move in those units, signed.
+    Also the tile's `key`, the flat `ud` the phone draws, and VIX's `curve_ratio`."""
+    tile = _attach_usual(tile, iv, hist)
+    if tile.get("name") in KEY_OF:
+        tile["key"] = KEY_OF[tile["name"]]
+    u = (tile.get("usual") or {}).get("move")
+    if u is not None:
+        tile["ud"] = u
+    if (tile.get("curve") or {}).get("ratio") is not None:
+        tile["curve_ratio"] = tile["curve"]["ratio"]
+    return tile
+
+
+def _attach_usual(tile: Dict[str, Any], iv: Dict[str, Any], hist: Dict[str, Any]) -> Dict[str, Any]:
+    from stable_engine import usual_day as ud
+    name = tile.get("name")
+    if name not in USUAL_OF:
+        return tile
+    key, rule = USUAL_OF[name]
+    if rule == "options":
+        row = (iv or {}).get(key) or {}
+        size = ud.options_day_pct(row.get("iv_30d"))
+        tile["usual"] = ud.usual_block(tile.get("pct"), size, "%", "options",
+                                       "%s 30-day implied %s / sqrt(252)" % (key, row.get("session_date")),
+                                       reason=None if row else "no stored %s implied volatility" % key)
+        return tile
+    h = (hist or {}).get(key) or {}
+    move = tile.get("pct")
+    if name == "10-year yield":
+        move = tile.get("change_bp")
+    elif name == "VIX":
+        prior = _f(h.get("prior_close"))
+        if prior is not None and _f(tile.get("last")) is not None:
+            tile["change_pts"] = round(tile["last"] - prior, 2)
+            tile["change_from"] = "the %s close" % h.get("prior_date")
+        move = tile.get("change_pts")
+    reason = None if h.get("size") is not None else (
+        "the daily history has not been read yet" if not (hist or {}).get("fetched_at")
+        else "fewer than 60 daily changes in the history")
+    tile["usual"] = ud.usual_block(move, h.get("size"), h.get("unit") or "%", "history",
+                                   "standard deviation of the last 60 daily changes", reason=reason)
+    return tile
+
+
 def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) -> List[Dict[str, Any]]:
     ix, fut, ol = src.get("index_strip"), src.get("futures"), src.get("overnight")
-    return [
+    regular = _session_state(ix) == "regular"
+    last = (credit_tile(src.get("credit"), now, src.get("sections")) if regular else
+            _tile_from_future("Bitcoin", _fut_row(fut, "BTC-USD"), fut, now,
+                              reason_missing="bitcoin is not in the futures read"))
+    out = [
         index_tile("S&P", "SPY", "ES=F", ix, fut, ol, now),
         index_tile("Nasdaq", "QQQ", "NQ=F", ix, fut, ol, now),
         index_tile("Russell", "IWM", "RTY=F", ix, fut, ol, now),
@@ -386,9 +491,9 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
         _tile_from_future("Crude", _fut_row(fut, "CL=F"), fut, now),
         _tile_from_future("Gold", _fut_row(fut, "GC=F"), fut, now,
                           reason_missing="gold is not in the futures read"),
-        _tile_from_future("Bitcoin", _fut_row(fut, "BTC-USD"), fut, now,
-                          reason_missing="bitcoin is not in the futures read"),
+        last,
     ]
+    return [attach_usual(t, src.get("iv"), src.get("usual")) for t in out]
 
 
 # ── the tape ──────────────────────────────────────────────────────────────────────────────────
@@ -519,6 +624,7 @@ def next_block(macro: Optional[list], err: Optional[str], now: datetime) -> Dict
         if label:
             events.append((d, label))
     events.sort()
+    out["events"] = [{"date": d.isoformat(), "label": lb} for d, lb in events[:10]]
     out["macro"] = ({"state": OK, "date": events[0][0].isoformat(), "label": events[0][1]}
                     if events else no_reading(err or "no macro report on the calendar"))
     fed = next(((d, lb) for d, lb in events if lb.startswith("FOMC")), None)
@@ -565,6 +671,76 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         async with pool.acquire() as conn:
             return await load_series(conn, TREND_TICKERS, limit=260)
 
+    async def _iv():
+        from database.postgres_client import get_postgres_client
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT DISTINCT ON (ticker) ticker, session_date, iv_30d FROM iv_snapshots
+                   WHERE ticker = ANY($1::text[]) AND iv_30d IS NOT NULL
+                   ORDER BY ticker, session_date DESC""", list(IV_TICKERS))
+        return {r["ticker"]: {"iv_30d": _f(r["iv_30d"]), "session_date": r["session_date"].isoformat()}
+                for r in rows}
+
+    async def _usual():
+        from stable_engine import usual_day
+        if usual_day.refresh_due(_now()):
+            await asyncio.to_thread(usual_day.fetch)
+        return usual_day.history_sizes()
+
+    async def _credit():
+        from stable_engine import ext_hours
+        return ext_hours.credit_now()
+
+    async def _sections():
+        """Credit, real and breakeven from the regime card's own FRED reads (cached 15 minutes in
+        integrations.fred_series). NOT the regime-sections route: its leadership block makes an
+        uncached Yahoo download on every call, so SECTORS' leaders wait for a cached source."""
+        from api import regime_sections as rsec
+        from models import regime_sections_b8 as rs
+        out = {}
+        try:
+            out["credit"] = rs.credit_block(await asyncio.to_thread(rsec._fred, rs.HY_SERIES))
+        except Exception as exc:                                    # noqa: BLE001
+            out["credit"] = {"available": False, "reason": type(exc).__name__}
+        try:
+            series = {sid: await asyncio.to_thread(rsec._fred, sid) for sid in rs.RATES_SERIES.values()}
+            out["rates"] = rs.rates_block(series, move=None)
+        except Exception as exc:                                    # noqa: BLE001
+            out["rates"] = {"available": False, "reason": type(exc).__name__}
+        return out
+
+    async def _levels_in():
+        from database.postgres_client import get_postgres_client
+        tick = list(LEVEL_TICKERS)
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            bars = await conn.fetch(
+                """SELECT ticker, date, h, l, c FROM regime_daily_bars
+                   WHERE ticker = ANY($1::text[]) AND date >= CURRENT_DATE - 40
+                   ORDER BY ticker, date""", tick)
+            ev = await conn.fetch(
+                """SELECT ticker, alert_type, timestamp, vah, val, poc FROM pythia_events
+                   WHERE ticker = ANY($1::text[]) AND timestamp >= NOW() - INTERVAL '6 days'
+                     AND alert_type IN ('eod_snapshot', 'ib_break_up', 'ib_break_down')""", tick)
+            term = await conn.fetchrow(
+                """SELECT session_date, term_structure FROM iv_snapshots WHERE ticker = 'SPY'
+                   ORDER BY session_date DESC LIMIT 1""")
+        out = {"bars": {}, "pythia": {}, "term": {}}
+        for r in bars:
+            out["bars"].setdefault(r["ticker"], []).append(
+                {"date": r["date"], "h": _f(r["h"]), "l": _f(r["l"]), "c": _f(r["c"])})
+        for r in ev:
+            out["pythia"].setdefault(r["ticker"], []).append(dict(r))
+        if term:
+            ts = term["term_structure"]
+            if isinstance(ts, str):
+                import json as _json
+                ts = _json.loads(ts)
+            out["term"] = {"session_date": term["session_date"],
+                           "rows": (ts or {}).get("data") if isinstance(ts, dict) else ts}
+        return out
+
     async def _macro():
         rows, err = await event_strip._macro()
         if err:
@@ -587,6 +763,12 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "bias": bias.get_composite_bias,
         "macro": _macro,
         "trend": _trend,
+        "iv": _iv,
+        "usual": _usual,
+        "credit": _credit,
+        "sections": _sections,
+        "world": stable.get_world_indexes,
+        "levels_in": _levels_in,
     }
 
 
@@ -643,10 +825,66 @@ async def build(now: Optional[datetime] = None, sources=None) -> Dict[str, Any]:
         "next": next_block(src.get("macro"), errs.get("macro"), now),
         "kill_switch": kill_block(src.get("kill"), errs.get("kill")),
         "source_errors": {k: v for k, v in errs.items() if v},
-        "build_ms": int((time.perf_counter() - started) * 1000),
         "display_only": True,
     }
+    add_r2(payload, src, now)
+    payload["build_ms"] = int((time.perf_counter() - started) * 1000)
     return payload
+
+
+def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
+    """Build 34 (R-IV.1638): the Home additions build 33 reads, and the seven screens, from the
+    same source reads. A failure here never costs the Home read its other fields."""
+    global _screens
+    from stable_engine import phone_screens as ps
+    try:
+        from zoneinfo import ZoneInfo
+        today = now.astimezone(ZoneInfo("America/New_York")).date()
+        ps.hold_tide(src, today)
+        regular = payload["session"] == "regular"
+        payload["tape"]["breadth"] = ps.breadth_block(src)
+        levels = ps.levels_rows(src, now)
+        if not regular:
+            payload["open_map"] = ps.open_map(levels)
+            payload["world"] = ps.world_block(src)
+        payload["alarm"] = ps.alarm_block(src, payload["tiles"], payload["tape"])
+        idx = [t.get("as_of") for t in payload["tiles"][:3] if t.get("as_of")]
+        payload["header"] = {"index_as_of": max(idx) if idx else None}
+        payload["last_session"] = (src.get("index_strip") or {}).get("last_close_date")
+        try:
+            from stable_engine import market_calendar as mc
+            payload["half_day"] = bool(mc.early_close_time(today))
+        except Exception:                                           # noqa: BLE001
+            pass
+        payload["next"]["dates"] = ps.next_dates(payload["next"], now)[:2]
+        screens = {
+            "futures": ps.futures_screen(src),
+            "flow": ps.flow_screen(payload["tape"]),
+            "sectors": ps.sectors_screen(src, payload["tape"]),
+            "rates": ps.rates_screen(src, payload["tiles"]),
+            "vol": ps.vol_screen(src, payload["calls"]),
+            "levels": {"rows": levels},
+            "next": ps.next_screen(src, payload["next"], now),
+        }
+        env = {"state": "ok", "version": VERSION, "built_at": now.isoformat(),
+               "session": payload["session"], "display_only": True}
+        _screens = {k: dict(env, **v) for k, v in screens.items()}
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[phone_home] r2 additions failed: %s", type(exc).__name__)
+        payload.setdefault("source_errors", {})["r2"] = type(exc).__name__
+
+
+def screen(name: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """One swipe screen's held copy, or "warming". Never builds, never reads anything."""
+    if name not in SCREENS:
+        return {"state": "unknown", "version": VERSION, "reason": "no such screen"}
+    if name not in _screens:
+        return {"state": "warming", "version": VERSION,
+                "reason": "the first build has not finished since the hub started"}
+    out = dict(_screens[name])
+    built = _ts(out.get("built_at"))
+    out["age_s"] = None if built is None else round(((now or _now()) - built).total_seconds(), 1)
+    return out
 
 
 def current(now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -680,5 +918,8 @@ async def loop() -> None:
 def reset_for_tests() -> None:
     global _snapshot
     _snapshot = None
+    _screens.clear()
     _cache.clear()
     _failed.clear()
+    from stable_engine import phone_screens
+    phone_screens.reset_for_tests()

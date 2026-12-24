@@ -157,10 +157,11 @@ def test_market_mix_is_the_desktop_dial():
     assert mm["position"] == round((0.257 + 1) * 50)
 
 
-def test_regime_has_word_run_settled_and_a_30_ribbon():
+def test_regime_has_word_run_settled_and_a_40_ribbon():
     rg = _build()["calls"]["regime"]
     assert rg["word"] == "BREAKDOWN" and rg["number"] == 2 and rg["settled"] == "2026-12-22"
-    assert len(rg["ribbon"]) == 30 and rg["ribbon"][-1] == "breakdown"
+    # R-IV.1638(f)1: the last 40 sessions (was 30 under R-IV.1635(d)3).
+    assert len(rg["ribbon"]) == 40 and rg["ribbon"][-1] == "breakdown"
     assert rg["position"] == 20 and rg["lean"] == "bear" and rg["key"] == "breakdown"
 
 
@@ -196,7 +197,10 @@ def test_outside_the_session_they_are_the_futures_plus_the_etf_overnight():
 def test_gold_and_bitcoin_say_why_when_missing():
     t = {x["name"]: x for x in _build()["tiles"]}
     assert t["Gold"]["state"] == ph.NO_READING and "not in the futures read" in t["Gold"]["reason"]
-    assert t["Bitcoin"]["state"] == ph.NO_READING
+    # R-IV.1637(b)2: in the session credit takes bitcoin's tile; bitcoin has it outside.
+    assert t["Credit"]["state"] == ph.NO_READING and "Bitcoin" not in t
+    night = {x["name"]: x for x in _build(now=NIGHT, session="closed")["tiles"]}
+    assert night["Bitcoin"]["state"] == ph.NO_READING and "Credit" not in night
 
 
 def test_vix_10y_and_dollar():

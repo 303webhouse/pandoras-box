@@ -16,3 +16,11 @@ router = APIRouter(prefix="/phone", tags=["phone"])
 async def get_phone_home():
     from stable_engine import phone_home
     return phone_home.current()
+
+
+@router.get("/screen/{name}")
+async def get_phone_screen(name: str):
+    """Build 34 (R-IV.1638(h)): one swipe screen's held copy (futures, flow, sectors, rates, vol,
+    levels, next). Like /home: no vendor call, no query; "warming" before the first build."""
+    from stable_engine import phone_home
+    return phone_home.screen(name)

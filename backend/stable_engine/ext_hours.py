@@ -89,6 +89,10 @@ FUTURES = {
 # same 4 PM bar (module docstring, "bitcoin").
 CRYPTO = {"BTC-USD"}
 ETFS = ["SPY", "QQQ", "IWM", "DIA"]
+# R-IV.1637(b)2: live credit, HYG against IEI, in the regular session only (the credit tile takes
+# bitcoin's place then). They ride the SAME one yf.download as the futures, so they add no request.
+# Held in memory (credit_now()), never stored: no column holds them and nothing records them.
+CREDIT_SYMBOLS = ("HYG", "IEI")
 # The three index futures that get the night's range and yesterday's regular-hours range.
 LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F")
 DATA_DELAY_MINUTES = 10
@@ -317,6 +321,8 @@ def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> d
         "prior_rth_from": r_start.isoformat(), "prior_rth_to": r_end.isoformat(),
         "prior_rth_high": None, "prior_rth_low": None, "prior_rth_bars": 0,
         "prior_rth_reason": None,
+        # R-IV.1638(i)4: today's regular hours so far, for RANGE USED (None outside them).
+        "today_rth_high": None, "today_rth_low": None, "today_rth_bars": 0,
     }
     night = hl[(hl.index >= n_start) & (hl.index < n_end)] if not hl.empty else hl
     if night.empty:
@@ -331,7 +337,26 @@ def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> d
     else:
         out.update(prior_rth_high=round(float(rth["high"].max()), 4),
                    prior_rth_low=round(float(rth["low"].min()), 4), prior_rth_bars=int(len(rth)))
+    t_start, t_end = today_rth_window(now)
+    if t_start is not None and not hl.empty:
+        today = hl[(hl.index >= t_start) & (hl.index < t_end)]
+        if not today.empty:
+            out.update(today_rth_high=round(float(today["high"].max()), 4),
+                       today_rth_low=round(float(today["low"].min()), 4),
+                       today_rth_bars=int(len(today)))
     return out
+
+
+def today_rth_window(now: datetime):
+    """[09:30 today, the close) ET while today's regular session is under way; (None, None)
+    before 09:30, after the close, and on a day with no session."""
+    et = now.astimezone(ET)
+    d = et.date()
+    if not is_trading_day(d):
+        return None, None
+    start = datetime.combine(d, RTH_OPEN, tzinfo=ET)
+    end = datetime.combine(d, close_time(d), tzinfo=ET)
+    return (start, end) if start <= et < end else (None, None)
 
 
 def _daily_close(data, symbol: str, session) -> float | None:
@@ -467,6 +492,16 @@ _levels: dict = {}
 _levels_at: datetime | None = None
 _backoff = {"level": 0, "until": None, "last_hit": None}
 _daily_cache = {"session": None, "frame": None, "fetched_at": None}
+_credit: dict = {}
+_etf_levels: dict = {}
+
+
+def etf_levels_for(symbol: str) -> dict | None:
+    """SPY/QQQ/IWM/DIA's prior regular session high, low and close from their own 5-minute bars,
+    held from the last read outside the regular session (R-IV.1638(i)3, the phone's LEVELS when
+    the daily bar for the session that just closed is not stored yet)."""
+    lv = _etf_levels.get(symbol)
+    return dict(lv) if lv else None
 
 
 def levels_for(symbol: str) -> dict | None:
@@ -558,7 +593,7 @@ def request_plan(now: datetime, cache: dict | None = None) -> dict:
     """What one read will ask Yahoo for: the 5-minute symbols, and whether the daily frame is
     due (and for which symbols). Exposed so the hourly count can be checked without a fetch."""
     etfs = include_etfs(now)
-    intra = list(FUTURES) + (ETFS if etfs else [])
+    intra = list(FUTURES) + (ETFS if etfs else list(CREDIT_SYMBOLS))
     try:
         session = base_session(now)
     except CalendarHorizonError:
@@ -613,7 +648,45 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
     out["fetched_at"] = now
     _levels.update(out.get("levels") or {})
     _levels_at = now
+    if with_etfs:
+        single = len(plan["intraday"]) == 1
+        for sym in ETFS:
+            lv = compute_levels(intra, sym, now, single)
+            lv["prior_rth_close"] = next((r["base"] for r in out.get("rows") or []
+                                          if r["symbol"] == sym), None)
+            _etf_levels[sym] = lv
+    if not with_etfs:
+        _credit.clear()
+        _credit.update(compute_credit(intra, now, len(plan["intraday"]) == 1))
     return out
+
+
+def compute_credit(intra, now: datetime, single: bool = False, divs: dict | None = None) -> dict:
+    """Pure: HYG's percent since the base close minus IEI's, each with today's dividend added back
+    (a payout on the ex-day is not selling). Returns {} when either side has no bar."""
+    session = base_session(now)
+    if divs is None:
+        from . import usual_day
+        divs = {s: usual_day.dividend_today(s, now) for s in CREDIT_SYMBOLS}
+    legs = {}
+    for sym in CREDIT_SYMBOLS:
+        c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
+        base = _bar_close_at_close(c, session) if not c.empty else None
+        if not base or c.empty or c.index[-1].date() == session:
+            return {"state": "no_reading", "reason": "no %s bar since the %s close" % (sym, session)}
+        last = float(c.iloc[-1])
+        legs[sym] = {"last": round(last, 4), "base": round(base, 4),
+                     "dividend": divs.get(sym) or 0.0,
+                     "pct": round(((last + (divs.get(sym) or 0.0)) / base - 1.0) * 100, 3),
+                     "bar_ts": c.index[-1].to_pydatetime().astimezone(timezone.utc).isoformat()}
+    return {"state": "ok", "pct": round(legs["HYG"]["pct"] - legs["IEI"]["pct"], 3),
+            "legs": legs, "base_session": session.isoformat(), "fetched_at": now.isoformat()}
+
+
+def credit_now() -> dict | None:
+    """The latest live credit the loop computed in the regular session; None outside it or before
+    the first read."""
+    return dict(_credit) if _credit else None
 
 
 def store(result: dict) -> int:
