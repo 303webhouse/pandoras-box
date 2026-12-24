@@ -58,6 +58,9 @@ JOB_EARNINGS_INGEST = "earnings_ingest"
 # R-IV.1461(h)/R-IV.1472(b): the evening earnings push, one row per MT date (at most one a night).
 JOB_EARNINGS_PUSH = "earnings_push"
 
+# R-IV.1638(j): the one-shot vendor probe (seven endpoints, status code and row count each).
+JOB_UW_PROBE = "uw_probe_r1638"
+
 # Terminal statuses, enumerated. Anything else is not a completion.
 STATUS_RUNNING = "running"
 STATUS_OK = "ok"

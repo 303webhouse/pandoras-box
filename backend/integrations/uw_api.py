@@ -407,7 +407,8 @@ async def account_quota() -> dict:
     return out
 
 
-async def _uw_request(path: str, params: dict = None, caller: str = "untagged") -> Optional[dict]:
+async def _uw_request(path: str, params: dict = None, caller: str = "untagged",
+                      status_out: Optional[dict] = None) -> Optional[dict]:
     """
     Core UW API request with circuit breaker, rate limiter, retry, and counting.
     Returns parsed JSON or None on failure.
@@ -416,6 +417,11 @@ async def _uw_request(path: str, params: dict = None, caller: str = "untagged") 
     propagated to the per-caller Redis hash counter so daily UW load can be
     broken down by code path. Default "untagged" → counter bucket of that
     name; should trend toward zero as tag coverage fills in.
+
+    `status_out` (R-IV.1638(j)): a probe that must record the HTTP status code passes a dict and
+    gets `status_out["status"]` = the code UW answered with. Passing one ALSO means ONE attempt,
+    no retry, so a probe's call count is exactly its call count. Never holds a body or a key.
+    Callers that do not pass it run exactly the code they always ran.
     """
     if not UW_API_KEY:
         logger.debug("UW_API_KEY not set — skipping request")
@@ -440,10 +446,12 @@ async def _uw_request(path: str, params: dict = None, caller: str = "untagged") 
     headers = {"Authorization": f"Bearer {UW_API_KEY}", "Accept": "application/json"}
 
     last_error = None
-    for attempt in range(3):
+    for attempt in range(1 if status_out is not None else 3):
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.get(url, headers=headers, params=params or {})
+                if status_out is not None:
+                    status_out["status"] = resp.status_code
                 await _capture_quota_headers(resp)
                 if resp.status_code == 200:
                     _record_success()
@@ -495,7 +503,8 @@ async def _uw_request(path: str, params: dict = None, caller: str = "untagged") 
             wait = 2 ** attempt
             logger.warning("UW API %s attempt %d failed: %s (retry in %ds)",
                            path, attempt + 1, e, wait)
-            await asyncio.sleep(wait)
+            if status_out is None:
+                await asyncio.sleep(wait)
 
     logger.error("UW API %s failed after 3 retries: %s", path, last_error)
     _record_failure()

@@ -111,6 +111,9 @@ def test_only_the_ruled_callers_are_exempt():
         # R-IV.1626(c): the one-night 12-03 dark-pool pass runs inside the collector after
         # 16:30 ET; 0.25 would cut its ruled 600 to 150. Quota and tier unchanged.
         "darkpool_targeted_1203",
+        # R-IV.1638(j): the one-shot vendor probe fires on the first boot after the deploy, any
+        # hour; BACKGROUND's off-hours factor is 0.0, so without this it would have nothing.
+        "uw_probe_r1638",
     }
 
 

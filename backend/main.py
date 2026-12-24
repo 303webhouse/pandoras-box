@@ -1662,6 +1662,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("earnings push did NOT start: %s", e)
 
+    # R-IV.1638(j): the one-shot vendor probe. Seven calls through the governor, status code and
+    # row count recorded in job_runs, once ever (a job_runs row is the guard). Returns when done.
+    try:
+        from jobs.uw_probe_r1638 import run_once_after_boot as _uw_probe_once
+        asyncio.create_task(_uw_probe_once())
+    except Exception as e:
+        logger.error("uw probe did NOT start: %s", e)
+
     # Outcome resolver: walk 15m bars for accepted signals every 15 min (market hours)
     # S-1 Phase 2 (F-2, 2026-07-13): scoped to EQUITY only -- crypto now has its
     # own 24/7 loop below (crypto_outcome_resolver_loop), since crypto trades

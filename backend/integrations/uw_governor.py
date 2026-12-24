@@ -568,6 +568,9 @@ OFF_HOURS_FACTOR_BY_CALLER = {
     "earnings_afterhours": 1.0,
     # R-IV.1472(b)3: sends at 15:00 MT = 17:00 ET, always off-hours.
     "earnings_push": 1.0,
+    # R-IV.1638(j): a one-shot that fires on the first boot after the deploy, whatever the hour.
+    # BACKGROUND's factor is 0.0 off-hours, which would leave it nothing; 8 x 1.0 is its whole ceiling.
+    "uw_probe_r1638": 1.0,
 }
 
 NON_RTH_QUOTA_FACTOR = {
@@ -855,6 +858,11 @@ FOREIGN_RESERVE_QUOTAS: Dict[str, Tuple[int, str]] = {
     # every other night nothing calls this tag. The number stays after that night, unspendable,
     # as the lapsed backfill line above does.
     "darkpool_targeted_1203": (600, TIER_STANDARD),
+    # R-IV.1638(j): the ONE-SHOT probe of seven endpoints (jobs/uw_probe_r1638.py), eight calls
+    # at most, once ever. From the reserve like the one-night pass above, so the hub table's exact
+    # sum is untouched: claimed 6,205 -> 6,213 of 12,000. BACKGROUND, the tier shed first, with
+    # the off-hours exemption below so it can run at any hour the first boot lands on.
+    "uw_probe_r1638": (8, TIER_BACKGROUND),
 }
 
 
