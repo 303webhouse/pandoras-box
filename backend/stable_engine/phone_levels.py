@@ -13,7 +13,7 @@ area is the eod_snapshot for that same session, so it stays good all day (it use
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
@@ -73,20 +73,40 @@ def yesterday_bar(session: date, bars: Sequence[dict], etf_lv: Optional[dict]) -
     return None
 
 
+VALUE_LATE_S = 30 * 60      # R-IV.1641(c)4: a value area read this long before the close is amber
+
+
 def value_area(events: Sequence[dict], session: date) -> Optional[dict]:
-    """PYTHIA's eod_snapshot value area for `session` (the newest that day), or None."""
-    best = None
+    """PYTHIA's value area for `session`: the newest eod_snapshot that day; with none (a half day,
+    whose close no 16:00 snapshot sees -- 11-27 had none), the newest reading of any type that
+    session carrying VAH and VAL (R-IV.1641(c)4). `late` is True when that reading is more than
+    VALUE_LATE_S before the session's own close; the phone draws the band amber then."""
+    from stable_engine.market_calendar import session_close
+    snap = other = None
     for e in events or []:
         ts = e.get("timestamp")
-        if e.get("alert_type") != "eod_snapshot" or ts is None:
+        if ts is None or ts.astimezone(ET).date() != session:
             continue
-        if ts.astimezone(ET).date() != session or _f(e.get("vah")) is None:
+        if _f(e.get("vah")) is None or _f(e.get("val")) is None:
             continue
-        if best is None or ts > best["timestamp"]:
-            best = e
+        if e.get("alert_type") == "eod_snapshot":
+            if snap is None or ts > snap["timestamp"]:
+                snap = e
+        elif other is None or ts > other["timestamp"]:
+            other = e
+    best = snap or other
     if best is None:
         return None
-    return {"vah": _f(best["vah"]), "val": _f(best["val"]), "poc": _f(best.get("poc"))}
+    late = False
+    try:
+        close = session_close(session)
+        if close is not None:
+            closed_at = datetime.combine(session, close, tzinfo=ET)
+            late = best["timestamp"] < closed_at - timedelta(seconds=VALUE_LATE_S)
+    except Exception:                                               # noqa: BLE001
+        late = False
+    return {"vah": _f(best["vah"]), "val": _f(best["val"]), "poc": _f(best.get("poc")),
+            "as_of": best["timestamp"].isoformat(), "late": late}
 
 
 def night_bracket(close: Optional[float], fut_row: Optional[dict]) -> Dict[str, Optional[float]]:
@@ -156,6 +176,7 @@ def level_row(symbol: str, *, now: datetime, session: date, in_session: bool, ba
             "now": _r(price), "y_low": y["low"], "y_high": y["high"], "close": y["close"],
             "y_date": y["date"], "y_source": y["source"],
             "val": va.get("val"), "vah": va.get("vah"), "poc": va.get("poc"),
+            "value_late": bool(va.get("late")), "value_as_of": va.get("as_of"),
             "on_low": None if in_session else br["on_low"],
             "on_high": None if in_session else br["on_high"],
             "on_mid": None if in_session else br["on_mid"],
@@ -166,11 +187,17 @@ def level_row(symbol: str, *, now: datetime, session: date, in_session: bool, ba
 
 # ── NEXT: what each session costs ───────────────────────────────────────────────────────────
 
-def session_sizes(term: Sequence[dict], asof: date, sessions: Sequence[date]) -> List[Optional[float]]:
-    """One standard deviation, in percent, for each session in `sessions`, from the variance
-    between neighbouring expiries: total variance to an expiry is iv^2 x (sessions to it)/252, and a
-    session's own variance is the difference between the expiry on it and the one before it. A
-    session with no expiry on it or on the one before, or a negative difference, is None."""
+def session_bars(term: Sequence[dict], asof: date, sessions: Sequence[date]) -> List[Dict[str, Any]]:
+    """WHAT EACH DAY COSTS (R-IV.1641(c)3): one standard deviation, in percent, per session.
+
+    Calendar-day time: the total variance to an expiry is iv^2 x (calendar days from `asof` to
+    it) / 365 -- the vendor quotes IV on calendar days. A session's own variance is the difference
+    between the expiry on it and the one before it (zero before the first), square-rooted.
+    A session with no expiry of its own is never split off: it is joined to the next session that
+    has one, as ONE bar -- {"date": the first, "joint_to": the last, "size_pct": both together}.
+    A negative difference is None (drawn as a dash). Sessions after the last stored expiry are
+    rows with None. Returns [{"date", "joint_to" (None when single), "size_pct"}] in order.
+    """
     iv_on: Dict[date, float] = {}
     for row in term or []:
         try:
@@ -180,18 +207,18 @@ def session_sizes(term: Sequence[dict], asof: date, sessions: Sequence[date]) ->
         v = _f(row.get("volatility"))
         if e > asof and v is not None and v > 0:
             iv_on[e] = v
-    out, prev_var = [], 0.0
-    for i, s in enumerate(sessions):
-        if s not in iv_on:
-            out.append(None)
-            prev_var = None
+    out: List[Dict[str, Any]] = []
+    prev_var, pending = 0.0, []
+    for s_ in sessions:
+        pending.append(s_)
+        if s_ not in iv_on:
             continue
-        var = iv_on[s] ** 2 * (i + 1) / 252.0
-        if prev_var is None or var - prev_var <= 0:
-            out.append(None)
-        else:
-            out.append(round(math.sqrt(var - prev_var) * 100.0, 3))
-        prev_var = var
+        var = iv_on[s_] ** 2 * (s_ - asof).days / 365.0
+        diff = var - prev_var
+        out.append({"date": pending[0], "joint_to": s_ if len(pending) > 1 else None,
+                    "size_pct": round(math.sqrt(diff) * 100.0, 3) if diff > 0 else None})
+        prev_var, pending = var, []
+    out.extend({"date": s_, "joint_to": None, "size_pct": None} for s_ in pending)
     return out
 
 

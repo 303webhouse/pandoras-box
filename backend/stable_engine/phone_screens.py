@@ -273,7 +273,7 @@ def open_map(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not spy or spy.get("state") != OK:
         return _nr((spy or {}).get("reason") or "no SPY levels")
     keep = ("state", "word", "y_low", "y_high", "val", "vah", "poc", "close", "now", "on_low",
-            "on_high", "on_mid", "as_of", "y_date")
+            "on_high", "on_mid", "as_of", "y_date", "value_late", "value_as_of")
     return {k: spy.get(k) for k in keep}
 
 
@@ -303,12 +303,17 @@ def next_screen(src, home_next: Dict[str, Any], now: datetime) -> Dict[str, Any]
     events = {e["date"] for e in (home_next or {}).get("events") or []}
     if isinstance(asof, date):
         sess = _sessions_after(asof, pl.NEXT_N)
-        sizes = pl.session_sizes(term.get("rows") or [], asof, sess)
-        flags = pl.notable_flags(sizes)
-        out["days"] = [{"date": s.isoformat(), "size_pct": z,
-                        "kind": "half_day" if mc.early_close_time(s) else "normal",
-                        "notable": fl, "event": s.isoformat() in events}
-                       for s, z, fl in zip(sess, sizes, flags)]
+        bars = pl.session_bars(term.get("rows") or [], asof, sess)
+        flags = pl.notable_flags([b["size_pct"] for b in bars])
+        out["days"] = []
+        for b, fl in zip(bars, flags):
+            span = [s for s in sess if b["date"] <= s <= (b["joint_to"] or b["date"])]
+            row = {"date": b["date"].isoformat(), "size_pct": b["size_pct"],
+                   "kind": "half_day" if any(mc.early_close_time(s) for s in span) else "normal",
+                   "notable": fl, "event": any(s.isoformat() in events for s in span)}
+            if b["joint_to"] is not None:
+                row["joint_to"] = b["joint_to"].isoformat()
+            out["days"].append(row)
         out["asof"] = asof.isoformat()
     out["dates"] = next_dates(home_next, now)
     return out

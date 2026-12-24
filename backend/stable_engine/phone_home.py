@@ -25,6 +25,7 @@ stored data (R-IV.1635(d)8). Adding one is a new key, never a change to an exist
 from __future__ import annotations
 
 import asyncio
+import math
 import logging
 import time
 from datetime import date, datetime, timezone
@@ -67,6 +68,7 @@ def ttl_for(name: str) -> float:
 
 
 IV_TICKERS = ("SPY", "QQQ", "IWM")
+IV_RECENT_SESSIONS = 5          # R-IV.1641(c)2: an iv_30d older than five sessions is not used
 LEVEL_TICKERS = ("SPY", "QQQ", "IWM")
 SCREENS = ("futures", "flow", "sectors", "rates", "vol", "levels", "next")
 RIBBON_N = 40       # R-IV.1638(f)1: the last 40 sessions (the card serves 40)
@@ -451,11 +453,22 @@ def _attach_usual(tile: Dict[str, Any], iv: Dict[str, Any], hist: Dict[str, Any]
         return tile
     key, rule = USUAL_OF[name]
     if rule == "options":
+        # R-IV.1641(c)2: the newest iv_30d from the last five sessions (the reader keeps only
+        # those); with none, the prior VIX close / sqrt(252). `rule` says which was used.
         row = (iv or {}).get(key) or {}
         size = ud.options_day_pct(row.get("iv_30d"))
-        tile["usual"] = ud.usual_block(tile.get("pct"), size, "%", "options",
-                                       "%s 30-day implied %s / sqrt(252)" % (key, row.get("session_date")),
-                                       reason=None if row else "no stored %s implied volatility" % key)
+        if size is not None:
+            tile["usual"] = ud.usual_block(tile.get("pct"), size, "%", "options",
+                                           "%s 30-day implied %s / sqrt(252)" % (key, row.get("session_date")))
+            return tile
+        vix = (hist or {}).get("VIX") or {}
+        vprior = _f(vix.get("prior_close"))
+        size = None if vprior is None else vprior / math.sqrt(252)
+        tile["usual"] = ud.usual_block(tile.get("pct"), size, "%", "vix",
+                                       "no %s implied volatility in the last five sessions: the %s "
+                                       "VIX close / sqrt(252)" % (key, vix.get("prior_date")),
+                                       reason=None if size is not None else
+                                       "no recent %s implied volatility and no prior VIX close" % key)
         return tile
     h = (hist or {}).get(key) or {}
     move = tile.get("pct")
@@ -674,11 +687,13 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
     async def _iv():
         from database.postgres_client import get_postgres_client
         pool = await get_postgres_client()
+        from stable_engine.market_calendar import add_trading_days, last_settled_session
+        since = add_trading_days(last_settled_session(_now()), -(IV_RECENT_SESSIONS - 1))
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 """SELECT DISTINCT ON (ticker) ticker, session_date, iv_30d FROM iv_snapshots
-                   WHERE ticker = ANY($1::text[]) AND iv_30d IS NOT NULL
-                   ORDER BY ticker, session_date DESC""", list(IV_TICKERS))
+                   WHERE ticker = ANY($1::text[]) AND iv_30d IS NOT NULL AND session_date >= $2
+                   ORDER BY ticker, session_date DESC""", list(IV_TICKERS), since)
         return {r["ticker"]: {"iv_30d": _f(r["iv_30d"]), "session_date": r["session_date"].isoformat()}
                 for r in rows}
 
@@ -727,7 +742,8 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
             ev = await conn.fetch(
                 """SELECT ticker, alert_type, timestamp, vah, val, poc FROM pythia_events
                    WHERE ticker = ANY($1::text[]) AND timestamp >= NOW() - INTERVAL '6 days'
-                     AND alert_type IN ('eod_snapshot', 'ib_break_up', 'ib_break_down')""", tick)
+                     AND alert_type IN ('eod_snapshot', 'ib_break_up', 'ib_break_down',
+                                        'vah_cross_above', 'val_cross_below')""", tick)
             term = await conn.fetchrow(
                 """SELECT session_date, term_structure FROM iv_snapshots WHERE ticker = 'SPY'
                    ORDER BY session_date DESC LIMIT 1""")
@@ -911,6 +927,11 @@ async def run_once() -> None:
         _snapshot = await build()
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[phone_home] build failed: %s", type(exc).__name__)
+    try:                                    # R-IV.1641(g): one row a day of the four calls
+        from stable_engine import phone_calls_daily
+        await phone_calls_daily.maybe_write(_now(), _snapshot)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[phone_home] daily calls row failed: %s", type(exc).__name__)
 
 
 async def loop() -> None:
@@ -927,5 +948,6 @@ def reset_for_tests() -> None:
     _screens.clear()
     _cache.clear()
     _failed.clear()
-    from stable_engine import phone_screens
+    from stable_engine import phone_screens, phone_calls_daily
     phone_screens.reset_for_tests()
+    phone_calls_daily.reset_for_tests()

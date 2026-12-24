@@ -173,7 +173,7 @@ def test_no_figure_says_why_and_guesses_nothing():
     assert t["usual"]["size"] is None and t["usual"]["move"] is None
     assert t["usual"]["reason"] == "the daily history has not been read yet"
     t = ph.attach_usual({"name": "Nasdaq", "pct": 0.4}, {}, {})
-    assert t["usual"]["reason"] == "no stored QQQ implied volatility"
+    assert t["usual"]["reason"] == "no recent QQQ implied volatility and no prior VIX close"
 
 
 def test_credit_takes_bitcoins_tile_only_in_the_regular_session():
