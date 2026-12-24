@@ -58,7 +58,7 @@ def test_the_page_app_serves_is_the_page_with_the_add_control():
         "/app serves %s; this test and the Add control must follow it" % served_html)
 
     html = _read(served_html)
-    scripts = re.findall(r'<script src="/([^"?]+)', html)
+    scripts = re.findall(r'<script\b[^>]*\ssrc="/([^"?]+)', html)     # `defer` may come first (build 32)
     assert any("Add to position" in _read(s) for s in scripts if s.endswith(".js")), (
         "none of the scripts %r that %s loads contains the Add control" % (scripts, served_html))
 
@@ -308,7 +308,8 @@ def test_every_page_pinning_a_changed_asset_was_bumped(page, asset, floor):
     """THE TRAP CLAUDE.md NAMES, and it is live here: `v2.css` is pinned by THREE pages at
     THREE DIFFERENT values (41 / 42 / 46 before this change). Each is incremented from its own
     value; a page missed keeps serving whatever was cached under its unchanged pin."""
-    m = re.search(re.escape(asset) + r"\?v=(\d+)", _read(page))
+    # Not the tail of a longer name: phone-v2.js is pinned above v2.js since build 32.
+    m = re.search(r"(?<![\w-])" + re.escape(asset) + r"\?v=(\d+)", _read(page))
     assert m, "%s does not pin %s" % (page, asset)
     assert int(m.group(1)) >= floor, "%s pins %s at %s, expected >= %d" % (
         page, asset, m.group(1), floor)

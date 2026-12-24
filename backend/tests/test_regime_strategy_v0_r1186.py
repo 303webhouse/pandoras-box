@@ -556,7 +556,7 @@ def test_every_class_the_renderer_uses_has_a_style():
 def test_the_pins_moved_for_both_changed_assets():
     html = _read(os.path.join(FRONTEND, "v2.html"))
     for asset, floor in (("v2.js", 63), ("v2.css", 50)):
-        m = re.search(re.escape(asset) + r"\?v=(\d+)", html)
+        m = re.search(r"(?<![\w-])" + re.escape(asset) + r"\?v=(\d+)", html)          # not phone-v2.js
         assert m and int(m.group(1)) >= floor, (asset, m and m.group(1))
 
 

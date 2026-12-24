@@ -363,7 +363,8 @@ def test_the_legacy_max_loss_bar_says_not_set_instead_of_vanishing():
 def test_every_page_pinning_a_changed_asset_was_bumped(page, asset, floor):
     """Four assets changed and five pages pin them, at values that have already diverged. A
     page missed keeps serving whatever was cached under its unchanged pin."""
-    m = re.search(re.escape(asset) + r"\?v=(\d+)", _read(page))
+    # Not the tail of a longer name: phone-v2.js is pinned above v2.js since build 32.
+    m = re.search(r"(?<![\w-])" + re.escape(asset) + r"\?v=(\d+)", _read(page))
     assert m, "%s does not pin %s" % (page, asset)
     assert int(m.group(1)) >= floor, "%s pins %s at %s, expected >= %d" % (
         page, asset, m.group(1), floor)

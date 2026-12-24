@@ -360,5 +360,5 @@ def test_the_rvol_thresholds_are_untouched():
 def test_the_v2_pin_moved_because_v2_js_changed():
     """CLAUDE.md: a changed asset behind an unchanged pin is a fix that never reaches the
     browser. The regime drawer's rows changed, so the pin has to move."""
-    m = re.search(r"v2\.js\?v=(\d+)", _read(os.path.join(FRONTEND, "v2.html")))
+    m = re.search(r"(?<![\w-])v2\.js\?v=(\d+)", _read(os.path.join(FRONTEND, "v2.html")))   # not phone-v2.js
     assert m and int(m.group(1)) >= 61

@@ -531,7 +531,7 @@ def test_the_no_orders_lint_still_passes_over_every_version_and_the_fixture():
 def test_the_pins_moved_for_both_changed_assets():
     html = _read("v2.html")
     for asset, floor in (("v2.js", 64), ("v2.css", 51)):
-        m = re.search(re.escape(asset) + r"\?v=(\d+)", html)
+        m = re.search(r"(?<![\w-])" + re.escape(asset) + r"\?v=(\d+)", html)          # not phone-v2.js
         assert m and int(m.group(1)) >= floor, (asset, m and m.group(1))
 
 
