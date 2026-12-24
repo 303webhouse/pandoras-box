@@ -64,6 +64,7 @@ STARTUP_FILES = (
     os.path.join("jobs", "report_moves_job.py"),
     os.path.join("models", "phone_plan.py"),
     os.path.join("stable_engine", "rare_moves.py"),
+    os.path.join("services", "b2_cut_record.py"),           # R-IV.1665(e)2: the B2 cut's verdicts
 )
 
 #: Read paths: the surfaces a consumer reaches. `api` is included because R-IV.1052(b) names

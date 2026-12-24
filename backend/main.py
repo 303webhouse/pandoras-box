@@ -290,6 +290,13 @@ async def lifespan(app: FastAPI):
                 "  ADD COLUMN IF NOT EXISTS x4_result TEXT,"
                 "  ADD COLUMN IF NOT EXISTS cut_due DATE,"
                 "  ADD COLUMN IF NOT EXISTS cut_status TEXT")
+            # R-IV.1665(e)2: the B2 cut's verdicts, one a position, written once. Read by the positions
+            # tool and the record route, so it is made here and not at the job's first run.
+            try:
+                from services.b2_cut_record import DDL as _B2_VERDICTS_DDL
+                await conn.execute(_B2_VERDICTS_DDL)
+            except Exception as _b2v_err:
+                logger.warning("b2_cut_verdicts migration failed: %s", type(_b2v_err).__name__)
             # R-IV.1260(d): position_lot_closures.trade_date. NULLABLE, because the broker
             # action date is not known for every historical closure and a NULL that says "not
             # recorded" is the honest state -- a default of created_at would bake the very

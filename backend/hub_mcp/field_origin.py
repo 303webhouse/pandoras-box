@@ -153,7 +153,9 @@ DECLARED: Dict[str, Dict[str, str]] = {
         "orientation_at_entry": STORED,
         "x4_result": STORED,
         "cut_due": STORED,
-        "cut_status": STORED,
+        "cut_status": DERIVED,          # the stored verdict in the typed words, else the typed value
+        "cut_verdict": STORED,
+        "cut_decided_at": STORED,
         "leverage_factor": STORED,
         "leverage_factor_recorded": DERIVED,
         "bucket_reason": DERIVED,

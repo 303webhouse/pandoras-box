@@ -8,6 +8,9 @@ unreadable from outside the database. R-IV.552(b) -- routes exist so nobody need
 
 READ-ONLY BY CONSTRUCTION. Every statement is a SELECT.
 
+DECIDED ONCE (R-IV.1665(e)2). Where the job has stored a verdict, `verdict` is that record and the mark
+served is the one it was taken on; the row's own mark columns are what the job last read before that.
+
 CONVENTION #39 IS SERVED, NOT ASSUMED. Each timestamp is returned in BOTH clocks, labelled,
 plus the exchange session date it belongs to. A reader comparing a mark against a cut session
 must not have to do a timezone conversion to find out whether they are on the same day --
@@ -50,6 +53,7 @@ RECORD_SQL = """
            p.mark_integrity,
            p.mark_integrity_reason,
            p.b2_cut_alerted_at,
+           p.cut_status,
            COALESCE((SELECT SUM(c.realized) FROM position_lot_closures c
                       WHERE c.position_id = p.position_id), 0)      AS realized_pnl
       FROM unified_positions p
@@ -99,8 +103,10 @@ async def record(
     pool = await get_postgres_client()
     async with pool.acquire() as conn:
         rows = [dict(r) for r in await conn.fetch(RECORD_SQL, ticker)]
+        from services.b2_cut_record import stored, words
         from services.open_quantity import stamp_open_quantity
         await stamp_open_quantity(conn, rows)
+        records = await stored(conn, [r["position_id"] for r in rows])
 
     from models.b2_cut_alert import (ALERT_FIRST_DEPLOY_UTC, alert_first_deploy_session,
                                      cut_session, is_in_scope)
@@ -108,6 +114,8 @@ async def record(
     out = []
     for r in rows:
         cut = cut_session(r.get("entry_date"))
+        rec = records.get(r["position_id"])
+        gated = r if rec is None or rec.get("mark_as_of") is None else rec
         out.append({
             "position_id": r["position_id"],
             "ticker": r["ticker"],
@@ -119,11 +127,17 @@ async def record(
             "entry_date": r["entry_date"].isoformat() if r.get("entry_date") else None,
             "cut_session": cut.isoformat() if cut else None,
             # THE GATED MARK and its stamp -- what R-IV.1001(d) asks for.
-            "mark": str(r["mark"]) if r.get("mark") is not None else None,
-            "mark_as_of": _stamp(r.get("mark_as_of")),
-            "mark_integrity": r.get("mark_integrity"),
-            "mark_integrity_reason": r.get("mark_integrity_reason"),
+            "mark": str(gated["mark"]) if gated.get("mark") is not None else None,
+            "mark_as_of": _stamp(gated.get("mark_as_of")),
+            "mark_integrity": gated.get("mark_integrity"),
+            "mark_integrity_reason": gated.get("mark_integrity_reason"),
             "b2_cut_alerted_at": _stamp(r.get("b2_cut_alerted_at")),
+            # The verdict, once: the readers' word, the job's own, and what it was taken on.
+            **words(rec, r.get("cut_status")),
+            "verdict": None if rec is None else {
+                "verdict": rec["verdict"], "reason": rec.get("reason"), "decided_at": _stamp(rec.get("decided_at")),
+                "cut_pnl": str(rec["cut_pnl"]) if rec.get("cut_pnl") is not None else None,
+                "total_pnl": str(rec["total_pnl"]) if rec.get("total_pnl") is not None else None},
             # Reported beside the mark and consulted for no verdict (TA-161).
             "unrealized_pnl": (str(r["unrealized_pnl"])
                                if r.get("unrealized_pnl") is not None else None),

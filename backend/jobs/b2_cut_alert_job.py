@@ -19,6 +19,11 @@ would never arrive. Phase 1's Hermes rule, for the same reason.
 
 **It never closes anything.** The alert is a prompt; the decision module is asserted not to call
 any execution path, and this file only ever writes the flag column.
+
+**IT DECIDES ONCE (R-IV.1665(e)2).** The first final verdict of a row is stored with its gated mark
+(services/b2_cut_record.py) and the row is not judged again: no new mark is read for it and nothing is
+written over the old one. The alert follows the STORED verdict, so a failed push is sent again without
+a new judgement, and a verdict that could not be stored is not alerted on.
 """
 from __future__ import annotations
 
@@ -95,6 +100,11 @@ SELECT p.position_id,
        p.long_strike,
        p.short_strike,
        p.b2_cut_alerted_at,
+       -- R-IV.1665(e)2: what a row that was sold before its cut is known by.
+       p.cut_status,
+       p.created_at,
+       (SELECT MAX(c.trade_date) FROM position_lot_closures c
+         WHERE c.position_id = p.position_id)                       AS last_sold,
        COALESCE((SELECT SUM(c.realized) FROM position_lot_closures c
                   WHERE c.position_id = p.position_id), 0)          AS realized_pnl
   FROM unified_positions p
@@ -238,9 +248,35 @@ def is_enabled() -> bool:
     return (os.getenv(FLAG) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _from_record(record: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """The stored verdict in the shape `decide` returns, with the row's alert history beside it."""
+    cut = record.get("cut_session")
+    text = lambda v: None if v is None else str(v)                                   # noqa: E731
+    return {"verdict": record["verdict"], "cut_session": cut.isoformat() if hasattr(cut, "isoformat") else cut,
+            "total_pnl": text(record.get("total_pnl")), "cut_pnl": text(record.get("cut_pnl")), "reason": record.get("reason") or "",
+            "mark": record.get("mark"), "mark_as_of": record.get("mark_as_of"), "mark_integrity": record.get("mark_integrity"),
+            "mark_integrity_reason": record.get("mark_integrity_reason"), "pnl_divergence": None, "workings": None,
+            "decided_at": record.get("decided_at"), "already_alerted": bool(row.get("b2_cut_alerted_at")),
+            "b2_cut_alerted_at": row.get("b2_cut_alerted_at"), "position_id": row.get("position_id"), "ticker": row.get("ticker")}
+
+
+async def _keep(pool, verdict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Store a final verdict; the one that stands, or None when it could not be written."""
+    from services.b2_cut_record import store
+    try:
+        async with pool.acquire() as conn:
+            return await store(conn, verdict)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.error("[b2.cut_alert] the verdict of %s could not be stored: %s — it is not alerted on, and the next "
+                     "pass decides again", verdict.get("position_id"), type(exc).__name__)
+        return None
+
+
 async def evaluate(now: Optional[datetime] = None, *, pool=None) -> List[Dict[str, Any]]:
-    """Every B2 row's verdict. NEVER RAISES. Read-only; writes nothing."""
-    from models.b2_cut_alert import decide, is_in_scope
+    """Every open B2 row's verdict: the stored one where there is one, else today's judgement. NEVER
+    RAISES. Writes the mark it reads and each final verdict, once."""
+    from models.b2_cut_alert import CLOSED_BEFORE_CUT, closed_before_cut, cut_session, decide, is_in_scope
+    from services import b2_cut_record
 
     now = now or datetime.now(ET)
     out: List[Dict[str, Any]] = []
@@ -251,16 +287,27 @@ async def evaluate(now: Optional[datetime] = None, *, pool=None) -> List[Dict[st
         async with pool.acquire() as conn:
             await conn.execute(DDL_FLAG)
             await conn.execute(DDL_MARK)
+            await conn.execute(b2_cut_record.DDL)
             rows = [dict(r) for r in await conn.fetch(SELECT_SQL)]
             # The one author for "what is still open", one lot query for the whole list.
             from services.open_quantity import stamp_open_quantity
             await stamp_open_quantity(conn, rows)
+            records = await b2_cut_record.stored(conn, [r.get("position_id") for r in rows])
     except Exception as exc:                                        # noqa: BLE001
         logger.error("[b2.cut_alert] could not read positions: %s", exc)
         return out
 
     for row in rows:
+        record = records.get(row.get("position_id"))
+        if record is None and closed_before_cut(row):
+            cut = cut_session(row.get("entry_date"))
+            await _keep(pool, {"position_id": row["position_id"], "verdict": CLOSED_BEFORE_CUT, "cut_session": cut,
+                               "reason": "sold out on %s, before the cut at the close of %s" % (row.get("last_sold"), cut)})
+            continue
         if not is_in_scope(row):
+            continue
+        if record is not None:
+            out.append(_from_record(record, row))                   # decided: no mark is read, nothing is written
             continue
         # TA-152: the alert reads its OWN mark, now, and stores it before deciding on it.
         fresh = await read_mark_now(row)
@@ -295,6 +342,12 @@ async def evaluate(now: Optional[datetime] = None, *, pool=None) -> List[Dict[st
         verdict["mark_integrity_reason"] = fresh["mark_integrity_reason"]
         verdict["position_id"] = row.get("position_id")
         verdict["ticker"] = row.get("ticker")
+        if verdict["verdict"] in b2_cut_record.FINAL:
+            kept = await _keep(pool, verdict)
+            if kept is None:
+                verdict["not_stored"] = True
+            elif kept["verdict"] != verdict["verdict"] or kept.get("mark_as_of") != verdict.get("mark_as_of"):
+                verdict = _from_record(kept, row)                   # another pass was first: its verdict stands
         out.append(verdict)
     return out
 
@@ -345,6 +398,8 @@ async def run(now: Optional[datetime] = None, *, pool=None) -> Dict[str, Any]:
         # keeps its verdict and is simply not alerted again -- it fires once.
         if v["verdict"] != NOT_PROFITABLE:
             continue
+        if v.get("not_stored"):
+            continue                                                # logged where it failed; the next pass decides
         if v.get("already_alerted"):
             logger.info("[b2.cut_alert] %s (%s) is %s but was already alerted at %s; "
                         "not alerting again", v.get("ticker"), v.get("position_id"),

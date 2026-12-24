@@ -81,9 +81,15 @@ DESCRIPTION = (
     "a reader cites the hub's own sentence back as recorded provenance.\n\n"
     "**THE OWED COLUMNS, served STORED and uninterpreted** (R-IV.1043(e)): `sleeve_reason` (the "
     "third axis's basis — it has one now, R-IV.1041(e)), `orientation_at_entry` (+1/−1, which "
-    "the B2 cut reads in preference to any whitelist), `x4_result`, `cut_due` (a date) and "
-    "`cut_status`. All nullable and none written by the build lane, so a null means NOT "
-    "RECORDED and nothing more.\n\n"
+    "the B2 cut reads in preference to any whitelist), `x4_result` and `cut_due` (a date). All "
+    "nullable and none written by the build lane, so a null means NOT RECORDED and nothing "
+    "more.\n\n"
+    "**`cut_status`: THE B2 CUT IS DECIDED ONCE** (R-IV.1665). Where the job has decided, it is "
+    "the stored verdict in the typed words: PASSED, TRIGGERED, STRUCTURAL_EXPIRY_STOPPED or "
+    "CLOSED_BEFORE_CUT, with the job's own word in `cut_verdict` and the moment in "
+    "`cut_decided_at`. It never changes after that, whatever the position does next. Where "
+    "`cut_verdict` is null the job has decided nothing, and `cut_status` is the value typed by "
+    "POSITIONS, or null for NOT RECORDED.\n\n"
     "**`leverage_factor`: NEGATIVE MEANS INVERSE, and a NULL IS NOT 1x.** POSITIONS owns these "
     "figures. `leverage_factor_recorded` is served beside it precisely so an unrecorded −3x row "
     "cannot be quietly read as unlevered, which would understate its risk threefold. Do not "
@@ -342,7 +348,11 @@ def _build_position(row: Dict[str, Any]) -> Dict[str, Any]:
         # non-null `cut_due` appeared: `_row_to_dict` has always stringified dates before this
         # code sees them. See `_iso_day` for why it accepts three input shapes.
         "cut_due": _iso_day(row.get("cut_due")),
+        # R-IV.1665(e)2: the job's stored verdict in the typed words where it has decided, else the typed
+        # value; the job's own word and the moment beside it.
         "cut_status": row.get("cut_status"),
+        "cut_verdict": row.get("cut_verdict"),
+        "cut_decided_at": row.get("cut_decided_at"),
         # R-IV.1052(e)(c)4: NEGATIVE means inverse (TSLQ -2, SRTY -3, SOXS -3). A null is
         # "not recorded", NEVER 1x -- the companion flag exists so a reader cannot quietly
         # treat an unrecorded -3x row as unlevered and understate its risk threefold.

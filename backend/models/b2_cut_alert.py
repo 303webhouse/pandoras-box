@@ -56,6 +56,9 @@ EXPIRY_STOPPED = "EXPIRY_STOPPED"
 CUT_SESSION_PRECEDES_DEPLOY = "CUT_SESSION_PRECEDES_DEPLOY"
 NOT_PROFITABLE = "NOT_PROFITABLE"
 PROFITABLE = "PROFITABLE"
+#: R-IV.1665(e)2. The job's word for a row that was gone before its cut came. `decide()` never returns
+#: it: there is nothing to judge.
+CLOSED_BEFORE_CUT = "CLOSED_BEFORE_CUT"
 #: NOT_EVALUABLE is DISTINCT FROM UNDETERMINED on purpose: UNDETERMINED means the inputs were
 #: not good enough THIS run and the row should be retried; NOT_EVALUABLE means the row cannot
 #: be evaluated under this definition at all, so retrying it every day is noise.
@@ -623,6 +626,26 @@ def decide(row: Dict[str, Any], *, now: Optional[datetime] = None) -> Dict[str, 
                          "the 3rd session (%s) — flat is not profitable"
                          % (pnl, workings.get("mark_gated"), cut))
     return out
+
+
+#: Rows logged before this keep the word that was typed for them (R-IV.1665(e)2).
+CUT_ONCE_SINCE = date(2026, 12, 28)
+
+
+def closed_before_cut(row: Dict[str, Any]) -> bool:
+    """Was this row sold out before its cut session closed? Only from what the lots say.
+
+    Nothing may be held any more (`open_quantity` exactly zero; None is unknown), the last sale must have a
+    trade date, and that date must not be after the cut session. A row with a typed word, or one logged
+    before CUT_ONCE_SINCE, is left alone: its history was written by hand."""
+    if (row.get("bucket") or "").strip().upper() != BUCKET or row.get("cut_status"):
+        return False
+    logged = _as_date(row.get("created_at"))
+    held, last = _decimal(row.get("open_quantity")), _as_date(row.get("last_sold"))
+    cut = cut_session(row.get("entry_date"))
+    if logged is None or logged < CUT_ONCE_SINCE or held is None or held != 0 or last is None or cut is None:
+        return False
+    return last <= cut
 
 
 def session_date_et(now: Optional[datetime] = None) -> date:

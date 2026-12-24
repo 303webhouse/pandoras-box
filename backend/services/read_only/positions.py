@@ -92,6 +92,9 @@ async def list_positions(
         async with pool.acquire() as conn:
             lots = await fetch_lots_by_position(
                 conn, [r.get("position_id") for r in rows])
+            # R-IV.1665(e)2: the B2 cut's stored verdict, in the words cut_status is read in.
+            from services import b2_cut_record
+            await b2_cut_record.stamp(conn, out)
         attach_economics(out, lots)
         # R-IV.599(e)2: the exit block, from gap 3's fields plus the stop_loss column. Served on
         # every row so the page has one place to look, and `written` so it has one thing to test
