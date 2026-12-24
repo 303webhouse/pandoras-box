@@ -465,6 +465,25 @@ def test_a_match_without_d_is_never_purge_ready(root, monkeypatch):
     assert st["ready"] == [] and st["MATCH_NO_DRIVE"] == 3 and st["MATCH"] == 0
 
 
+def test_a_day_checked_while_the_drive_was_away_is_checked_again_when_it_is_back(root, monkeypatch, tmp_path):
+    """2026-12-24: the drive was unplugged and 979 days were re-checked without it."""
+    db, quiet = _archived(root, monkeypatch), (lambda *a: None)
+    _c, tally = da.recheck(db, root, "rc", None, now=_night, say=quiet)
+    assert tally["MATCH"] == 3 and da.purge_status(root, now=_night)["t_test"]["ready"] == []
+    _c, tally = da.recheck(db, root, "rc2", None, now=_night, say=quiet)
+    assert sum(tally.values()) == 0                                # still away: nothing to gain by looking again
+    drive = tmp_path / "D"
+    _copy_to_drive(root, drive)
+    _c, tally = da.recheck(db, root, "rc3", str(drive), now=_night, say=quiet)
+    assert tally["MATCH"] == 3
+    st = da.purge_status(root, now=_night)["t_test"]
+    assert len(st["ready"]) == 3 and st["MATCH_NO_DRIVE"] == 0
+    _c, tally = da.recheck(db, root, "rc4", str(drive), now=_night, say=quiet)
+    assert sum(tally.values()) == 0                                # and only once
+    rows = da.read_tsv(os.path.join(root, "rechecks.tsv"))
+    assert [r["drive"] for r in rows] == ["-"] * 3 + ["ok"] * 3    # the record keeps both
+
+
 def test_a_day_archived_again_waits_for_its_own_recheck(root, monkeypatch):
     db = _archived(root, monkeypatch)
     da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)

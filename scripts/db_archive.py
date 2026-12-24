@@ -758,11 +758,16 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
             clock=_time.monotonic) -> Tuple[int, dict]:
     """Re-check every VERIFIED day written at least RECHECK_AFTER_DAYS ago and not yet re-checked
     since it was written. With `minutes`, stops before the next day once the budget is spent;
-    `due_left` counts the due days not reached (the next night starts with them)."""
+    `due_left` counts the due days not reached (the next night starts with them).
+
+    A day re-checked while D: was away is due again once D: is back: its second copy has not been
+    looked at. On 2026-12-24 the drive was unplugged and 979 days were checked without it; counted
+    as done, none of them could ever have become purge-ready."""
     t0 = clock()
     cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
     done = {(r["table"], r["day"], r["archived_utc"])
-            for r in read_tsv(os.path.join(root, "rechecks.tsv"))}
+            for r in read_tsv(os.path.join(root, "rechecks.tsv"))
+            if r.get("drive") != "-" or not drive_root}
     tally = dict.fromkeys(RECHECK_STATUSES, 0)
     tally["due_left"] = 0
     due = [(k, r) for k, r in sorted(_latest_verified(root).items())
