@@ -7838,8 +7838,13 @@
     window.addEventListener('hashchange', onHash);
     onHash();
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
+  // R-IV.1652: this file is deferred since build 32, and a deferred file runs with the page already
+  // "interactive", so boot() ran HERE, halfway through the file: when the grid library (another
+  // company's server) did not come, it threw, the rest of this file never ran, and BOOK, further
+  // down, could not open. DOMContentLoaded comes after every deferred file, so boot waits for it, as
+  // it did before.
+  if (document.readyState === 'complete') start();
+  else document.addEventListener('DOMContentLoaded', start);
 })();
 
 /* Positions panel, R-IV.509, LIVE since R-IV.697 (the "mock data only" this line used to say stopped

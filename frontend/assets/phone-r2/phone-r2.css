@@ -3,6 +3,14 @@
    phone stack or phone-v2. Sizes and colours are the drawings' (rulings\phone-r2\*.html), at
    360 x 740: nothing under 11 px, tap targets 44 px (R-IV.1638(d)2). */
 
+/* R-IV.1652: this look's letters come from our own server, so the four words and the name do not wait
+   for Google's. Orbit, Copyright 2022 The Orbit Project Authors, SIL Open Font License 1.1
+   (orbit-LICENSE.txt beside it); the Latin part only, unchanged. */
+@font-face {
+  font-family: 'Orbit'; font-style: normal; font-weight: 400; font-display: swap;
+  src: url('/assets/phone-r2/orbit-latin.woff2') format('woff2');
+}
+
 #r2 { display: none; }
 html.r2-on.pp-open #r2 { display: none !important; }
 /* R-IV.1648(h)17: BOOK is the page's own Positions panel. The desktop's header above it (128 px of

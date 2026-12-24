@@ -28,28 +28,38 @@
         var next = ask !== 'old' && ask !== 'mock';
         function pre(href, as) {
           var l = document.createElement('link'); l.rel = 'preload'; l.as = as; l.href = href;
+          if (as === 'font') { l.type = 'font/woff2'; l.crossOrigin = 'anonymous'; }
           document.head.appendChild(l);
         }
-        pre(next ? '/assets/phone-r2/phone-r2.css?v=3' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
-        pre(next ? '/assets/phone-r2/phone-r2.js?v=4' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        pre(next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=5' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        if (!next) return;
+        /* R-IV.1652: the look's own copy of its letters, and Home's first answer, asked for at the same
+           moment as the look itself. phone-r2.js uses this answer once, then reads Home as always. */
+        pre('/assets/phone-r2/orbit-latin.woff2', 'font');
+        try {
+          window.pv2FirstHomeAt = Date.now();
+          window.pv2FirstHome = fetch('/api/phone/home', { credentials: 'same-origin', cache: 'no-store' });
+          window.pv2FirstHome.catch(function () {});
+        } catch (_) {}
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Orbit&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack.min.css">
-    <link rel="stylesheet" href="/v2.css?v=75">
+    <link href="https://fonts.googleapis.com/css2?family=Orbit&display=swap" rel="stylesheet" media="(min-width: 769px)" data-desk>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack.min.css" media="(min-width: 769px)" data-desk>
+    <link rel="stylesheet" href="/v2.css?v=75" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1369: the cleaned Regime pop-out, BOOK and CROWD. Its own file, loaded by this
          page only and AFTER v2.css, so the three pages that pin v2.css are not moved. -->
-    <link rel="stylesheet" href="/assets/agora-clean.css?v=1">
+    <link rel="stylesheet" href="/assets/agora-clean.css?v=1" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1382: the redesigned Positions panel, scoped under .pp-panel.pq. -->
-    <link rel="stylesheet" href="/assets/positions-clean.css?v=3">
+    <link rel="stylesheet" href="/assets/positions-clean.css?v=3" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1431: B9 global markets, live. Fills #b9-mount in the Regime pop-out (R-IV.1432(d)). -->
-    <link rel="stylesheet" href="/assets/b9/b9_live.css?v=4">
+    <link rel="stylesheet" href="/assets/b9/b9_live.css?v=4" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1461(f)5: the Event Strip's earnings chips. Its own file, this page only. -->
-    <link rel="stylesheet" href="/assets/event-strip-earn.css?v=2">
+    <link rel="stylesheet" href="/assets/event-strip-earn.css?v=2" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1461(g): the honest-label additions (NARROW/BROAD chip, scope notes). This page only. -->
-    <link rel="stylesheet" href="/assets/honest-labels.css?v=1">
+    <link rel="stylesheet" href="/assets/honest-labels.css?v=1" media="(min-width: 769px)" data-desk>
     <!-- T1.5 — PWA. /app is the surface Nick actually installs, but the manifest was
          linked only from the legacy pages, so Add to Home Screen from here produced an
          unnamed, icon-less shortcut with no standalone display. No service worker in
@@ -60,6 +70,37 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Pandora">
     <meta name="theme-color" content="#050810">
+    <script>
+      /* R-IV.1652: NOTHING OF THE DESKTOP'S HOLDS UP THE PHONE'S FIRST PICTURE, and no outside site can.
+         A browser draws nothing until the stylesheets in the head have come, and two of the eight above
+         come from other companies' servers; with those slow, the phone stayed blank. So all eight say
+         "wider windows" (media, data-desk) and this script decides:
+           wide windows: they already matched, so they held the page as before; now they apply always;
+           the new look on a phone: they apply right after Home's first answer (phone-r2.js calls
+             pv2DeskStyles), when BOOK's address is opened, or after eight seconds whatever happens;
+           Classic, ?phone=old and ?phone=mock on a phone: at once, and the page stays hidden until
+             v2.css is in, so it is never shown unstyled. */
+      (function () {
+        var desk = document.querySelectorAll('link[data-desk]'), root = document.documentElement;
+        function apply() { for (var i = 0; i < desk.length; i++) if (desk[i].media !== 'all') desk[i].media = 'all'; }
+        function show() { root.classList.remove('pv2-wait'); }
+        window.pv2DeskStyles = function () { apply(); show(); };
+        if (!window.matchMedia('(max-width: 768px)').matches) { apply(); return; }
+        root.classList.add('pv2-wait');
+        var ask = new URLSearchParams(location.search).get('phone');
+        if (!window.pv2PhoneHeld() || ask === 'old' || ask === 'mock') {
+          apply();
+          var main = document.querySelector('link[data-desk][href^="/v2.css"]');
+          if (!main || main.sheet) show();
+          else { main.addEventListener('load', show); main.addEventListener('error', show); setTimeout(show, 3000); }
+          return;
+        }
+        if (/^#positions/.test(location.hash)) { window.pv2DeskStyles(); return; }
+        window.addEventListener('hashchange', window.pv2DeskStyles);
+        setTimeout(window.pv2DeskStyles, 8000);
+      })();
+    </script>
+    <style>html.pv2-wait, html.pv2-wait body { background: #050810; } html.pv2-wait body > :not(#r2) { visibility: hidden; }</style>
 </head>
 <body>
     <header class="v2-topbar">
@@ -425,7 +466,7 @@
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
     <script defer src="/assets/agora-quotes.js?v=3"></script>
-    <script defer src="/v2.js?v=132"></script>
+    <script defer src="/v2.js?v=133"></script>
     <script defer src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
@@ -496,10 +537,10 @@
              and stored nowhere, kept for two weeks; ?phone=mock is that look's own test page. */
           var next = q !== 'old' && q !== 'mock';
           var l = document.createElement('link'); l.rel = 'stylesheet';
-          l.href = next ? '/assets/phone-r2/phone-r2.css?v=3' : '/assets/phone-v2/phone-v2.css?v=11';
+          l.href = next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=4' : '/assets/phone-v2/phone-v2.js?v=20';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=5' : '/assets/phone-v2/phone-v2.js?v=20';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

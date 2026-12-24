@@ -1097,7 +1097,14 @@
 
   function getJson(u) {
     var f = window.__v2 && window.__v2.apiFetch;
-    return (f ? f(u) : fetch(u, { credentials: 'same-origin', cache: 'no-store' })).then(function (r) {
+    /* R-IV.1652: the page's head asked for Home's first answer before this script had arrived. It is
+       used once, and not at all when the page sat in the background and the answer is old by now. */
+    var first = null;
+    if (u === '/api/phone/home' && window.pv2FirstHome) {
+      if (Date.now() - window.pv2FirstHomeAt < HOME_MS) first = window.pv2FirstHome;
+      window.pv2FirstHome = null;
+    }
+    return (first || (f ? f(u) : fetch(u, { credentials: 'same-origin', cache: 'no-store' }))).then(function (r) {
       if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
       return r.json();
     });
@@ -1177,14 +1184,21 @@
     dot.style.background = s > (regular ? 180 : 1200) ? AMBER : LIME;
   }
 
+  /* R-IV.1652: the desktop's stylesheets (BOOK and the sign-in window use them) wait for Home's first
+     answer, good or bad, and apply once the screen has been drawn. */
+  function deskStyles() {
+    if (!window.pv2DeskStyles) return;
+    requestAnimationFrame(function () { setTimeout(window.pv2DeskStyles, 0); });
+  }
   function readHome() {
     if (document.hidden || !document.documentElement.classList.contains('r2-on')) return;
     /* (b)3: "warming" or an error keeps the last good answer on the screen; its age keeps counting. */
     getJson('/api/phone/home').then(function (d) {
+      deskStyles();
       if (!has(d) || d.state !== 'ok') { paintHeader(); return; }
       live.home = d; paintHome();
       if (index === 3 || index === 4) paintScreen(index);      // both compare dates with last_session
-    }, function () { paintHeader(); });
+    }, function () { deskStyles(); paintHeader(); });
   }
   function readScreen(n, force) {
     var name = SCREENS[n];
@@ -1287,6 +1301,10 @@
       if (!document.documentElement.classList.contains('pp-open')) { width = 0; realign(); }
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
+    /* The four words are fitted by width, so they are fitted again when their letters arrive. */
+    if (document.fonts && document.fonts.load) {
+      document.fonts.load("20px 'Orbit'").then(function () { if (live.home) fitWords(screenEl(0)); }, function () {});
+    }
     setInterval(readHome, HOME_MS);
     setInterval(function () { if (index) readScreen(index, false); }, 15000);
     setInterval(function () { if (!document.hidden && live.home) paintHeader(); }, 5000);
