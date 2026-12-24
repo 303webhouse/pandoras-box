@@ -53,6 +53,8 @@ TTL: Dict[str, float] = {
     "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120, "tide_rows": 120,
     # VOL (build 35): EXIT COST every five minutes; the list and PUT MARKUP are settled reads.
     "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,      # vol_exit: see ttl_for (hourly outside the session)
+    # R-IV.1646(d): the once-a-day closes (held in memory, fetched when due) and the stored tide.
+    "daily": 300, "tide_last": 900,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -404,12 +406,32 @@ def vix_tile(fp, err, now) -> Dict[str, Any]:
                      if word else None}
 
 
-def ten_year_tile(yc, err, now) -> Dict[str, Any]:
+def _behind(as_of, now: datetime) -> bool:
+    """Is a dated daily figure older than the newest settled session?"""
+    try:
+        from stable_engine.market_calendar import last_settled_session
+        return str(as_of)[:10] < last_settled_session(now).isoformat()
+    except Exception:                                               # noqa: BLE001
+        return False
+
+
+def ten_year_tile(yc, err, now, live: Optional[dict] = None) -> Dict[str, Any]:
+    """R-IV.1646(d): the LIVE 10-year (phone_daily.live_yield) when there is one. FRED's daily
+    figure is the fallback, and it is `stale` once it is older than the last settled session."""
     t10 = next((t for t in (yc or {}).get("tenors") or [] if (t or {}).get("tenor") == "10Y"), None)
+    bars = ((((yc or {}).get("intraday") or {}).get("tenors") or {}).get("10Y") or {}).get("bars") or []
+    if live and _f(live.get("pct")) is not None:
+        return {"state": live["state"], "name": "10-year yield", "symbol": "^TNX",
+                "last": _f(live["pct"]), "unit": "%", "change_bp": _f(live.get("change_bp")),
+                "pct": None, "approx": bool(live.get("approx")),
+                "from": "the last yield, carried by the note future" if live.get("approx")
+                        else "the prior day's close",
+                "spark": spark(bars, key="pct"), "as_of": live.get("as_of"),
+                "minutes_late": _age_min(live.get("as_of"), now)}
     if not t10 or _f(t10.get("level_pct")) is None:
         return no_reading(err or "the yield curve has no 10Y reading", name="10-year yield")
-    bars = ((((yc or {}).get("intraday") or {}).get("tenors") or {}).get("10Y") or {}).get("bars") or []
-    return {"state": OK, "name": "10-year yield", "symbol": t10.get("series") or "DGS10",
+    return {"state": STALE if _behind(t10.get("as_of"), now) else OK,
+            "name": "10-year yield", "symbol": t10.get("series") or "DGS10",
             "last": _f(t10["level_pct"]), "unit": "%", "change_bp": _f(t10.get("change_bp")),
             "pct": None, "from": "the prior FRED observation (%s)" % t10.get("as_of"),
             "spark": spark(bars, key="pct"), "as_of": t10.get("as_of"),
@@ -524,7 +546,8 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
         index_tile("Nasdaq", "QQQ", "NQ=F", ix, fut, ol, now),
         index_tile("Russell", "IWM", "RTY=F", ix, fut, ol, now),
         vix_tile(src.get("premium"), errs.get("premium"), now),
-        ten_year_tile(src.get("yields"), errs.get("yields"), now),
+        ten_year_tile(src.get("yields"), errs.get("yields"), now,
+                      (src.get("live_yields") or {}).get("10Y")),
         dxy_tile(src.get("fx"), errs.get("fx"), now),
         _tile_from_future("Crude", _fut_row(fut, "CL=F"), fut, now),
         _tile_from_future("Gold", _fut_row(fut, "GC=F"), fut, now,
@@ -658,7 +681,7 @@ def next_block(macro: Optional[list], err: Optional[str], now: datetime) -> Dict
         d = ev.get("date")
         if not isinstance(d, date) or d < today:
             continue
-        label, _kind = es.classify_macro(ev.get("name", ""))
+        label = ev.get("label") or es.classify_macro(ev.get("name", ""))[0]
         if label:
             events.append((d, label))
     events.sort()
@@ -765,7 +788,27 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
             out["rates"] = rs.rates_block(series, move=None)
         except Exception as exc:                                    # noqa: BLE001
             out["rates"] = {"available": False, "reason": type(exc).__name__}
+        try:                                                        # R-IV.1646(d): RATES' small bars
+            from stable_engine import phone_daily as pd_
+            out["moves"] = pd_.fred_moves(await asyncio.to_thread(pd_.fred_now))
+        except Exception as exc:                                    # noqa: BLE001
+            out["moves"] = {}
+            logger.warning("[phone_home] fred moves failed: %s", type(exc).__name__)
         return out
+
+    async def _daily():
+        """R-IV.1646(d): the once-a-day closes behind SECTORS, RATES and the 10-year."""
+        from stable_engine import phone_daily as pd_
+        if pd_.refresh_due(_now()):
+            await asyncio.to_thread(pd_.fetch)
+        return {"closes": pd_.closes()}
+
+    async def _tide_last():
+        from database.postgres_client import get_postgres_client
+        from stable_engine import phone_daily as pd_
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            return pd_.stored_tide(await conn.fetch(pd_.TIDE_SQL))
 
     async def _levels_in():
         from database.postgres_client import get_postgres_client
@@ -835,10 +878,17 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         return card
 
     async def _macro():
-        rows, err = await event_strip._macro()
-        if err:
+        """R-IV.1646(d): the hub's own calendar files first, then whatever the vendor's calendar
+        adds. The vendor alone left NEXT with no reports at all on 2026-12-24."""
+        from stable_engine import phone_daily as pd_
+        try:
+            rows, err = await event_strip._macro()
+        except Exception as exc:                                    # noqa: BLE001
+            rows, err = [], type(exc).__name__
+        out = pd_.merge_events(await asyncio.to_thread(pd_.own_calendar), rows)
+        if not out and err:
             raise RuntimeError(err)
-        return rows
+        return out
 
     return {
         "index_strip": stable.get_index_strip,
@@ -866,6 +916,8 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "vol_exit": _vol_exit,
         "vol_cd": _vol_cd,
         "vol_markup": _vol_markup,
+        "daily": _daily,
+        "tide_last": _tide_last,
     }
 
 
@@ -907,6 +959,18 @@ async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tup
     return data, err
 
 
+def _live_yields(src: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+    """The live 10-year, 30-year and 5-year, once a build, for Home, RATES and the alarm alike."""
+    from stable_engine import phone_daily as pd_
+    try:
+        return pd_.live_yields(src.get("yields"), (src.get("daily") or {}).get("closes") or {}, now,
+                               regular=_session_state(src.get("index_strip")) == "regular",
+                               note=_fut_row(src.get("futures"), pd_.ZN))
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[phone_home] live yields failed: %s", type(exc).__name__)
+        return {}
+
+
 async def build(now: Optional[datetime] = None, sources=None) -> Dict[str, Any]:
     started = time.perf_counter()
     now = now or _now()
@@ -916,6 +980,7 @@ async def build(now: Optional[datetime] = None, sources=None) -> Dict[str, Any]:
     got = await asyncio.gather(*(_read(n, srcs[n], mono) for n in names))
     src = {n: g[0] for n, g in zip(names, got)}
     errs = {n: g[1] for n, g in zip(names, got)}
+    src["live_yields"] = _live_yields(src, now)
     payload = {
         "state": "ok", "version": VERSION, "built_at": now.isoformat(),
         "session": _session_state(src.get("index_strip")),
@@ -966,7 +1031,8 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
         payload["next"]["dates"] = ps.next_dates(payload["next"], now)[:2]
         screens = {
             "futures": ps.futures_screen(src, now),
-            "flow": ps.flow_screen(payload["tape"], src.get("tide_rows")),
+            "flow": ps.flow_screen(payload["tape"], src.get("tide_rows"), src.get("tide_last"),
+                                   regular=regular, today=today),
             "sectors": ps.sectors_screen(src, payload["tape"]),
             "rates": ps.rates_screen(src, payload["tiles"]),
             "vol": ps.vol_screen(src, payload["calls"], now),

@@ -117,15 +117,31 @@ def hold_tide(src, today: date) -> None:
     _tide_day["last_as_of"] = td.get("as_of")
 
 
-def flow_screen(home_tape: Dict[str, Any], tide_rows: Optional[List[dict]] = None) -> Dict[str, Any]:
+def flow_screen(home_tape: Dict[str, Any], tide_rows: Optional[List[dict]] = None,
+                stored: Optional[Dict[str, Any]] = None, *, regular: bool = True,
+                today: Optional[date] = None) -> Dict[str, Any]:
+    """TIDE and WHO MOVES THE TIDE. `stored` is the newest session's readings from the hub's own
+    table (R-IV.1646(d)): outside the session it is that session's close, marked closed; inside it,
+    it is the day so far when memory holds less of it, which is what a restart leaves."""
     tide = dict((home_tape or {}).get("tide") or _nr("no tide reading"))
-    if tide.get("state") == OK:
-        tide["calls"] = _thin(_tide_day["calls"], TIDE_POINTS)
-        tide["puts"] = _thin(_tide_day["puts"], TIDE_POINTS)
+    calls, puts = _tide_day["calls"], _tide_day["puts"]
+    if tide.get("state") in (OK, STALE):
+        if stored and today is not None and stored.get("day") == today.isoformat() \
+                and len(stored["calls"]) > len(calls):
+            calls, puts = stored["calls"] + calls[-1:], stored["puts"] + puts[-1:]
+        tide["calls"], tide["puts"] = _thin(calls, TIDE_POINTS), _thin(puts, TIDE_POINTS)
         tide.pop("net_means", None)
+    elif tide.get("state") == CLOSED and stored:
+        from stable_engine.phone_home import tide_word
+        nc, np_ = stored["net_call"], stored["net_put"]
+        tide = {"state": CLOSED, "word": tide_word(nc, np_), "net": round(nc - np_),
+                "calls": _thin(stored["calls"], TIDE_POINTS), "puts": _thin(stored["puts"], TIDE_POINTS),
+                "as_of": stored["as_of"], "day": stored["day"]}
     out = {"tide": tide}
     mv = movers_block(tide_rows)
     if mv is not None:
+        if not regular:
+            mv["state"] = CLOSED
         out["movers"] = mv
     return out
 
@@ -163,14 +179,23 @@ def breadth_block(src) -> Dict[str, Any]:
 
 
 def sectors_screen(src, home_tape) -> Dict[str, Any]:
+    from stable_engine import phone_daily as pd_
     sec = (home_tape or {}).get("sectors") or {}
+    held = (src.get("daily") or {}).get("closes") or {}
+    side = pd_.vs_spy(held) if held else {}
     if sec.get("state") == OK:
-        today = {"state": OK, "spy": {"pct": sec.get("spy")},
-                 "rows": [{"symbol": r["symbol"], "pct": r["pct"], "vs_spy_20d": None}
+        # Outside the session these are the last session's moves: said, not implied.
+        today = {"state": OK if _session(src) == "regular" else CLOSED, "spy": {"pct": sec.get("spy")},
+                 "rows": [{"symbol": r["symbol"], "pct": r["pct"],
+                           "vs_spy_20d": (side.get(r["symbol"]) or {}).get("side")}
                           for r in sec.get("rows") or []], "as_of": sec.get("as_of")}
     else:
         today = {"state": sec.get("state_hint") or sec.get("state") or NO_READING}
     out = {"today": today, "above": breadth_block(src)}
+    held_leads = pd_.leads(held) if held else []
+    if held_leads:
+        out["leads"] = {"state": OK, "rows": held_leads}
+        return out
     lead = ((src.get("sections") or {}).get("leadership") or {})
     if lead.get("available"):
         rows = [{"key": LEADS[r["name"]], "value": _f(r.get("change_pct"))}
@@ -183,23 +208,38 @@ def sectors_screen(src, home_tape) -> Dict[str, Any]:
 # ── RATES ────────────────────────────────────────────────────────────────────────────────────
 
 def rates_screen(src, tiles) -> Dict[str, Any]:
+    from stable_engine import phone_daily as pd_
     yc = src.get("yields") or {}
     by = {t.get("tenor"): t for t in yc.get("tenors") or []}
-    intr = ((yc.get("intraday") or {}).get("tenors") or {})
+    live = src.get("live_yields") or {}
+    held = (src.get("daily") or {}).get("closes") or {}
+    size = pd_.sizes(held) if held else {}
+    secs = src.get("sections") or {}
+    moves = secs.get("moves") or {}
 
-    def tenor(k):
+    def fred(k, name):
+        """A FRED daily figure with its own newest daily change (never a live level beside it)."""
         t = by.get(k)
         if not t or _f(t.get("level_pct")) is None:
             return _nr("no %s yield" % k)
-        live = intr.get(k) or {}
-        pct = _f(live.get("last_pct")) if _f(live.get("last_pct")) is not None else _f(t["level_pct"])
-        return {"state": OK, "pct": round(pct, 3), "change_bp": _f(t.get("change_bp")),
-                "as_of": t.get("as_of")}
+        return {"state": OK, "pct": round(_f(t["level_pct"]), 3), "change_bp": _f(t.get("change_bp")),
+                "ud": (moves.get(name) or {}).get("ud"), "as_of": t.get("as_of")}
+
+    def level(k):
+        """The curve's newest level: the live index where one measures the same thing as FRED (the
+        5, 10 and 30-year). The 3-month index is a discount rate, not a yield, so 3M stays FRED's."""
+        got = live.get(k) or {}
+        return _f(got.get("pct")) if _f(got.get("pct")) is not None else _f(by[k].get("level_pct"))
 
     tile = {t.get("key"): t for t in tiles or []}
-    out = {"ten": dict(tenor("10Y"), ud=(tile.get("tnx") or {}).get("ud")),
-           "two": tenor("2Y"), "thirty": tenor("30Y"),
-           "curve": ({"state": OK, "tenors": [{"tenor": k, "today": _f(by[k].get("level_pct")),
+    tnx, thirty = tile.get("tnx") or {}, live.get("30Y")
+    out = {"ten": ({"state": tnx.get("state"), "pct": _f(tnx.get("last")), "change_bp": tnx.get("change_bp"),
+                    "ud": tnx.get("ud"), "approx": bool(tnx.get("approx")), "as_of": tnx.get("as_of")}
+                   if _f(tnx.get("last")) is not None else fred("10Y", "ten")),
+           "two": fred("2Y", "two"),
+           "thirty": (dict(thirty, ud=pd_.in_usual_days(thirty.get("change_bp"), size.get("30Y")))
+                      if thirty else fred("30Y", "thirty")),
+           "curve": ({"state": OK, "tenors": [{"tenor": k, "today": level(k),
                                                "month_ago": _f(by[k].get("month_ago_pct"))}
                                               for k in ("3M", "2Y", "5Y", "10Y", "30Y") if k in by]}
                      if by else _nr("no yield curve"))}
@@ -207,26 +247,31 @@ def rates_screen(src, tiles) -> Dict[str, Any]:
     if _f(s.get("bp")) is not None:
         bp = _f(s["bp"])
         out["s2s10"] = {"state": OK, "bp": bp,
-                        "word": "inverted" if bp < 0 else "flat" if bp < 25 else "steep"}
-    secs = src.get("sections") or {}
+                        "word": "inverted" if bp < 0 else "flat" if bp < 25 else "steep",
+                        "ud": (moves.get("s2s10") or {}).get("ud"), "as_of": s.get("as_of")}
     cr = secs.get("credit") or {}
     if cr.get("available"):
         out["credit"] = {"state": OK, "bp": _f(cr.get("bp")), "change_20d_bp": _f(cr.get("change_20d_bp")),
-                         "as_of": cr.get("as_of")}
+                         "ud": (moves.get("credit") or {}).get("ud"), "as_of": cr.get("as_of")}
     for r in (secs.get("rates") or {}).get("rows") or []:
         key = {"real_10y": "real", "breakeven_10y": "breakeven"}.get(r.get("key"))
         if key and r.get("available"):
             out[key] = {"state": OK, "pct": _f(r.get("pct")), "change_20d_bp": _f(r.get("change_20d_bp")),
-                        "as_of": r.get("as_of")}
+                        "ud": (moves.get(key) or {}).get("ud"), "as_of": r.get("as_of")}
     d = tile.get("dxy") or {}
     if d:
-        out["dollar"] = {"state": d.get("state"), "last": d.get("last"), "pct": d.get("pct"), "ud": d.get("ud")}
+        out["dollar"] = {"state": d.get("state"), "last": d.get("last"), "pct": d.get("pct"), "ud": d.get("ud"),
+                         "as_of": d.get("as_of")}
     jpy = next((r for r in (src.get("fx") or {}).get("fx") or [] if r.get("symbol") == "USDJPY"), None)
     if jpy and _f(jpy.get("level")) is not None:
-        out["yen"] = {"state": OK, "last": _f(jpy["level"]), "pct": _f(jpy.get("day_change_pct"))}
+        # The dollar and the yen come from one read, so they are asleep together.
+        out["yen"] = {"state": d.get("state") or OK, "last": _f(jpy["level"]), "pct": _f(jpy.get("day_change_pct")),
+                      "ud": pd_.in_usual_days(jpy.get("day_change_pct"), size.get("JPY")),
+                      "as_of": jpy.get("as_of")}
     g = tile.get("gold") or {}
     if g:
-        out["gold"] = {"state": g.get("state"), "last": g.get("last"), "pct": g.get("pct"), "ud": g.get("ud")}
+        out["gold"] = {"state": g.get("state"), "last": g.get("last"), "pct": g.get("pct"), "ud": g.get("ud"),
+                       "as_of": g.get("as_of")}
     return out
 
 
@@ -407,11 +452,20 @@ def next_screen(src, home_next: Dict[str, Any], now: datetime) -> Dict[str, Any]
             out["days"].append(row)
         out["asof"] = asof.isoformat()
     out["dates"] = next_dates(home_next, now)
+    # R-IV.1646(d): a dated row carries its own session's cost. A session inside a joint bar has
+    # no figure of its own, so its row has none either: the joint figure is for two sessions.
+    own = {r["date"]: r for r in out.get("days") or [] if not r.get("joint_to")}
+    for r in out["dates"]:
+        d = own.get(r["date"])
+        if d and d.get("size_pct") is not None:
+            r["size_pct"], r["notable"] = d["size_pct"], d["notable"]
     return out
 
 
 def next_dates(home_next: Dict[str, Any], now: datetime, n: int = 5) -> List[Dict[str, Any]]:
-    """Half days and closed days in the next 30 days, and the reports, soonest first."""
+    """Half days and closed days in the next 30 days, and the reports, soonest first. What is over
+    gives up its place: a half day once it has closed, a morning report from noon ET (they are out
+    by 10:00). The Fed's two are afternoon items and stay for the day."""
     from stable_engine import market_calendar as mc
     from zoneinfo import ZoneInfo
     et = ZoneInfo("America/New_York")
@@ -423,13 +477,22 @@ def next_dates(home_next: Dict[str, Any], now: datetime, n: int = 5) -> List[Dic
             if d.weekday() < 5 and mc.is_market_holiday(d):
                 rows.append({"date": d.isoformat(), "kind": "closed"})
             elif mc.early_close_time(d):
-                t = mc.early_close_time(d)
-                rows.append({"date": d.isoformat(), "kind": "half_day",
-                             "close_at": datetime.combine(d, t, tzinfo=et).isoformat()})
+                close_at = datetime.combine(d, mc.early_close_time(d), tzinfo=et)
+                if now < close_at:
+                    rows.append({"date": d.isoformat(), "kind": "half_day", "close_at": close_at.isoformat()})
         except Exception:                                           # noqa: BLE001
             break
+    # Two reports on one morning are one row ("GDP, PCE"), so they cannot push a date off the list.
+    by_day: Dict[str, List[str]] = {}
     for e in (home_next or {}).get("events") or []:
-        rows.append({"date": e["date"], "kind": "report", "label": e["label"]})
+        by_day.setdefault(e["date"], []).append(e["label"])
+    afternoon = now.astimezone(et).hour >= 12
+    for d, labels in by_day.items():
+        if d == today.isoformat() and afternoon:
+            labels = [x for x in labels if x.startswith(("FOMC", "Fed "))]
+        labels = sorted(dict.fromkeys(labels), key=lambda x: x.startswith("FOMC"))   # its hour goes last
+        if labels:
+            rows.append({"date": d, "kind": "report", "label": ", ".join(labels)})
     op = (home_next or {}).get("opex") or {}
     if op.get("state") == OK:
         rows.append({"date": op["date"], "kind": "report", "label": "OpEx"})
@@ -503,8 +566,11 @@ def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
     up = sum(1 for r in sec if (r.get("pct") or 0) >= 0.5)
     down = sum(1 for r in sec if (r.get("pct") or 0) <= -0.5)
     same = max(up, down)
-    yc = src.get("yields") or {}
-    b30 = (((yc.get("intraday") or {}).get("tenors") or {}).get("30Y") or {})
+    # R-IV.1646(d): the 30-year against yesterday's close, like the S&P beside it. The yield box's
+    # own change_bp is since this morning's first bar, so a gap at the open would not have counted.
+    b30 = (src.get("live_yields") or {}).get("30Y") or {}
+    if _f(b30.get("change_bp")) is None:
+        b30 = ((((src.get("yields") or {}).get("intraday") or {}).get("tenors") or {}).get("30Y") or {})
     ch = _f(b30.get("change_bp"))
     return {"on": True, "side": "down" if (pct or 0) < 0 else "up",
             "what": "ES" if t.get("symbol") == "ES=F" or (session != "regular" and not t.get("symbol"))
