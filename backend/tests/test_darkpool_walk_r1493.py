@@ -190,8 +190,9 @@ def test_the_quota_is_400_from_the_reserve_and_the_ceiling_384():
     assert fwd.CALLER_TAG not in gov.QUOTAS, "drawn from the reserve, not the hub table"
     assert fwd.night_ceiling() == 384
     # 5,605 when this was ruled; R-IV.1626(c) adds the one-night 12-03 pass's 600 -> 6,205.  R-IV.1638(j) adds the one-shot probe 8 -> 6,213.
-    assert sum(q for q, _ in gov.FOREIGN_RESERVE_QUOTAS.values()) == 6213
-    assert 6213 <= UW_FOREIGN_RESERVE == 12000
+    # R-IV.1648 adds the phone's two market-wide cards, 120 -> 6,333.
+    assert sum(q for q, _ in gov.FOREIGN_RESERVE_QUOTAS.values()) == 6333
+    assert 6333 <= UW_FOREIGN_RESERVE == 12000
     # Still STANDARD and still off-hours exempt: shed first under account pressure.
     assert gov.OFF_HOURS_FACTOR_BY_CALLER[fwd.CALLER_TAG] == 1.0
     assert sum(HEAVY.values()) == 345

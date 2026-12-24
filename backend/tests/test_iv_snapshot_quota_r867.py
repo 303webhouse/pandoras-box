@@ -114,6 +114,8 @@ def test_only_the_ruled_callers_are_exempt():
         # R-IV.1638(j): the one-shot vendor probe fires on the first boot after the deploy, any
         # hour; BACKGROUND's off-hours factor is 0.0, so without this it would have nothing.
         "uw_probe_r1638",
+        # R-IV.1648: open interest before the bell, the movers once after the close or a restart.
+        "phone_market",
     }
 
 

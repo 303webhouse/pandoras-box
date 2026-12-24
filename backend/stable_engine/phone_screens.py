@@ -119,7 +119,7 @@ def hold_tide(src, today: date) -> None:
 
 def flow_screen(home_tape: Dict[str, Any], tide_rows: Optional[List[dict]] = None,
                 stored: Optional[Dict[str, Any]] = None, *, regular: bool = True,
-                today: Optional[date] = None) -> Dict[str, Any]:
+                today: Optional[date] = None, market: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """TIDE and WHO MOVES THE TIDE. `stored` is the newest session's readings from the hub's own
     table (R-IV.1646(d)): outside the session it is that session's close, marked closed; inside it,
     it is the day so far when memory holds less of it, which is what a restart leaves."""
@@ -138,11 +138,17 @@ def flow_screen(home_tape: Dict[str, Any], tide_rows: Optional[List[dict]] = Non
                 "calls": _thin(stored["calls"], TIDE_POINTS), "puts": _thin(stored["puts"], TIDE_POINTS),
                 "as_of": stored["as_of"], "day": stored["day"]}
     out = {"tide": tide}
-    mv = movers_block(tide_rows)
-    if mv is not None:
-        if not regular:
+    # R-IV.1648: the whole market's movers when they are held, else the flow poller's 20 names.
+    held = market or {}
+    mv = held.get("movers")
+    if mv is None:
+        mv = movers_block(tide_rows)
+        if mv is not None and not regular:
             mv["state"] = CLOSED
+    if mv is not None:
         out["movers"] = mv
+    if held.get("prints"):
+        out["prints"] = held["prints"]
     return out
 
 
@@ -550,6 +556,18 @@ def alarm_decide(session: str, pct: Optional[float], ud: Optional[float]) -> boo
     return _alarm["on"]
 
 
+def bonds_word(pct: Optional[float], ch: Optional[float]) -> Optional[str]:
+    """Bonds beside a big move in stocks, from the 30-year yield (it falls when bonds rise). The up
+    day has its own words (R-IV.1648): on it "FALLING TOO" was said while stocks were rising."""
+    if ch is None:
+        return None
+    if abs(ch) < 1.0:
+        return "FLAT"
+    if (pct or 0) < 0:
+        return "CUSHION" if ch < 0 else "FALLING TOO"
+    return "RISING TOO" if ch < 0 else "FALLING"
+
+
 def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
     session = _session(src)
     t = next((x for x in tiles or [] if x.get("key") == "spx"), {}) or {}
@@ -579,8 +597,7 @@ def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
             "curve": {"ratio": ratio, "word": None if ratio is None else ("STRESS" if ratio >= 1.0 else "CALM")},
             "sectors": {"word": "ONE TRADE" if same >= 10 else "MIXED", "same_way": same, "of": len(sec)},
             # The 30-year yield falling is long Treasuries rising (no 20-year ETF is read).
-            "bonds": {"word": None if ch is None else ("CUSHION" if (ch < 0 and (pct or 0) < 0) else "FALLING TOO"),
-                      "yield_30y_change_bp": ch}}
+            "bonds": {"word": bonds_word(pct, ch), "yield_30y_change_bp": ch}}
 
 
 def reset_for_tests() -> None:

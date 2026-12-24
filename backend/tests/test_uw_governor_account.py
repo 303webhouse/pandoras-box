@@ -433,7 +433,8 @@ def test_the_two_R_IV_1408_registrations_are_the_RULED_figures():
 
     # And the reserve still has room: 12,000 against 5,605 claimed (R-IV.1493(b)1), 6,205
     # since R-IV.1626(c) added the one-night 12-03 dark-pool pass's 600.
-    assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) == 6213
+    # R-IV.1638(j)'s probe took 8 and R-IV.1648's two phone cards 120.
+    assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) == 6333
     assert sum(q for q, _ in g.FOREIGN_RESERVE_QUOTAS.values()) <= UW_FOREIGN_RESERVE
 
     # RULED AND TAKEN at R-IV.1415(c): the +20 that restores option_quote_capture's 1.2x

@@ -571,6 +571,9 @@ OFF_HOURS_FACTOR_BY_CALLER = {
     # R-IV.1638(j): a one-shot that fires on the first boot after the deploy, whatever the hour.
     # BACKGROUND's factor is 0.0 off-hours, which would leave it nothing; 8 x 1.0 is its whole ceiling.
     "uw_probe_r1638": 1.0,
+    # R-IV.1648: open interest is read before the bell, and the movers once after the close or after
+    # a restart. BACKGROUND's off-hours factor is 0.0, which would refuse all of those.
+    "phone_market": 1.0,
 }
 
 NON_RTH_QUOTA_FACTOR = {
@@ -863,6 +866,11 @@ FOREIGN_RESERVE_QUOTAS: Dict[str, Tuple[int, str]] = {
     # sum is untouched: claimed 6,205 -> 6,213 of 12,000. BACKGROUND, the tier shed first, with
     # the off-hours exemption below so it can run at any hour the first boot lands on.
     "uw_probe_r1638": (8, TIER_BACKGROUND),
+    # R-IV.1648: the phone's two market-wide cards (stable_engine/phone_market.py): the market's
+    # movers every five minutes in the session (78, and one or two around the close), and the
+    # morning's open-interest change (2 calls, at most 4 tries). From the reserve: claimed
+    # 6,213 -> 6,333 of 12,000. BACKGROUND, the tier shed first.
+    "phone_market": (120, TIER_BACKGROUND),
 }
 
 

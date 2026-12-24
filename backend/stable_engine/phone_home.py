@@ -54,7 +54,7 @@ TTL: Dict[str, float] = {
     # VOL (build 35): EXIT COST every five minutes; the list and PUT MARKUP are settled reads.
     "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,      # vol_exit: see ttl_for (hourly outside the session)
     # R-IV.1646(d): the once-a-day closes (held in memory, fetched when due) and the stored tide.
-    "daily": 300, "tide_last": 900,
+    "daily": 300, "tide_last": 900, "market": 0,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -877,6 +877,15 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         card["stored_for"] = row["session_date"].isoformat()
         return card
 
+    async def _market():
+        """R-IV.1648: the two market-wide cards. Starts a read when one is due; never waits."""
+        from stable_engine import phone_market as pm
+        from stable_engine.sessions import REGULAR, session_at
+        now = _now()
+        regular = session_at(now) == REGULAR
+        pm.kick(now, regular)
+        return pm.current(now, regular)
+
     async def _macro():
         """R-IV.1646(d): the hub's own calendar files first, then whatever the vendor's calendar
         adds. The vendor alone left NEXT with no reports at all on 2026-12-24."""
@@ -918,6 +927,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "vol_markup": _vol_markup,
         "daily": _daily,
         "tide_last": _tide_last,
+        "market": _market,
     }
 
 
@@ -1032,7 +1042,7 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
         screens = {
             "futures": ps.futures_screen(src, now),
             "flow": ps.flow_screen(payload["tape"], src.get("tide_rows"), src.get("tide_last"),
-                                   regular=regular, today=today),
+                                   regular=regular, today=today, market=src.get("market")),
             "sectors": ps.sectors_screen(src, payload["tape"]),
             "rates": ps.rates_screen(src, payload["tiles"]),
             "vol": ps.vol_screen(src, payload["calls"], now),
