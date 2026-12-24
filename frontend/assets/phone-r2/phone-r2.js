@@ -343,7 +343,7 @@
         }
       } else if (k === 'tnx') {
         big = last == null ? '\u2014' : (t.approx ? '\u2248' : '') + last.toFixed(2) + '%';
-        small = num(t.change_bp) != null ? signed(num(t.change_bp), 1) + ' bp' : '';
+        small = bpStr(num(t.change_bp));
       } else {
         big = price(last);
         small = pct != null ? smallPct(pct) : '';
@@ -533,8 +533,11 @@
   function nextStrip(home) {
     var list = nextDates(home).slice(0, 2);
     if (!list.length) return '';
+    /* A weekday alone names the coming week; a date further out also carries its day of month. */
+    var today = Date.parse(etDate(ms(home.built_at) || Date.now()) + 'T12:00:00Z');
     return '<button type="button" class="r2-strip" data-r2-go="7">' + list.map(function (d) {
-      return '<span><span class="r2-sd">' + wd(d.date) + '</span><span class="r2-st">' + dateWords(d, false) + '</span></span>';
+      var far = Date.parse(String(d.date).slice(0, 10) + 'T12:00:00Z') - today > 6 * 86400000;
+      return '<span><span class="r2-sd">' + wd(d.date) + (far ? ' ' + dayNum(d.date) : '') + '</span><span class="r2-st">' + dateWords(d, false) + '</span></span>';
     }).join('') + '</button>';
   }
   function alarmBand(a) {
@@ -953,8 +956,11 @@
   function keyPic(kind) {
     switch (kind) {
       case 'dial': return dial(70);
-      case 'ribbon': return ribbon(['range_chop', 'range_chop', 'breakdown', 'breakdown', 'range_chop', 'uptrend', 'uptrend', 'range_chop', 'breakdown', 'breakdown'].concat(
-        ['range_chop', 'range_chop', 'range_chop', 'breakdown', 'breakdown', 'breakdown', 'range_chop', 'range_chop', 'range_chop', 'breakdown']), 2);
+      case 'ribbon': {
+        var rb = [];
+        for (var i = 0; i < 40; i++) rb.push(i % 13 < 5 ? 'breakdown' : i % 13 < 8 ? 'uptrend' : 'range_chop');
+        return ribbon(rb, 2);
+      }
       case 'crowd': return crowdBar(92, 55);
       case 'premium': return premiumBar(30, TEAL);
       case 'squares': return squares({ 20: { above: true }, 50: { above: true, changed: true }, 200: { above: false } });
@@ -1122,7 +1128,8 @@
   function centrePills() {
     root.querySelectorAll('.r2-pills').forEach(function (row) {
       var on = row.querySelector('[aria-current="true"]');
-      if (on) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+      /* offsetLeft is measured from the track (the positioned ancestor), so take the row's off. */
+      if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
     });
   }
   function realign() {

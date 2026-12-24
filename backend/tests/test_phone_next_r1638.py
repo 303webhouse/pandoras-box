@@ -63,11 +63,11 @@ def test_v2_still_opens_the_default_look():
 
 def test_every_link_keeps_the_preview_address():
     assert "var PREVIEW = '?phone=next';" in JS
-    hrefs = re.findall(r"href=\"(/app[^\"]*)\"", JS)
-    for h in re.findall(r"href=\"(/app[^\"']*)' \+ PREVIEW", JS):
-        hrefs.append(h + "?phone=next")
-    assert len(re.findall(r"href=\"/app[^\"']*' \+ PREVIEW", JS)) == 3        # AGORA, STATER, ABACUS
-    assert not [h for h in hrefs if "phone=next" not in h], hrefs
+    starts = [m.end() for m in re.finditer(r'href="/app', JS)]
+    assert len(starts) == 3, starts                                   # AGORA, STATER, ABACUS
+    for i in starts:
+        tail = JS[i:i + 60]
+        assert re.match(r"[\w/]*' \+ PREVIEW \+ '\"", tail), tail
 
 
 # ── 2. pins ──────────────────────────────────────────────────────────────────────────────────
@@ -116,6 +116,7 @@ def _words(lit: str) -> list:
     t = re.sub(r"[\w-]+=\"[^\"]*\"?", " ", t)              # attributes
     t = re.sub(r"[\w-]+:[^;'\"]*;", " ", t)                # inline css
     t = re.sub(r"&\w+;", " ", t)
+    t = re.sub(r"\[[^\]]*\]", " ", t)                    # css attribute selectors
     return [w for w in t.split() if re.search(r"[A-Za-z]{2}", w)]
 
 
