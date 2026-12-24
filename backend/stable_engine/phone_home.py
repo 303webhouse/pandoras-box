@@ -71,6 +71,19 @@ PREMIUM_TTL_REGULAR_S, PREMIUM_TTL_OTHER_S = 900, 3600
 #: was downloading). Five minutes still never repeats a failing vendor read every 15 seconds.
 FAIL_RETRY_S = 300
 
+#: R-IV.1660(e). With NOTHING held yet (the minutes after a restart) a failed source is asked again
+#: after 20 s, then 40, 80 and 160, then every FAIL_RETRY_S. With an earlier reading held the five
+#: minutes stand: the phone still has a figure to draw. Yahoo is not asked more often for it:
+#: fear_price keeps its own five minutes after a failed download.
+EMPTY_RETRY_S = (20, 40, 80, 160)
+
+#: PREMIUM's first read after a restart downloads six years of daily closes and runs past the 8 s
+#: limit. Stopping it there threw the finished download away, and the next try began another one.
+#: It is left to finish, one at a time, and the first build after its end takes the answer. Not
+#: for the reads that hold a database connection: a slow one must give it back at the limit.
+LET_FINISH = ("premium",)
+RUN_LIMIT_S = 120
+
 
 def ttl_for(name: str) -> float:
     if name == "premium":
@@ -89,7 +102,8 @@ LEVEL_TICKERS = ("SPY", "QQQ", "IWM")
 SCREENS = ("futures", "flow", "sectors", "rates", "vol", "levels", "next")
 RIBBON_N = 40       # R-IV.1638(f)1: the last 40 sessions (the card serves 40)
 
-_failed: Dict[str, Tuple[float, str]] = {}
+_failed: Dict[str, Tuple[float, str, int]] = {}        # when, why, how many in a row
+_running: Dict[str, Tuple[Any, float]] = {}            # LET_FINISH: the task and when it began
 _snapshot: Optional[Dict[str, Any]] = None
 _screens: Dict[str, Dict[str, Any]] = {}
 _cache: Dict[str, Tuple[float, Any, Optional[str]]] = {}
@@ -736,9 +750,21 @@ def recent_sessions_start(now: datetime, n: int = IV_RECENT_SESSIONS) -> date:
     return d
 
 
+class NoAnswer(Exception):
+    """A read that came back saying it has nothing. Its text is the source's own reason."""
+
+
 def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
     from api import stable, board_state, fear_price, crowd as crowd_api, yield_curve, bias
     from api import event_strip
+
+    async def _premium():
+        """/api/fear-price answers "error" when its download brought nothing. Held as a reading,
+        that kept PREMIUM and VIX empty for an hour outside the session (R-IV.1660(e))."""
+        data = await fear_price.get_fear_price()
+        if isinstance(data, dict) and data.get("error") and not data.get("headline"):
+            raise NoAnswer(data["error"])
+        return data
 
     async def _trend():
         from database.postgres_client import get_postgres_client
@@ -919,7 +945,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "sectors": lambda: stable.get_sector_divergence(window="1d"),
         "tide": board_state.get_tide,
         "kill": board_state.get_kill_switch,
-        "premium": fear_price.get_fear_price,
+        "premium": _premium,
         "crowd": crowd_api.get_crowd,
         "yields": yield_curve.get_yield_curve,
         "bias": bias.get_composite_bias,
@@ -952,31 +978,66 @@ def vol_session(now: datetime):
     return last_settled_session(now)
 
 
+def _retry_after(held: bool, failures: int) -> float:
+    """How long a source that has failed `failures` times in a row waits for its next try."""
+    if held or failures > len(EMPTY_RETRY_S):
+        return FAIL_RETRY_S
+    return EMPTY_RETRY_S[max(failures, 1) - 1]
+
+
+class _StillReading(Exception):
+    """A LET_FINISH read is past the limit and still running."""
+
+
+async def _finish(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Any:
+    """Read a LET_FINISH source: wait up to the limit once, then leave it running and look again
+    at each build. Never two at a time. Given up after RUN_LIMIT_S."""
+    run = _running.get(name)
+    if run is None:
+        run = _running[name] = (asyncio.ensure_future(fn()), mono)
+        await asyncio.wait({run[0]}, timeout=SOURCE_TIMEOUT_S)
+    task, began = run
+    if not task.done():
+        if mono - began <= RUN_LIMIT_S:
+            raise _StillReading()
+        task.cancel()
+    _running.pop(name, None)
+    if not task.done() or task.cancelled():
+        raise asyncio.TimeoutError()
+    return task.result()
+
+
 async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tuple[Any, Optional[str]]:
     hit = _cache.get(name)
     ttl = ttl_for(name)
     if hit and mono - hit[0] < ttl and hit[2] is None:
         return hit[1], hit[2]
-    # A source with a TTL that just failed waits FAIL_RETRY_S (or its TTL, if shorter): a failing
-    # vendor-backed read (fear-price's Yahoo download) must not be retried every 15 seconds.
+    # A source with a TTL that just failed waits (_retry_after, or its TTL if that is shorter): a
+    # failing read must not be repeated every 15 seconds. One still running is only looked at.
     failed = _failed.get(name)
-    if ttl and failed and mono - failed[0] < min(ttl, FAIL_RETRY_S):
+    if ttl and failed and name not in _running \
+            and mono - failed[0] < min(ttl, _retry_after(bool(hit), failed[2])):
         return (hit[1] if hit else None), failed[1]
+    late = "%s did not answer within %gs" % (name, SOURCE_TIMEOUT_S)
     try:
-        data = await asyncio.wait_for(fn(), timeout=SOURCE_TIMEOUT_S)
+        data = await (_finish(name, fn, mono) if name in LET_FINISH
+                      else asyncio.wait_for(fn(), timeout=SOURCE_TIMEOUT_S))
         if hasattr(data, "body") and not isinstance(data, dict):   # a JSONResponse
             import json
             data = json.loads(data.body)
         err = None
+    except _StillReading:
+        return (hit[1] if hit else None), late                      # not a failure: no wait after it
     except asyncio.TimeoutError:
-        data, err = (hit[1] if hit else None), "%s did not answer within %gs" % (name, SOURCE_TIMEOUT_S)
+        data, err = (hit[1] if hit else None), late
     except Exception as exc:                                        # noqa: BLE001
-        data, err = (hit[1] if hit else None), "%s: %s" % (name, type(exc).__name__)
+        data, err = (hit[1] if hit else None), "%s: %s" % (name, str(exc) if isinstance(exc, NoAnswer)
+                                                           else type(exc).__name__)
     if err is None:
         _cache[name] = (mono, data, None)
         _failed.pop(name, None)
     else:
-        _failed[name] = (mono, err)
+        _failed[name] = (mono, err, (failed[2] if failed else 0) + 1)
     return data, err
 
 
@@ -1136,6 +1197,7 @@ def reset_for_tests() -> None:
     _screens.clear()
     _cache.clear()
     _failed.clear()
+    _running.clear()
     from stable_engine import phone_screens, phone_calls_daily
     phone_screens.reset_for_tests()
     phone_calls_daily.reset_for_tests()

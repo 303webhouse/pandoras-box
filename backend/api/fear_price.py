@@ -77,7 +77,11 @@ async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Opti
             return _held["series"]
         if _held["retry_at"] and now < _held["retry_at"]:
             return _held["series"] or {}
-        series = await asyncio.to_thread(_series)
+        try:
+            series = await asyncio.to_thread(_series)
+        except Exception:                           # a refusal that raises waits like an empty one
+            _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
+            raise
         if series:
             _held.update(series=series, dates=dict(_LAST_DATES), read_at=now,
                          until=hold_until(now), retry_at=None)

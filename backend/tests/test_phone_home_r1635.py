@@ -430,22 +430,25 @@ def test_fear_price_is_read_at_most_once_per_ttl(monkeypatch, session, ttl):
 
 
 def test_a_failed_fear_price_read_waits_five_minutes_not_its_hour(monkeypatch):
-    """After a failure the read is asked again at five minutes, not at the end of its TTL (an hour
-    outside the session): a restart must not leave PREMIUM on "no reading" for an hour."""
+    """With a reading held, a failure is asked again at five minutes, not at the end of its TTL (an
+    hour outside the session). With nothing held it is sooner: test_phone_quick_retry_r1660."""
     import asyncio as _a
     from stable_engine import phone_home as ph
     ph.reset_for_tests()
-    src, calls = _counting_sources("regular", fail_premium=True)
+    good, calls = _counting_sources("regular")
     clock = {"t": 1000.0}
     monkeypatch.setattr(ph.time, "monotonic", lambda: clock["t"])
+    _a.run(ph.build(sources=good))                                  # one reading is held
+    bad, calls = _counting_sources("regular", fail_premium=True)
+    t0 = clock["t"] = 1000.0 + ph.PREMIUM_TTL_REGULAR_S + 1
     for _ in range(10):
-        out = _a.run(ph.build(sources=src))
+        out = _a.run(ph.build(sources=bad))
         clock["t"] += 15
     assert calls["premium"] == 1 and "premium" in out["source_errors"]
-    clock["t"] = 1000.0 + ph.FAIL_RETRY_S - 1
-    _a.run(ph.build(sources=src))
+    clock["t"] = t0 + ph.FAIL_RETRY_S - 1
+    _a.run(ph.build(sources=bad))
     assert calls["premium"] == 1                                    # not a second early
-    clock["t"] = 1000.0 + ph.FAIL_RETRY_S
-    _a.run(ph.build(sources=src))
+    clock["t"] = t0 + ph.FAIL_RETRY_S
+    _a.run(ph.build(sources=bad))
     assert calls["premium"] == 2                                    # asked again at five minutes
     ph.reset_for_tests()
