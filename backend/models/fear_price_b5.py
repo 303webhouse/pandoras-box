@@ -101,7 +101,7 @@ def headline(gaps: Sequence[Optional[float]]) -> Tuple[Optional[str], Optional[s
         return None, None, "no implied-minus-realized gap is available"
     n = "%d of %d indices" % (n_have, n_all)
     if avg >= RICH_AT:
-        return "PREMIUM RICH", "bear", "implied over realized by %.1f points, %s" % (avg, n)
+        return "PREMIUM RICH", "notable", "implied over realized by %.1f points, %s" % (avg, n)
     if avg <= CHEAP_AT:
         return "PREMIUM CHEAP", "notable", "implied under realized by %.1f points, %s" % (-avg, n)
     return "PREMIUM FAIR", "neutral", "implied within %.1f points of realized, %s" % (

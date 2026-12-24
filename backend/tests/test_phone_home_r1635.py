@@ -315,11 +315,11 @@ def test_the_lamp_lights_with_a_state():
 
 # ── R-IV.1637(d): PREMIUM CHEAP is notable (teal), never bull ───────────────────────────────
 
-def test_premium_cheap_is_tagged_notable():
+def test_premium_cheap_and_rich_are_tagged_notable():
     from models.fear_price_b5 import headline
     word, lean, _ = headline([-6.0, -4.0])
     assert word == "PREMIUM CHEAP" and lean == "notable"
-    assert headline([6.0, 4.0])[1] == "bear"            # RICH unchanged
+    assert headline([6.0, 4.0])[1] == "notable"         # RICH too (R-IV.1638(i)6)
 
 
 # ── R-IV.1637(c): the small facts ──────────────────────────────────────────────────────────

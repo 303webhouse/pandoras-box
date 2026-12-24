@@ -66,7 +66,7 @@ def test_A_HOLE_IS_A_MISSING_SESSION_NOT_A_FLAT_ONE():
 def test_THE_HEADLINE_STATES_HOW_MANY_INDICES_IT_IS_DRAWN_FROM():
     """Three words from three indices and the same three words from one are different claims."""
     word, lean, basis = fp.headline([6.0, 4.0, 5.0])
-    assert word == "PREMIUM RICH" and lean == "bear" and "3 of 3" in basis
+    assert word == "PREMIUM RICH" and lean == "notable" and "3 of 3" in basis
     word2, _, basis2 = fp.headline([6.0, None, None])
     assert word2 == "PREMIUM RICH" and "1 of 3" in basis2
 

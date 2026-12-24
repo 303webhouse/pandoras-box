@@ -168,4 +168,6 @@ def test_nothing_downstream_reads_the_line():
              and "overnight_line" in p.read_text(encoding="utf-8", errors="ignore")]
     assert sorted(p.relative_to(root).as_posix() for p in users) == [
         "api/stable.py", "integrations/uw_governor.py", "jobs/stable_jobs.py", "main.py", "stable_engine/db.py",
-        "stable_engine/overnight_line.py"]
+        # Build 30 (R-IV.1635(d)4): the phone's Home read calls the ROUTE handler
+        # (api.stable.get_overnight_line) for display; it reads no row itself.
+        "stable_engine/overnight_line.py", "stable_engine/phone_home.py"]
