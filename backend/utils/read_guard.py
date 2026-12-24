@@ -6,20 +6,28 @@ cookie; a read needs no CSRF header), it counts who made it, so that after three
 audit can say which pages and scripts would need a sign-in or the key before an enforce mode is
 even proposed. Enforce needs a later ruling and Nick's word; there is no switch for it here.
 
+SINCE R-IV.1656(f) IT DECIDES BEFORE THE ANSWER IS BUILT, still in log mode. The verdict is taken from
+the path and the credential alone, before the request goes on, exactly as an enforce mode would take
+it; the refusal itself is written (_refuse) and is reached only when MODE is "enforce", which no
+setting can do: it is a line of code, and it needs Nick's word. After the answer the older check, from
+the route that really served it, is made too. Where the two disagree nothing is refused, `disagreed`
+counts it and the log names the route: the week in log mode is there to see that stay at zero.
+
 EXCEPTED, as ruled (approved list, R-IV.1554(e)):
   * /health and /api/auth/session;
   * the four OAuth discovery routes at the host root (EXEMPT_PATHS);
   * /mcp/v1 and everything under it (FastMCP checks its own bearer), EXCEPT /mcp/v1/health;
   * page shells and static files: a route declared with response_class=FileResponse, and the
-    /assets mount.
-NOT excepted, also as ruled: /docs, /openapi.json, /redoc, /mcp/v1/health.
+    /assets mount;
+  * the phone's Home and its seven screens (OPEN_READS, R-IV.1656(f)): market data only, which
+    test_open_routes_no_book_r1656 holds them to.
+NOT excepted, also as ruled: /docs, /openapi.json, /redoc (404 since R-IV.1656(b)), /mcp/v1/health.
 
-WHY THE DECISION IS MADE AFTER THE RESPONSE. In log mode nothing waits on it, and after the
-router has run the request's scope names the ROUTE it matched, so a page shell is known by what
-the route is (its response class), not by a hand-kept list of file names that would go stale the
-day a page is added. It also lets each count carry the status the route itself answered, so the
-audit separates a read a route already refuses on its own (401) from one served openly (200).
-An enforce mode would have to decide BEFORE routing; that is for the later ruling.
+HOW A PAGE SHELL IS KNOWN BEFORE ROUTING. From the app's own routes, read once: the path patterns
+of those whose response class is FileResponse. So it is still what the route IS, not a hand-kept list
+of file names that would go stale the day a page is added. The count is written after the answer, so
+it carries the status the route itself gave: the audit separates a read a route already refuses on
+its own (401) from one served openly (200).
 
 WHAT IS KEPT, per UTC day: one row per caller and route -- method, route TEMPLATE (so ten signal
 ids are one row, n = 10), one example path, the credential that was missing or wrong, the status,
@@ -43,6 +51,7 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
 import threading
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -50,7 +59,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-MODE = "log"          # the only mode; see the module docstring
+MODE = "log"          # "enforce" refuses. A line of code, on purpose: turning it needs Nick's word
 
 READ_METHODS = frozenset({"GET", "HEAD"})
 
@@ -66,6 +75,9 @@ EXEMPT_PATHS: Dict[str, str] = {
 MCP_PREFIX = "/mcp/v1"
 MCP_NOT_EXEMPT = frozenset({"/mcp/v1/health"})
 STATIC_MOUNT_PREFIX = "/assets/"
+#: R-IV.1656(f): open to anyone, whole paths. The phone's Home and its seven screens.
+OPEN_READS = (re.compile(r"/api/phone/home"),
+              re.compile(r"/api/phone/screen/(?:futures|flow|sectors|rates|vol|levels|next)"))
 
 NO_ROUTE = "(no route)"
 
@@ -114,6 +126,8 @@ def exempt_by_path(path: str) -> bool:
         return True
     if path.startswith(STATIC_MOUNT_PREFIX):
         return True
+    if any(rx.fullmatch(path) for rx in OPEN_READS):
+        return True
     if path == MCP_PREFIX or path.startswith(MCP_PREFIX + "/"):
         return path not in MCP_NOT_EXEMPT
     return False
@@ -127,6 +141,12 @@ def is_page_shell(route) -> bool:
     from fastapi.responses import FileResponse
     rc = getattr(route, "response_class", None)
     return isinstance(rc, type) and issubclass(rc, FileResponse)
+
+
+def shell_patterns(app) -> Tuple[Any, ...]:
+    """The path patterns of the app's page shells, from its registered routes."""
+    return tuple(r.path_regex for r in getattr(app, "routes", ()) or ()
+                 if is_page_shell(r) and getattr(r, "path_regex", None) is not None)
 
 
 def route_label(scope, status: Optional[int]) -> str:
@@ -153,7 +173,7 @@ _keys_day: Optional[date] = None
 _pruned_day: Optional[date] = None
 _stats: Dict[str, Any] = {"recorded": 0, "written": 0, "overflow": 0, "failed_writes": 0,
                           "dropped": 0, "last_error": None, "last_failure": None,
-                          "last_write": None}
+                          "last_write": None, "disagreed": 0, "last_disagreed": None}
 _drainer_loop: Optional[asyncio.AbstractEventLoop] = None
 
 
@@ -357,6 +377,7 @@ def health_block(now: Optional[datetime] = None) -> Dict[str, Any]:
         out["keys_today"] = len(_keys_today)
         since = _pending_since
     out["mode"] = MODE
+    out["decides"] = "before the answer"
     out["writer"] = "running" if drainer_running() else "stopped"
     out["oldest_pending_s"] = round((now - since).total_seconds()) if since else None
     out["unwritten_alarm"] = bool(since and (now - since).total_seconds() > UNWRITTEN_ALARM_S)
@@ -366,10 +387,18 @@ def health_block(now: Optional[datetime] = None) -> Dict[str, Any]:
 # ── the middleware ────────────────────────────────────────────────────────────────────────
 
 class ReadGuardMiddleware:
-    """Pure ASGI. Passes every request through untouched; counts the unsigned reads after."""
+    """Pure ASGI. Decides on every read before it goes on; in log mode passes it through untouched
+    and counts, after the answer, the ones it would have refused."""
 
     def __init__(self, app):
         self.app = app
+        self._shells: Optional[Tuple[Any, ...]] = None
+
+    def _is_shell(self, scope) -> bool:
+        if self._shells is None:
+            self._shells = shell_patterns(scope.get("app"))
+        path = scope.get("path", "")
+        return any(rx.match(path) for rx in self._shells)
 
     async def __call__(self, scope, receive, send):
         kind = scope.get("type")
@@ -378,13 +407,18 @@ class ReadGuardMiddleware:
                 return await self.app(scope, receive, send)
         elif kind != "websocket":
             return await self.app(scope, receive, send)
-        path = scope.get("path", "")
-        if exempt_by_path(path):
+        if exempt_by_path(scope.get("path", "")):
             return await self.app(scope, receive, send)
 
         cred = _credential(scope)
         if cred in ("key", "session"):
             return await self.app(scope, receive, send)
+
+        refuse = not self._is_shell(scope)                 # the verdict, before anything is built
+        if refuse and MODE == "enforce":
+            await _refuse(scope, receive, send)
+            _after(scope, cred, 401, refuse)
+            return
 
         status_box: List[Optional[int]] = [None]
 
@@ -396,7 +430,17 @@ class ReadGuardMiddleware:
         try:
             await self.app(scope, receive, send_and_see if kind == "http" else send)
         finally:
-            _after(scope, cred, status_box[0])
+            _after(scope, cred, status_box[0], refuse)
+
+
+async def _refuse(scope, receive, send) -> None:
+    """The enforce mode's answer: 401 before any handler runs; a /ws upgrade is closed unopened."""
+    if scope.get("type") == "websocket":
+        await receive()                                    # websocket.connect
+        await send({"type": "websocket.close", "code": 4401, "reason": "sign in first"})
+        return
+    from starlette.responses import JSONResponse
+    await JSONResponse({"detail": "Sign in first"}, status_code=401)(scope, receive, send)
 
 
 def _credential(scope) -> str:
@@ -411,10 +455,19 @@ def _credential(scope) -> str:
         return "check_failed"
 
 
-def _after(scope, cred: str, status: Optional[int]) -> None:
+def _after(scope, cred: str, status: Optional[int], refused: bool) -> None:
     """Never raises: supervision must never break the request it supervises."""
     try:
-        if is_page_shell(scope.get("route")):
+        shell = is_page_shell(scope.get("route"))
+        if shell == refused and scope.get("route") is not None:
+            # The path said one thing and the route that served it another.
+            where = "%s %s" % (scope.get("method", "WS"), route_label(scope, status))
+            with _lock:
+                _stats["disagreed"] += 1
+                _stats["last_disagreed"] = where
+            logger.warning("[read_guard] verdict before the answer (%s) and the route after it disagree: %s",
+                           "refuse" if refused else "page", where)
+        if shell or not refused:
             return
         from starlette.requests import HTTPConnection
         note(build_row(scope, HTTPConnection(scope).headers, cred, status))
