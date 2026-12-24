@@ -75,7 +75,15 @@ class FakeYF:
             raise self.exc
         if self.errors:
             self.shared._ERRORS = dict(self.errors)
-        return self.intra if kw.get("interval") == "5m" else self.daily
+        return self._whole(syms) if kw.get("interval") == "5m" else self.daily
+
+    def _whole(self, syms):
+        """The bars given, and the first symbol's again for every other one asked for: an answer that
+        lacks most of its symbols is a refusal (R-IV.1658(c))."""
+        if self.intra is None or self.intra.empty:
+            return self.intra
+        have = list(dict.fromkeys(self.intra.columns.get_level_values(0)))
+        return pd.concat({s: self.intra[s if s in have else have[0]] for s in {*syms, *have}}, axis=1)
 
     @property
     def symbol_requests(self):
@@ -355,9 +363,9 @@ def test_the_schedule_reads_at_most_ten_times_an_hour():
     (_et(2026, 9, 29, 10, 0), 130, 10),
 ])
 def test_requests_per_hour_not_increased(start, max_symbols, max_calls):
-    # An EMPTY daily frame is the worst case: it is never "settled", so it is re-asked for as
-    # often as DAILY_MIN_GAP allows.
-    yf = FakeYF(daily=pd.DataFrame())
+    # A daily frame with only half the ETFs is the worst case: it is never "settled", so it is
+    # re-asked for as often as DAILY_MIN_GAP allows (with fewer it is a refusal, R-IV.1658(c)).
+    yf = FakeYF(daily=_ohlc({s: {start - timedelta(days=1): 100.0} for s in eh.ETFS[:2]}))
     for s in _reads_in_an_hour():
         now = start + timedelta(seconds=s)
         yf.intra = _ohlc({"ES=F": {now - timedelta(minutes=15): 100.0}})     # bars that keep coming

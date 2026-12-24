@@ -106,6 +106,26 @@ def _local_tz() -> dict:
         return {"tzname": None, "utc_offset_seconds": None, "error": type(exc).__name__}
 
 
+#: The libraries whose version /health names, and nothing else. yfinance is not pinned in
+#: requirements.txt, so each deploy takes the newest, and its behaviour has changed between versions
+#: (R-IV.1658(c)).
+LIBRARIES = ("yfinance",)
+_VERSION_RE = re.compile(r"^\d+(\.\d+){1,3}[A-Za-z0-9.+-]{0,16}$")
+
+
+def library_versions() -> dict:
+    """{name: the installed version, "malformed", or None when it is not installed}. Never raises."""
+    from importlib import metadata
+    out = {}
+    for name in LIBRARIES:
+        try:
+            v = metadata.version(name)
+            out[name] = v if _VERSION_RE.match(v or "") else MALFORMED
+        except Exception:  # noqa: BLE001 -- the health block never raises
+            out[name] = None
+    return out
+
+
 def build_identity() -> dict:
     """The /health `build` block. Never raises."""
     try:

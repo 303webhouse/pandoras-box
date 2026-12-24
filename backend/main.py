@@ -2257,6 +2257,14 @@ async def health_check():
     except Exception as _bie:
         build_block = {"identity_readable": False, "error": str(_bie)}
 
+    # R-IV.1658(c): which yfinance this deploy took (requirements.txt does not pin it).
+    libraries_block: dict = {}
+    try:
+        from build_identity import library_versions
+        libraries_block = library_versions()
+    except Exception as _lve:
+        libraries_block = {"error": type(_lve).__name__}
+
     # S8 (R-IV.361): a forward collection needs a surface that shows a missed
     # session WHILE IT CAN STILL BE NOTICED. The data can never show it later --
     # an absent day leaves no row to be absent from.
@@ -2351,6 +2359,7 @@ async def health_check():
         "status": "degraded" if degraded_by else "healthy",
         "degraded_by": degraded_by,
         "build": build_block,
+        "libraries": libraries_block,
         "option_chain_snapshot": s8_block,
         "option_quote_capture": oqc_block,
         "option_quote_grid": oqg_block,

@@ -636,9 +636,19 @@ def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
     return at < datetime.combine(session, close_time(session), tzinfo=ET) + DAILY_SETTLE_DELAY
 
 
+def _answered(frame, syms: list) -> int:
+    """How many of `syms` came back with at least one close."""
+    return 0 if frame is None else sum(not _series(frame, s, False).empty for s in syms)
+
+
 def _download(yf, syms: list, **kw):
     """One yf.download call for `syms` (all of them in the one call). Returns (frame or None,
-    rate_limited)."""
+    rate_limited).
+
+    R-IV.1658(c): from yfinance 1.4.0 a refused symbol is an empty column and a log line; nothing a
+    caller can read says why. So with no reason given, an answer with fewer than half its symbols is
+    taken as a refusal too: the caller keeps what it holds and backs off. (Every read asks for at
+    least five days, so an ordinary answer is never empty, on a holiday or at the weekend either.)"""
     try:
         frame = yf.download(syms, **kw)
     except Exception as e:  # noqa: BLE001
@@ -650,6 +660,11 @@ def _download(yf, syms: list, **kw):
         limited = any(is_rate_limit(v) for k, v in dict(errs).items() if str(k).upper() in wanted)
     except Exception:  # noqa: BLE001
         limited = False
+    if not limited and not errs and frame is not None:
+        got = _answered(frame, syms)
+        if got * 2 < len(syms):
+            logger.warning("[stable_ext] %d of %d symbols came back: taken as a refusal", got, len(syms))
+            limited = True
     return frame, limited
 
 
@@ -702,7 +717,7 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
                                    auto_adjust=True, group_by="ticker", progress=False,
                                    threads=True, actions=False)
         _daily_cache["fetched_at"] = now
-        if daily is not None and not getattr(daily, "empty", True):
+        if daily is not None and not getattr(daily, "empty", True) and not limited:
             _daily_cache["frame"], _daily_cache["session"] = daily, session
         if limited:
             note_rate_limit(now)
