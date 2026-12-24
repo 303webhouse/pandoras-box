@@ -42,7 +42,7 @@
       { pic: 'breadth', text: 'BREADTH. Share of stocks above those three averages' }
     ] },
     futures: { title: 'HOW TO READ FUTURES', rows: [
-      { pic: 'night', text: 'Navy bar: yesterday\u2019s regular-hours range. Teal: tonight\u2019s range. Thin line: the last close. Dot: now.', card: 'indexes' },
+      { pic: 'night', text: 'Navy bar: the last session\u2019s regular-hours range. Teal: tonight\u2019s range. Thin line: the last close. Dot: now.', card: 'indexes' },
       { pic: 'spark', text: 'Prices run about 10 minutes late.' }
     ] },
     flow: { title: 'HOW TO READ FLOW', rows: [
@@ -66,7 +66,7 @@
       { pic: 'movers', text: 'CHEAPEST AND DEAREST. What options price in, as a share of how much the stock has moved. E: reports earnings within two weeks.', card: 'cheap_dear' }
     ] },
     levels: { title: 'HOW TO READ LEVELS', rows: [
-      { pic: 'map', text: 'Navy: yesterday\u2019s range. Teal: value, where most of yesterday\u2019s trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
+      { pic: 'map', text: 'Navy: the last session\u2019s range. Teal: value, where most of its trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
       { pic: 'used', text: 'RANGE USED. Today\u2019s range as a share of a normal day. It does not say which way comes next.' },
       { pic: 'hour', text: 'FIRST HOUR. Whether price has left the range of the first hour.' }
     ] },
@@ -693,14 +693,15 @@
     var out = '';
     if (has(d.indexes)) {
       var legend = '<span class="r2-leg"><i style="width:12px;height:7px;background:' + TEAL + '80"></i>night</span>'
-        + '<span class="r2-leg" style="margin-left:9px"><i style="width:12px;height:4px;background:' + NAVY + '"></i>yesterday</span>';
+        + '<span class="r2-leg" style="margin-left:9px"><i style="width:12px;height:4px;background:' + NAVY + '"></i>last session</span>';
       out += '<section class="r2-card r2-list">' + hd('INDEXES', stateRight(d.indexes) || legend)
         + '<div>' + rowsOf(d.indexes).slice(0, 4).map(function (r) { return futRow(r, nightBar(r)); }).join('') + '</div></section>';
     }
     if (has(d.others)) {
       out += '<section class="r2-card r2-list">' + hd('EVERYTHING ELSE', stateRight(d.others) || 'since the close')
         + '<div>' + rowsOf(d.others).slice(0, 6).map(function (r) {
-          var pts = poly(r.spark || [], 112, 18, 1);
+          /* R-IV.1661: two or three points after the close all draw the same rise, so fewer than eight draw nothing. */
+          var pts = (r.spark || []).length < 8 ? '' : poly(r.spark, 112, 18, 1);
           return futRow(r, pts ? '<svg aria-hidden="true" width="112" height="18" viewBox="0 0 112 18" fill="none" stroke="' + GREY + '" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><polyline points="' + pts + '"/></svg>' : '');
         }).join('') + '</div></section>';
     }
@@ -731,8 +732,9 @@
           + '<line x1="0" x2="312" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + DIM + '" stroke-width="1" stroke-dasharray="3 4"/>'
           + line(calls, tone(t, LIME)) + line(puts, tone(t, RED)) + '</svg>' : '';
       out += '<section class="r2-card' + asleep(t) + '">' + hd('TIDE', st || '<span style="color:' + LIME + '">calls</span>&nbsp; <span style="color:' + RED + '">puts</span>')
-        + (t.state === 'no_reading' ? '' : '<span class="r2-hd"><span class="r2-big" style="color:' + c + '">' + (w || '\u2014') + '</span>'
-          + '<span class="r2-bn" style="color:' + c + '">' + (n == null ? '' : money(n, true)) + '</span></span>' + chart)
+        /* R-IV.1661: PREMIUM SELLING at full size leaves no room for its number at 360 px. */
+        + (t.state === 'no_reading' ? '' : '<span class="r2-hd"><span class="r2-big" style="' + (w.length > 10 ? 'font-size:21px;' : '') + 'color:' + c + '">' + (w || '\u2014') + '</span>'
+          + '<span class="r2-bn" style="white-space:nowrap;color:' + c + '">' + (n == null ? '' : money(n, true)) + '</span></span>' + chart)
         + '</section>';
     }
     var mv = d.movers;
@@ -1001,18 +1003,26 @@
         + '<span class="r2-lvg">' + [['LOW', r.y_low], ['VALUE', r.val], ['TO', r.vah], ['HIGH', r.y_high]].map(function (x) {
           return '<span><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:13px">' + f(x[1]) + '</span></span>';
         }).join('') + '</span></section>';
-    }).join('') + '<span class="r2-legend"><span class="r2-leg"><i style="width:14px;height:3px;background:' + NAVY + ';border-radius:0"></i>yesterday</span>'
+    }).join('') + '<span class="r2-legend"><span class="r2-leg"><i style="width:14px;height:3px;background:' + NAVY + ';border-radius:0"></i>last session</span>'
       + '<span class="r2-leg"><i style="width:14px;height:9px;background:' + TEAL + '4d"></i>value</span>'
       + '<span class="r2-leg"><i style="width:14px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0;border-radius:0"></i>overnight</span></span>';
   }
 
+  /* R-IV.1661: a session that is over costs nothing any more, so its bar goes at the close (the stored
+     prices are the evening before's and still hold it). From 4 PM in New York the date eight hours on is
+     tomorrow's; a half day closes at 1 PM and says after_hours from then, so eleven hours there. */
+  function ahead(d) {
+    var from = etDate((ms(d.built_at) || Date.now()) + (d.session === 'after_hours' ? 11 : 8) * 36e5);
+    return d.days.filter(has).filter(function (x) { return String(x.joint_to || x.date).slice(0, 10) >= from; });
+  }
   function nextHtml(d) {
     var out = '';
     if (Array.isArray(d.days)) {
-      var days = d.days.filter(has).slice(0, 10);
+      var days = ahead(d).slice(0, 10);
+      var cols = days.reduce(function (n, x) { return n + (x.joint_to ? 2 : 1); }, 0) || 1;
       var mx = Math.max.apply(null, days.map(function (x) { return num(x.size_pct) || 0; }).concat([0.1]));
       out += '<section class="r2-card">' + hd('WHAT EACH DAY COSTS', 'SPY \u00b1%')
-        + '<span class="r2-days" role="img" aria-label="ten sessions">' + days.map(function (x) {
+        + '<span class="r2-days" role="img" aria-label="the coming sessions" style="grid-template-columns:repeat(' + cols + ',minmax(0,1fr))">' + days.map(function (x) {
           var v = num(x.size_pct);
           var col = x.notable ? TEAL : x.event ? '#3b4a78' : '#26365a';
           /* R-IV.1641(c)3: a session with no expiry of its own shares ONE bar with the next
@@ -1177,11 +1187,16 @@
     /* (e): the BREAKER pill must never be hidden while the kill switch is armed. */
     brk.hidden = !(has(ks) && (ks.active === true || (ks.display_state && !/^CLEAR/i.test(ks.display_state))));
     setBrand(!brk.hidden);
-    var t = indexAsOf(home);
+    /* R-IV.1661: a closed market is not late. While the three index tiles are closed the dot is grey and
+       the time beside it is the hub's own, how long ago this answer was made; amber still means that
+       the hub has gone quiet. */
+    var by = tileMap(home);
+    var resting = !regular && (home.session === 'closed' || ['spx', 'ndx', 'rut'].every(function (k) { return shut(by[k]); }));
+    var t = resting ? ms(home.built_at) : indexAsOf(home);
     if (t == null) { age.textContent = ''; dot.style.background = AMBER; return; }
     var s = Math.max(0, (Date.now() - t) / 1000);
     age.textContent = ageWords(s);
-    dot.style.background = s > (regular ? 180 : 1200) ? AMBER : LIME;
+    dot.style.background = s > (regular ? 180 : 1200) ? AMBER : resting ? GREY : LIME;
   }
 
   /* R-IV.1652: the desktop's stylesheets (BOOK and the sign-in window use them) wait for Home's first

@@ -100,6 +100,11 @@
   }
   function showLogin() {
     if (_loginShown || document.getElementById('v2-login')) return;
+    // R-IV.1661: on the phone's new look only BOOK needs a sign-in, so the box belongs to BOOK. It is not
+    // drawn once BOOK has been left, and leaving BOOK (its Back button or the phone's own) takes it away.
+    const phone = document.documentElement.classList.contains('r2-on');
+    const inBook = () => /^#positions/.test(location.hash);
+    if (phone && !inBook()) return;
     _loginShown = true;
     const ov = document.createElement('div');
     ov.id = 'v2-login';
@@ -110,6 +115,22 @@
       + '<button type="submit" style="padding:10px;border:none;border-radius:6px;background:#14b8a6;color:#050810;font-weight:700;cursor:pointer">Sign in</button>'
       + '<div id="v2err" style="color:#ff5c33;font-size:12px;min-height:14px"></div></form>';
     document.body.appendChild(ov);
+    if (phone) {
+      const back = document.createElement('button');
+      back.type = 'button'; back.textContent = 'Back'; back.setAttribute('data-login-back', '');
+      back.style.cssText = 'min-height:44px;border:1px solid #223258;border-radius:6px;background:none;color:#8b98ad;font:inherit;font-size:14px;cursor:pointer';
+      ov.querySelector('form').appendChild(back);
+      const left = () => {
+        if (inBook()) return;
+        window.removeEventListener('popstate', left); window.removeEventListener('hashchange', left);
+        ov.remove(); _loginShown = false;
+      };
+      window.addEventListener('popstate', left); window.addEventListener('hashchange', left);
+      back.addEventListener('click', () => {
+        history.replaceState(null, '', location.pathname + location.search);
+        window.dispatchEvent(new PopStateEvent('popstate'));   // BOOK's own listener closes the panel
+      });
+    }
     ov.querySelector('#v2pw').focus();
     ov.querySelector('form').addEventListener('submit', async (e) => {
       e.preventDefault();

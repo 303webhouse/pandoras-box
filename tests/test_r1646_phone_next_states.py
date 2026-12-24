@@ -135,7 +135,9 @@ SERVED = {'a': None, 'mode': 'good'}
 def route(r):
     u = r.request.url
     if '/api/phone/' not in u:
-        return r.fulfill(status=404, content_type='application/json', body='{}')
+        if SERVED.get('hold') is not None:
+            return SERVED['hold'].append(r)
+        return r.fulfill(status=401 if SERVED.get('signed_out') else 404, content_type='application/json', body='{}')
     if SERVED['mode'] == 'fail':
         return r.fulfill(status=502, content_type='application/json', body='{}')
     if SERVED['mode'] == 'warming':
@@ -377,6 +379,109 @@ with sync_playwright() as p:
     back = pg.evaluate("() => [document.documentElement.classList.contains('pp-open'), getComputedStyle(document.querySelector('#r2')).display, document.querySelectorAll('#r2 [data-r2-n=\"0\"] .r2-tn').length]")
     check('(h)17 and closes back to the new look', back == [False, 'flex', 9], back)
     ctx.close()
+
+    # ── R-IV.1661: five faults SPINE saw on the first live evening (Thu 12-24, after the half day) ──
+    # the tide's longest word and a long number stay on one line, inside the card
+    a = answers()
+    a['screens']['flow']['tide'].update(state='closed', word='PREMIUM SELLING', net=-482.3e6)
+    pg, ctx, errs = open_page(b, a)
+    swipe(pg, 'flow')
+    box = pg.evaluate("""(s) => { const c = document.querySelector(s + ' .r2-card'), w = c.querySelector('.r2-big').getBoundingClientRect(),
+      n = c.querySelector('.r2-bn').getBoundingClientRect(), k = c.getBoundingClientRect();
+      return {lines: Math.round(n.height), apart: n.left - w.right, inside: k.right - n.right}; }""", el('flow'))
+    check('R-IV.1661 PREMIUM SELLING and its number: one line, apart, inside the card', box['lines'] < 34 and box['apart'] >= 4 and box['inside'] >= 8, box)
+    ctx.close()
+
+    # a small line needs eight points; two points all draw the same rise
+    a = answers()
+    rows = a['screens']['futures']['others']['rows']
+    rows[0]['spark'], rows[1]['spark'] = [0, 0.4], [0, .1, .2, .1, .3, .2, .4, .5]
+    pg, ctx, errs = open_page(b, a)
+    swipe(pg, 'futures')
+    drawn = pg.evaluate("(s) => [...document.querySelectorAll(s + ' .r2-card:last-of-type .r2-frow')].slice(0, 2).map(r => !!r.querySelector('svg'))", el('futures'))
+    check('R-IV.1661 two points draw no line, eight do', drawn == [False, True], drawn)
+    legend = text(pg, el('futures') + ' .r2-card .r2-hd')
+    check('R-IV.1661 the navy bar is the last session, not yesterday', 'last session' in legend[0] and 'yesterday' not in ' '.join(legend), legend)
+    swipe(pg, 'levels')
+    check('R-IV.1661 and on LEVELS too', 'last session' in ' '.join(text(pg, el('levels') + ' .r2-legend')), text(pg, el('levels') + ' .r2-legend'))
+    ctx.close()
+
+    # the header's dot: a closed market is not late, a quiet hub is
+    DOT = "() => [getComputedStyle(document.querySelector('#r2 .r2-dot')).backgroundColor, document.querySelector('#r2 .r2-agew').textContent]"
+    for name, session, tiles, index_as_of, built_at, want, age in (
+            ('open, prices two minutes old', 'regular', 'ok', AT, '2026-12-16T17:59:55+00:00', LIME, None),
+            ('open, prices hours old', 'regular', 'ok', OLD, '2026-12-16T17:59:55+00:00', (245, 165, 36), None),
+            ('closed for a holiday', 'closed', 'closed', '2026-12-14T18:09:00+00:00', '2026-12-16T17:59:30+00:00', GREY, 's'),
+            ('after a half day, futures shut', 'after_hours', 'closed', OLD, '2026-12-16T17:59:30+00:00', GREY, 's'),
+            ('closed, and the hub has gone quiet', 'closed', 'closed', OLD, OLD, (245, 165, 36), None),
+            ('overnight, futures trading but late', 'overnight', 'ok', OLD, '2026-12-16T17:59:55+00:00', (245, 165, 36), None)):
+        a = answers()
+        a['home'].update(session=session, built_at=built_at)
+        a['home']['header']['index_as_of'] = index_as_of
+        for t in a['home']['tiles'][:3]:
+            t.update(state=tiles, as_of=index_as_of)
+        pg, ctx, errs = open_page(b, a)
+        colour, words = pg.evaluate(DOT)
+        check('R-IV.1661 the dot, %s' % name, rgb(colour) == want and (age is None or words.endswith(age)), (colour, words))
+        ctx.close()
+
+    # signed out, BOOK asks for the password; leaving BOOK takes the box away (it used to stay until a reload)
+    LOOK = "() => [!!document.querySelector('#v2-login'), getComputedStyle(document.querySelector('#r2')).display, location.hash]"
+
+    def settle(pg):
+        for _ in range(6):
+            pg.clock.run_for(300)
+            pg.wait_for_timeout(120)
+
+    pg, ctx, errs = open_page(b, answers())
+    SERVED['signed_out'] = True
+    pg.click('#r2 [data-r2-book]')
+    settle(pg)
+    check('R-IV.1661 signed out, BOOK shows the sign-in box', pg.evaluate(LOOK) == [True, 'none', '#positions'], pg.evaluate(LOOK))
+    size = pg.evaluate("() => { const r = document.querySelector('[data-login-back]').getBoundingClientRect(); return [r.width, r.height]; }")
+    check('R-IV.1661 with a Back button a thumb can hit', min(size) >= 44, size)
+    pg.go_back()
+    settle(pg)
+    check("R-IV.1661 the phone's back takes the box away", pg.evaluate(LOOK) == [False, 'flex', ''], pg.evaluate(LOOK))
+    pg.click('#r2 [data-r2-book]')
+    settle(pg)
+    check('R-IV.1661 and BOOK can be asked for again', pg.evaluate(LOOK) == [True, 'none', '#positions'], pg.evaluate(LOOK))
+    pg.click('[data-login-back]')
+    settle(pg)
+    check('R-IV.1661 its own Back button does the same', pg.evaluate(LOOK) == [False, 'flex', ''], pg.evaluate(LOOK))
+    SERVED['hold'] = []
+    pg.click('#r2 [data-r2-book]')
+    settle(pg)
+    pg.go_back()
+    settle(pg)
+    late, SERVED['hold'] = SERVED['hold'], None
+    for r in late:
+        r.fulfill(status=401, content_type='application/json', body='{}')
+    settle(pg)
+    check('R-IV.1661 a refusal that comes after BOOK was left draws no box', late and pg.evaluate(LOOK) == [False, 'flex', ''], (len(late), pg.evaluate(LOOK)))
+    errs = [e for e in errs if 'GridStack' not in e]      # the desktop's grid library, when its host cannot be reached
+    check('no page error through the sign-in box', not errs, errs)
+    SERVED['signed_out'] = False
+    ctx.close()
+
+    # NEXT: a session's bar goes at its close, and not before
+    for name, session, built_at, first in (
+            ('before the open', 'pre_market', '2026-12-17T13:00:00+00:00', '17'),
+            ('in the session', 'regular', '2026-12-17T18:00:00+00:00', '17'),
+            ('after the close', 'after_hours', '2026-12-17T21:30:00+00:00', '18'),
+            ('at one minute to four', 'regular', '2026-12-17T20:59:00+00:00', '17'),
+            ('just after a half day', 'after_hours', '2026-12-17T18:05:00+00:00', '18'),
+            ('overnight before midnight', 'overnight', '2026-12-18T02:00:00+00:00', '18'),
+            ('at half past midnight in New York', 'overnight', '2026-12-18T05:30:00+00:00', '18'),
+            ('overnight after midnight', 'overnight', '2026-12-18T07:00:00+00:00', '18'),
+            ('on the Sunday', 'closed', '2026-12-20T18:00:00+00:00', '21')):
+        a = answers()
+        a['screens']['next'].update(session=session, built_at=built_at)
+        pg, ctx, errs = open_page(b, a)
+        swipe(pg, 'next')
+        got = pg.evaluate("(s) => { const d = [...document.querySelectorAll(s + ' .r2-day')], g = document.querySelector(s + ' .r2-days'); return [d[0].innerText.trim().split(/\\s+/).pop(), d.length, getComputedStyle(g).gridTemplateColumns.split(' ').length]; }", el('next'))
+        check('R-IV.1661 NEXT %s starts with the %sth and fills the row' % (name, first), got[0] == first and got[1] == got[2], got)
+        ctx.close()
 
     # (b)3 the empty frame, then a good screen kept through "warming" and an error
     pg, ctx, errs = open_page(b, answers(), mode='warming')

@@ -116,6 +116,7 @@ LABELS = {
     "A NORMAL DAY", "HOW TO READ", "notable, no side", "up, bullish", "down, bearish", "late or missing",
     "Half day, closes", "- - month ago", "SLOW READS", "AGORA STATER ABACUS BOOK", "FALLING TOO",
     "INSIDE YESTERDAY", "ABOVE YESTERDAY", "BELOW YESTERDAY", "PREMIUM SELLING",
+    "last session",                                         # R-IV.1661: the navy bar's name, it was "yesterday"
 }
 
 
