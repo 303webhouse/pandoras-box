@@ -45,6 +45,7 @@ TradingView alerts trigger automatic bias overrides during extreme events.
 - **No-downgrade guard:** spy_down_1pct can't overwrite spy_down_2pct
 - **Discord notifications** via `DISCORD_WEBHOOK_CB`
 - **Triggers:** `spy_down_1pct`, `spy_down_2pct`, `spy_up_2pct`, `vix_spike`, `vix_extreme`
+- **`spy_up_2pct` is recorded, not acted on (R-IV.1644, 2026-12-24):** the alert is checked and answered, logged and kept as the last recorded-only alert (`/webhook/circuit_breaker/status`), and never arms the breaker; a state it armed before is cleared at start-up. Nothing changes in TradingView.
 - Integrated into `compute_composite()` as scoring modifier + bias cap/floor
 
 ---

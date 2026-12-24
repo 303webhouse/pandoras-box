@@ -84,6 +84,7 @@
 ### ✅ Circuit Breaker (SPY) — `webhooks/circuit_breaker_spy.pine`
 - **Route:** `/webhook/circuit_breaker`
 - **Triggers:** `spy_down_1pct`, `spy_down_2pct`, `spy_up_2pct`, `spy_recovery`
+- **`spy_up_2pct` is recorded, not acted on (R-IV.1644, 2026-12-24):** the alert is checked and answered, logged and kept as the last recorded-only alert (`/webhook/circuit_breaker/status`), and never arms the breaker; a state it armed before is cleared at start-up. Nothing changes in TradingView.
 - **Payload:** JSON — type ("circuit_breaker"), trigger
 - **Fires:** On state change only
 

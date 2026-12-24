@@ -7,7 +7,7 @@ Triggers:
 - spy_down_2pct: SPY drops 2% intraday -> apply major caution
 - vix_spike: VIX jumps 15%+ -> heightened volatility
 - vix_extreme: VIX > 30 -> extreme fear
-- spy_up_2pct: SPY rallies 2%+ after decline -> recovery signal
+- spy_up_2pct: SPY rallies 2%+ after decline -> RECORDED, NOT ACTED ON since R-IV.1644
 - spy_recovery: SPY back above prior session close -> all-clear
 
 Circuit Breaker Effects:
@@ -80,6 +80,45 @@ _circuit_breaker_state = {
 
 REDIS_CIRCUIT_BREAKER_KEY = "bias:circuit_breaker"
 REDIS_CIRCUIT_BREAKER_TTL = 86400
+
+# ── R-IV.1644: triggers that are RECORDED, NOT ACTED ON ──────────────────────
+# Nick, 2026-12-23 20:53 MT: "Yes, kill the kill switch" -- read by SPINE as yes to one rule:
+# an SPY +2% day no longer arms the breaker. It had no expiry and the hub's own all-clear could
+# not release it, so an up day left BREAKER showing; the no-downgrade guard meant it only ever
+# acted when nothing else was armed. The alert is still checked and answered; it is logged and
+# kept as the last recorded-only alert (its own Redis key, shown by /circuit_breaker/status),
+# and the breaker's state is NOT touched: no floor, cap or modifier, no re-score, no push, no
+# broadcast. The word stays in TRIGGER_SEVERITY, TRIGGER_CLAIMS and composite.py so old rows
+# still read. Every other trigger, the reset, the decay, the disputed flag and the secret check
+# are unchanged.
+RECORDED_ONLY_TRIGGERS = frozenset({"spy_up_2pct"})
+RECORDED_ONLY_NOTE = "received, no action (R-IV.1644)"
+REDIS_RECORDED_ONLY_KEY = "bias:circuit_breaker:recorded_only"
+_LAST_RECORDED_ONLY: Dict[str, Any] = {}
+
+
+def is_recorded_only(trigger: Optional[str]) -> bool:
+    return (trigger or "").lower() in RECORDED_ONLY_TRIGGERS
+
+
+async def _record_no_action(trigger: str) -> Dict[str, Any]:
+    """Log and keep the alert; never raises, never touches the breaker's state."""
+    global _LAST_RECORDED_ONLY
+    _LAST_RECORDED_ONLY = {"trigger": trigger, "received_at": datetime.now(timezone.utc).isoformat(),
+                           "note": RECORDED_ONLY_NOTE}
+    logger.info("Circuit breaker alert %s: %s", trigger, RECORDED_ONLY_NOTE)
+    try:
+        from database.redis_client import get_redis_client
+        client = await get_redis_client()
+        if client:
+            await client.set(REDIS_RECORDED_ONLY_KEY, json.dumps(_LAST_RECORDED_ONLY))
+    except Exception as exc:
+        logger.warning("Could not keep the recorded-only alert: %s", exc)
+    return dict(_LAST_RECORDED_ONLY)
+
+
+def last_recorded_only() -> Dict[str, Any]:
+    return dict(_LAST_RECORDED_ONLY)
 
 # ── Provenance (observability only — no behaviour change) ────────────────────
 # The board's kill-switch cell must say HOW it knows what it knows. Without this
@@ -227,6 +266,15 @@ async def restore_circuit_breaker_state() -> bool:
             restored.setdefault("pending_since", None)
             restored.setdefault("decay_fade", 1.0)
             _circuit_breaker_state = restored
+            if restored.get("active") and is_recorded_only(restored.get("trigger")):
+                # R-IV.1644(b)3: a state armed by a recorded-only trigger before the change is cleared.
+                old = restored.get("trigger")
+                reset_circuit_breaker()
+                _circuit_breaker_state["description"] = (
+                    "cleared at start-up: %s no longer arms the breaker (R-IV.1644)" % old)
+                await _persist_circuit_breaker_state()
+                logger.warning("Circuit breaker armed by %s found at start-up: cleared (R-IV.1644)", old)
+                return True
             _mark_provenance("restored-at-boot", _BOOT_AT)
             logger.info(
                 "Circuit breaker state restored (trigger=%s active=%s pending=%s)",
@@ -637,6 +685,11 @@ async def apply_circuit_breaker(trigger: str) -> Dict[str, Any]:
 
     trigger_lower = trigger.lower()
 
+    # R-IV.1644: recorded, not acted on -- the state is returned untouched.
+    if trigger_lower in RECORDED_ONLY_TRIGGERS:
+        await _record_no_action(trigger_lower)
+        return _circuit_breaker_state.copy()
+
     # No-downgrade guard: check severity
     if _circuit_breaker_state.get("active"):
         current_trigger = _circuit_breaker_state.get("trigger", "")
@@ -859,6 +912,12 @@ async def receive_circuit_breaker_alert(alert: CircuitBreakerTrigger, background
         # Apply circuit breaker logic (fast — in-memory + Redis write)
         state = await apply_circuit_breaker(alert.trigger)
 
+        if is_recorded_only(alert.trigger):
+            # R-IV.1644: no re-score, no composite recompute, no broadcast.
+            return {"status": "success", "trigger": alert.trigger, "action": "none",
+                    "note": RECORDED_ONLY_NOTE, "state": state,
+                    "description": state.get("description")}
+
         # Schedule heavy re-scoring work as background task so TradingView gets a fast response
         background_tasks.add_task(_circuit_breaker_background_work, state)
 
@@ -880,7 +939,8 @@ async def get_circuit_breaker_status():
     state = get_circuit_breaker_state()
     return {
         "status": "ok",
-        "circuit_breaker": state
+        "circuit_breaker": state,
+        "last_recorded_only": last_recorded_only() or None,   # R-IV.1644
     }
 
 
@@ -947,6 +1007,9 @@ async def test_circuit_breaker(trigger: str, _=Depends(require_api_key)):
 
     try:
         state = await apply_circuit_breaker(trigger)
+        if is_recorded_only(trigger):
+            return {"status": "test_success", "trigger": trigger, "action": "none",
+                    "note": RECORDED_ONLY_NOTE, "state": state, "description": state.get("description")}
 
         # Broadcast test state
         try:
