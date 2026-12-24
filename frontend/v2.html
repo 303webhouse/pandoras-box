@@ -30,8 +30,8 @@
           var l = document.createElement('link'); l.rel = 'preload'; l.as = as; l.href = href;
           document.head.appendChild(l);
         }
-        pre(next ? '/assets/phone-r2/phone-r2.css?v=2' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
-        pre(next ? '/assets/phone-r2/phone-r2.js?v=3' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        pre(next ? '/assets/phone-r2/phone-r2.css?v=3' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=4' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -496,10 +496,10 @@
              and stored nowhere, kept for two weeks; ?phone=mock is that look's own test page. */
           var next = q !== 'old' && q !== 'mock';
           var l = document.createElement('link'); l.rel = 'stylesheet';
-          l.href = next ? '/assets/phone-r2/phone-r2.css?v=2' : '/assets/phone-v2/phone-v2.css?v=11';
+          l.href = next ? '/assets/phone-r2/phone-r2.css?v=3' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=3' : '/assets/phone-v2/phone-v2.js?v=20';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=4' : '/assets/phone-v2/phone-v2.js?v=20';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

@@ -73,6 +73,17 @@ def test_every_link_is_the_plain_address():
         assert re.match(r'[\w/]*"', tail), tail
 
 
+def test_the_sheet_names_its_copy():
+    """R-IV.1649(c)2: "v4, loaded Thu 7:12 AM" -- the running script's own pin, the page's load time, Mountain."""
+    assert "document.currentScript" in JS and "window.pv2LoadedAt" in JS
+    line = re.search(r"function versionLine\(\) \{ return (.*?); \}", JS).group(1)
+    assert "'v' + PIN[1] + ', '" in line and "'loaded ' + MT_WD.format(LOADED) + ' ' + MT_HM.format(LOADED)" in line
+    for fmt in ("MT_WD", "MT_HM"):
+        assert re.search(r"var " + fmt + r" = new Intl\.DateTimeFormat\([^)]*timeZone: 'America/Denver'", JS), fmt
+    sheet = JS[JS.index("function keyHtml"):JS.index("/* ── State, reads and painting")]
+    assert sheet.count("versionLine()") == 1 and JS.count("versionLine()") == 2      # the sheet's foot only
+
+
 # ── 2. pins ──────────────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("asset", ["phone-r2.js", "phone-r2.css"])

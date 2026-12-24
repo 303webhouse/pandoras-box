@@ -168,6 +168,15 @@ with sync_playwright() as p:
       c = document.querySelector('#r2 [data-r2-close]').getBoundingClientRect();
       return {h: a.height, beside: Math.abs(a.top - c.top) < 1 && a.right <= c.left, inside: c.right <= innerWidth}; }""")
     check('the ? sheet: CLASSIC is 44px tall, beside CLOSE, and both fit', box['h'] >= 44 and box['beside'] and box['inside'], box)
+    ver = pg.evaluate("""() => { const v = document.querySelector('#r2 .r2-ver'), k = document.querySelector('#r2 .r2-keybox');
+      const c = document.querySelector('#r2 [data-r2-close]').getBoundingClientRect(), r = v.getBoundingClientRect();
+      return {text: v.textContent.replace(/\\u202f/g, ' '), size: parseFloat(getComputedStyle(v).fontSize), under: r.top >= c.bottom,
+              inside: r.right <= innerWidth && r.bottom <= k.getBoundingClientRect().bottom, scrolls: k.scrollHeight > k.clientHeight}; }""")
+    pin = re.search(r'/assets/phone-r2/phone-r2\.js\?v=(\d+)', html).group(1)
+    check('the ? sheet (R-IV.1649(c)2): one grey line under the buttons says which copy and when it was loaded',
+          re.fullmatch('v' + pin + r', loaded (Sun|Mon|Tue|Wed|Thu|Fri|Sat) (1[0-2]|[1-9]):[0-5]\d (AM|PM)', ver['text']) is not None
+          and ver['under'] and ver['size'] >= 11, ver)
+    check("the ? sheet: at 360 x 740 Home's fits with that line, nothing scrolls", ver['inside'] and not ver['scrolls'], ver)
     pg.click('#r2 .r2-classic')
     pg.wait_for_timeout(2500)
     check('the ? sheet: CLASSIC opens the classic page, with the bar back at the top',

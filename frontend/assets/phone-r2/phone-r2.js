@@ -128,6 +128,10 @@
     if (t == null) return '';
     return MT_HM.format(new Date(t)).replace(':00 ', ' ') + ' MT';
   }
+  /* R-IV.1649(c)2: which copy this is and when it was loaded, for the foot of the ? sheet. The page's
+     own check (v2.html) reloads an old copy by itself, so there is no button beside it. */
+  var PIN = /\?v=(\d+)/.exec((document.currentScript || {}).src || ''), LOADED = new Date(window.pv2LoadedAt || Date.now());
+  function versionLine() { return (PIN ? 'v' + PIN[1] + ', ' : '') + 'loaded ' + MT_WD.format(LOADED) + ' ' + MT_HM.format(LOADED); }
   var MT_YMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Denver', year: 'numeric', month: '2-digit', day: '2-digit' });
   var MT_WD = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', weekday: 'short' });
   /* R-IV.1647(c)14: a late time from another day (his day, in Mountain) says that day, "TUE", because
@@ -1081,7 +1085,8 @@
       }).join('') + '</span></section>'
       /* R-IV.1641(b)3: the classic page opens from here too. Beside CLOSE, so the sheet is no taller. */
       + '<div class="r2-foot"><a class="r2-classic m" href="/app?phone=classic">CLASSIC</a>'
-      + '<button type="button" class="r2-close m" data-r2-close>CLOSE</button></div>';
+      + '<button type="button" class="r2-close m" data-r2-close>CLOSE</button></div>'
+      + '<span class="r2-ver m">' + versionLine() + '</span>';
   }
 
   /* ── State, reads and painting ─────────────────────────────────────────────────────────── */
