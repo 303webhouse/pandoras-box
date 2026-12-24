@@ -1,0 +1,1200 @@
+/* Phone, the new look (R-IV.1638, build 33). Shown ONLY at /app?phone=next: the loader in v2.html
+ * loads this file and phone-r2.css instead of phone-v2 for that visit, and stores nothing.
+ *
+ * Home draws only from GET /api/phone/home. Each of the seven swipe screens reads ONE route,
+ * GET /api/phone/screen/<name>, when it is first swiped to. The fields read are listed in the
+ * lane's contract (C:\lane-state\phone-r2\CONTRACT.md). A card whose data is absent is left
+ * out; nothing says "coming soon" (R-IV.1638(h)).
+ *
+ * R-IV.1638(d)1: no sentence outside the ? key. The key's lines (KEY below) are the only
+ * sentences this file draws; every other word is a label from the drawings, a ticker, a date,
+ * a report name or a state word of (e). Words served by the hub are drawn only when they are
+ * in one of the closed word sets below; reasons and basis lines are never drawn.
+ * (d)3: yields, the dollar, oil, gold, bitcoin and VIX are white or teal, never lime or
+ * vermilion (VIX's small word "stress" is the one exception).
+ * (d)5: times are Mountain and say MT.
+ * No list here shows which names are held, and no book figure is read or drawn.
+ * BOOK opens the page's own Positions panel (#positions), as phone-v2 does.
+ */
+(function () {
+  'use strict';
+
+  var NARROW = window.matchMedia('(max-width: 768px)');
+  var PREVIEW = '?phone=next';
+
+  var LIME = '#7CFF6B', RED = '#ff5c33', TEAL = '#14b8a6', AMBER = '#f5a524', WHITE = '#e2e8f0';
+  var GREY = '#8b98ad', DIM = '#7f90aa', CARD = '#0b1122', LINE = '#1b2745', TRACK = '#22314F';
+  var TRACK2 = '#1b2947', NAVY = '#33466e';
+
+  var SCREENS = ['home', 'futures', 'flow', 'sectors', 'rates', 'vol', 'levels', 'next'];
+  var PILLS = ['', 'FUTURES', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'LEVELS', 'NEXT'];
+  var GO = { home: 0, futures: 1, flow: 2, sectors: 3, rates: 4, vol: 5, levels: 6, next: 7 };
+
+  /* ── The ? key: the only sentences on the phone (KEY-WORDS.txt, Key.html) ───────────────── */
+  var KEY = {
+    home: { title: 'HOW TO READ HOME', rows: [
+      { pic: 'dial', text: 'BIAS. 0 is most bearish, 100 most bullish' },
+      { pic: 'ribbon', text: 'REGIME. The last 40 trading days' },
+      { pic: 'crowd', text: 'CROWD. Dot is options traders, ring is futures traders. Far right: all bullish' },
+      { pic: 'premium', text: 'PREMIUM. What SPY options price in, then how much SPY has really moved' },
+      { pic: 'squares', text: 'Above or below the 20, 50 and 200-day average. Hollow: crossed today' },
+      { pic: 'usual', text: 'Today\u2019s move. The ticks mark a normal day' },
+      { pic: 'flow', text: 'FLOW. Money into calls minus money into puts' },
+      { pic: 'breadth', text: 'BREADTH. Share of stocks above those three averages' }
+    ] },
+    futures: { title: 'HOW TO READ FUTURES', rows: [
+      { pic: 'night', text: 'Navy bar: yesterday\u2019s regular-hours range. Teal: tonight\u2019s range. Thin line: the last close. Dot: now.', card: 'indexes' },
+      { pic: 'spark', text: 'Prices run about 10 minutes late.' }
+    ] },
+    flow: { title: 'HOW TO READ FLOW', rows: [
+      { pic: 'tide', text: 'TIDE. Money going into calls and into puts across the whole market. The number is calls minus puts.', card: 'tide' },
+      { pic: 'movers', text: 'WHO MOVES THE TIDE. The stocks pulling it up and down the most.', card: 'movers' },
+      { pic: 'prints', text: 'BIG PRINTS. The largest option trades. OPENED: a new bet still there the next morning. CLOSED: someone getting out.', card: 'prints' }
+    ] },
+    sectors: { title: 'HOW TO READ SECTORS', rows: [
+      { pic: 'cells', text: 'Colour is today\u2019s move. White outline: SPY. Dot: ahead of or behind SPY over 20 days.', card: 'today' },
+      { pic: 'leads', text: 'WHO LEADS, over 20 days. Equal: the average stock against the giants. Small: small companies against large. Spenders: shops and cars against groceries. Chips: chipmakers against SPY. Copper: copper against gold.', card: 'leads' },
+      { pic: 'breadth', text: 'ABOVE THEIR AVERAGE. The share of your watchlist\u2019s names above each average.', card: 'above' }
+    ] },
+    rates: { title: 'HOW TO READ RATES', rows: [
+      { pic: 'curve', text: 'Solid line: today. Dashed: a month ago. bp: hundredths of a percent.', card: 'curve' },
+      { pic: 'usual', text: '2s10s: the 10-year yield minus the 2-year. CREDIT: the extra yield junk bonds pay. REAL: the 10-year after inflation. BREAKEVEN: the inflation the bond market expects.' }
+    ] },
+    vol: { title: 'HOW TO READ VOL', rows: [
+      { pic: 'priced', text: 'PREMIUM. Dot: what options price in. Ring: how much it has really moved in 20 days. Dot left of the ring means options are cheap, calls and puts alike.', card: 'premium' },
+      { pic: 'vixcurve', text: 'VIX CURVE. The price of fear for the next 9 days out to 6 months. Rising is calm. Falling is stress.', card: 'curve' },
+      { pic: 'flow', text: 'PUT MARKUP. How much more puts cost than calls. EXIT COST. The spread you pay to get out, against normal.', card: 'put_markup|exit_cost' },
+      { pic: 'movers', text: 'CHEAPEST AND DEAREST. What options price in, as a share of how much the stock has moved.', card: 'cheap_dear' }
+    ] },
+    levels: { title: 'HOW TO READ LEVELS', rows: [
+      { pic: 'map', text: 'Navy: yesterday\u2019s range. Teal: value, where most of yesterday\u2019s trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
+      { pic: 'used', text: 'RANGE USED. Today\u2019s range as a share of a normal day. It does not say which way comes next.' },
+      { pic: 'hour', text: 'FIRST HOUR. Whether price has left the range of the first hour.' }
+    ] },
+    next: { title: 'HOW TO READ NEXT', rows: [
+      { pic: 'days', text: 'Each bar is the size of move SPY options price in for that day, up or down. About two days in three stay inside it.', card: 'days' }
+    ] }
+  };
+  var COLOURS = [[LIME, 'up, bullish'], [RED, 'down, bearish'], [TEAL, 'notable, no side'], [AMBER, 'late or missing']];
+
+  /* ── Small helpers ─────────────────────────────────────────────────────────────────────── */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  /* Naive timestamps from this backend are UTC (v2.js isoUtc). */
+  function isoUtc(s) {
+    if (!s) return null;
+    s = String(s);
+    if (/^\d{4}-\d\d-\d\d$/.test(s)) return null;           // a date is not an instant
+    return /[zZ]$|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z';
+  }
+  function ms(iso) { var t = Date.parse(isoUtc(iso) || ''); return Number.isFinite(t) ? t : null; }
+  function num(v) { var n = v == null || v === '' ? NaN : Number(v); return Number.isFinite(n) ? n : null; }
+  function has(o) { return o != null && typeof o === 'object'; }
+  function okish(o) { return has(o) && (o.state === 'ok' || o.state === 'closed' || o.state == null); }
+  var MINUS = '\u2212';
+  function signed(v, dp) { return (v > 0 || (v === 0 && dp >= 0) ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(dp); }
+  function signedPct(v, dp) { return signed(v, dp) + '%'; }
+  function smallPct(v) { return signedPct(v, Math.abs(v) < 0.1 ? 2 : 1); }
+  function price(v) {
+    if (v == null) return '\u2014';
+    return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2);
+  }
+  function price2(v) {      // the futures screen keeps two places on big numbers too
+    if (v == null) return '\u2014';
+    return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function money(v, withSign) {
+    var a = Math.abs(v), s = withSign ? (v >= 0 ? '+' : MINUS) : '';
+    if (a >= 1e9) return s + '$' + (a / 1e9).toFixed(1) + 'B';
+    if (a >= 1e6) return s + '$' + (a >= 1e8 ? Math.round(a / 1e6) : (a / 1e6).toFixed(a >= 1e7 ? 0 : 1)) + 'M';
+    return s + '$' + Math.round(a / 1e3) + 'K';
+  }
+  function clamp(x, lo, hi) { return Math.max(lo, Math.min(hi, x)); }
+  function alpha(hex, a) { return hex + a; }
+
+  var MT_HM = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', hour: 'numeric', minute: '2-digit' });
+  var ET_WD = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short' });
+  var ET_YMD = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+  /* "1:42 PM MT", "11 AM MT" (R-IV.1638(d)5). */
+  function mt(iso) {
+    var t = ms(iso);
+    if (t == null) return '';
+    return MT_HM.format(new Date(t)).replace(':00 ', ' ') + ' MT';
+  }
+  function dayNoon(d) { return new Date(String(d).slice(0, 10) + 'T17:00:00Z'); }
+  function wd(d) { return d ? ET_WD.format(dayNoon(d)).toUpperCase() : ''; }
+  function dayNum(d) { return d ? String(Number(String(d).slice(8, 10))) : ''; }
+  function etDate(t) { return ET_YMD.format(new Date(t)); }
+  /* The weekday before d, skipping the weekend (holidays are not known here). */
+  function prevWeekday(d) {
+    var t = Date.parse(d + 'T12:00:00Z') - 86400000;
+    while ([0, 6].indexOf(new Date(t).getUTCDay()) >= 0) t -= 86400000;
+    return new Date(t).toISOString().slice(0, 10);
+  }
+
+  /* Lean -> colour (lime bullish, vermilion bearish, teal notable, white neutral). */
+  function leanHex(lean) {
+    var l = String(lean || '').toLowerCase();
+    if (l.indexOf('bull') >= 0) return LIME;
+    if (l.indexOf('bear') >= 0) return RED;
+    if (l === 'notable') return TEAL;
+    return WHITE;
+  }
+  var RS_LIME = ['uptrend', 'melt_up', 'recovery', 'narrow_uptrend'];
+  var RS_RED = ['breakdown', 'bear_market', 'bear_market_rally', 'crash_liquidation'];
+
+  /* ── Drawing pieces ────────────────────────────────────────────────────────────────────── */
+  function hd(label, right, rightStyle) {
+    return '<span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-hr"'
+      + (rightStyle ? ' style="' + rightStyle + '"' : '') + '>' + (right || '') + '</span></span>';
+  }
+  function abs(style) { return '<span style="position:absolute;' + style + '"></span>'; }
+
+  /* R-IV.1638(d)4: today's move in usual days. Centre unchanged, ticks one usual day, ends 2.5. */
+  function usualBar(ud, colour) {
+    if (ud == null) return '';
+    var w = clamp(Math.abs(ud), 0, 2.5) * 20;
+    var left = ud >= 0 ? 50 : 50 - w;
+    return '<span class="r2-ubar" role="img" aria-label="' + Math.abs(ud).toFixed(1) + ' usual days">'
+      + abs('left:0;right:0;top:2px;height:4px;border-radius:2px;background:' + TRACK2)
+      + abs('left:' + left.toFixed(1) + '%;width:' + Math.max(w, 1.5).toFixed(1) + '%;top:2px;height:4px;border-radius:2px;background:' + colour)
+      + abs('left:30%;top:0;width:1px;height:8px;background:' + DIM)
+      + abs('left:70%;top:0;width:1px;height:8px;background:' + DIM)
+      + '</span>';
+  }
+  /* A bar from a centre zero: frac in -1..1 of the half width. */
+  function centreBar(frac, colour) {
+    var w = clamp(Math.abs(frac), 0, 1) * 50;
+    return '<span class="r2-cbar">'
+      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:' + TRACK)
+      + abs('left:' + (frac >= 0 ? 50 : 50 - w).toFixed(1) + '%;width:' + w.toFixed(1) + '%;top:4px;height:6px;border-radius:3px;background:' + colour)
+      + abs('left:50%;top:1px;width:1px;height:12px;background:' + GREY)
+      + '</span>';
+  }
+  function fillBar(pct, colour, tickAt) {
+    return '<span class="r2-cbar">'
+      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:' + TRACK)
+      + abs('left:0;width:' + clamp(pct, 0, 100).toFixed(1) + '%;top:4px;height:6px;border-radius:3px;background:' + colour)
+      + (tickAt != null ? abs('left:' + tickAt.toFixed(1) + '%;top:1px;width:1px;height:12px;background:' + GREY) : '')
+      + '</span>';
+  }
+  function dial(pos) {
+    var seg = [RED, '#a8452f', '#33415f', '#4f9a4b', LIME].map(function (c) {
+      return '<span style="flex:1;height:6px;border-radius:2px;background:' + c + '"></span>';
+    }).join('');
+    return '<span class="r2-dial" role="img" aria-label="' + pos + ' of 100">' + seg
+      + (pos != null ? abs('left:calc(' + pos + '% - 2px);top:0;width:4px;height:14px;border-radius:2px;background:' + WHITE + ';box-shadow:0 0 0 2px ' + CARD) : '')
+      + '</span>';
+  }
+  function ribbon(labels, held) {
+    var list = (labels || []).slice(-40);
+    var strong = clamp(num(held) || 0, 0, list.length);
+    return '<span class="r2-ribbon" role="img" aria-label="40 sessions">' + list.map(function (lb, i) {
+      var c = RS_RED.indexOf(lb) >= 0 ? RED : RS_LIME.indexOf(lb) >= 0 ? LIME : '#5b6b88';
+      return '<span style="background:' + c + ';opacity:' + (i >= list.length - strong ? 1 : 0.72) + '"></span>';
+    }).join('') + '</span>';
+  }
+  function crowdBar(dot, ring) {
+    return '<span class="r2-cbar">'
+      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:linear-gradient(90deg,' + TEAL + '99 0%,' + TEAL + '99 10%,' + TRACK + ' 10%,' + TRACK + ' 90%,' + TEAL + '99 90%,' + TEAL + '99 100%)')
+      + abs('left:50%;top:2px;width:1px;height:10px;background:' + DIM)
+      + (dot != null ? abs('left:calc(' + dot + '% - 5px);top:2px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + TEAL + ';border:2px solid ' + TEAL) : '')
+      + (ring != null ? abs('left:calc(' + ring + '% - 5px);top:2px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + CARD + ';border:2px solid ' + GREY) : '')
+      + '</span>';
+  }
+  function premiumBar(pos, colour) {
+    if (pos == null) return '<span class="r2-cbar">' + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:' + TRACK) + '</span>';
+    var lo = Math.min(pos, 50), hi = Math.max(pos, 50);
+    return '<span class="r2-cbar">'
+      + abs('left:0;right:0;top:4px;height:6px;border-radius:3px;background:' + TRACK)
+      + abs('left:' + lo + '%;width:' + (hi - lo) + '%;top:4px;height:6px;border-radius:3px;background:' + colour)
+      + abs('left:50%;top:1px;width:1px;height:12px;background:' + GREY)
+      + '</span>';
+  }
+  function squares(row) {
+    if (!has(row)) return '';
+    return '<span class="r2-sq" role="img" aria-label="20 50 200">' + ['20', '50', '200'].map(function (n) {
+      var s = row[n];
+      if (!has(s)) return '<i style="border-color:' + LINE + '"></i>';
+      var c = s.above ? LIME : RED;
+      return '<i style="border-color:' + c + ';background:' + (s.changed ? 'transparent' : c) + '"></i>';
+    }).join('') + '</span>';
+  }
+  function dots(active) {
+    var out = '<span class="r2-dots" role="img" aria-label="' + (active + 1) + ' of 8">';
+    for (var i = 0; i < 8; i++) out += '<i' + (i === active ? ' class="on"' : '') + '></i>';
+    return out + '</span>';
+  }
+  function pills(active) {
+    var out = '<div class="r2-pills">';
+    for (var i = 1; i < 8; i++) {
+      out += '<button type="button" class="r2-pill m" data-r2-go="' + i + '"'
+        + (i === active ? ' aria-current="true"' : '') + '>' + PILLS[i] + '</button>';
+    }
+    return out + '</div>';
+  }
+  /* A range map: yesterday's range (navy), value (teal), the busiest price, the last close,
+     the overnight bracket and now (white dot). Prices -> 3.7%..96.3% of the width. */
+  function rangeMap(r) {
+    var keys = ['y_low', 'y_high', 'val', 'vah', 'poc', 'close', 'now', 'on_low', 'on_high'];
+    var vals = keys.map(function (k) { return num(r[k]); }).filter(function (v) { return v != null; });
+    if (vals.length < 2) return '';
+    var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+    if (hi <= lo) hi = lo + 1;
+    var x = function (v) { return 3.7 + (v - lo) / (hi - lo) * 92.6; };
+    var out = '<span class="r2-map" role="img" aria-label="map">';
+    var yl = num(r.y_low), yh = num(r.y_high), vl = num(r.val), vh = num(r.vah), poc = num(r.poc);
+    var cl = num(r.close), now = num(r.now), ol = num(r.on_low), oh = num(r.on_high);
+    if (yl != null && yh != null) out += abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:8px;height:3px;border-radius:2px;background:' + NAVY);
+    if (vl != null && vh != null) out += abs('left:' + x(vl).toFixed(1) + '%;width:' + (x(vh) - x(vl)).toFixed(1) + '%;top:3px;height:13px;border-radius:3px;background:' + TEAL + '4d');
+    if (poc != null) out += abs('left:' + x(poc).toFixed(1) + '%;top:3px;width:2px;height:13px;background:' + TEAL);
+    if (cl != null) out += abs('left:' + x(cl).toFixed(1) + '%;top:1px;width:1px;height:17px;background:' + GREY);
+    if (now != null) out += abs('left:calc(' + x(now).toFixed(1) + '% - 6px);top:3px;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + WHITE + ';border:2px solid ' + CARD);
+    if (ol != null && oh != null) out += abs('left:' + x(ol).toFixed(1) + '%;width:' + (x(oh) - x(ol)).toFixed(1) + '%;top:21px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0');
+    return out + '</span>';
+  }
+  /* R-IV.1637(b)4: with no stored value area the word is against yesterday's range instead. */
+  var VALUE_WORDS = { 'GAP UP': LIME, 'ABOVE VALUE': LIME, 'IN VALUE': WHITE, 'BELOW VALUE': RED, 'GAP DOWN': RED,
+    'ABOVE YESTERDAY': LIME, 'INSIDE YESTERDAY': WHITE, 'BELOW YESTERDAY': RED };
+  function poly(vals, w, h, pad) {
+    var v = vals.map(num).filter(function (x) { return x != null; });
+    if (v.length < 2) return '';
+    var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v), rng = hi - lo || 1, step = w / (v.length - 1);
+    return v.map(function (y, i) { return (i * step).toFixed(1) + ',' + (pad + (h - 2 * pad) * (1 - (y - lo) / rng)).toFixed(1); }).join(' ');
+  }
+  /* VIX over 3-month VIX: calm under 0.92, flat to 1.00, stress at 1.00 and above ((f)2). */
+  function curveWord(ratio) {
+    var r = num(ratio);
+    if (r == null) return null;
+    return r >= 1 ? 'stress' : r >= 0.92 ? 'flat' : 'calm';
+  }
+  function curveWordHtml(w) {
+    return w ? '<span style="color:' + (w === 'stress' ? RED : GREY) + '">' + w + '</span>' : '';
+  }
+  var MISSING = '<span style="color:' + AMBER + '">no reading</span>';
+
+  /* ── Home ───────────────────────────────────────────────────────────────────────────────── */
+  var TILE_KEYS = { 'S&P': 'spx', 'Nasdaq': 'ndx', 'Russell': 'rut', 'VIX': 'vix', '10-year yield': 'tnx',
+    'Dollar index': 'dxy', 'Crude': 'oil', 'Gold': 'gold', 'Bitcoin': 'btc', 'Credit': 'credit' };
+  var ETF_OF = { spx: 'SPY', ndx: 'QQQ', rut: 'IWM' };
+  var FUT_OF = { spx: 'ES', ndx: 'NQ', rut: 'RTY' };
+  var LABEL = { vix: 'VIX', tnx: '10-YEAR', dxy: 'DOLLAR', oil: 'OIL', gold: 'GOLD', btc: 'BITCOIN', credit: 'CREDIT' };
+  var TILE_GO = { vix: 'vol', tnx: 'rates', credit: 'rates', dxy: 'rates', oil: 'futures', gold: 'futures', btc: 'futures' };
+
+  function tileMap(home) {
+    var by = {};
+    (home.tiles || []).forEach(function (t) {
+      if (!has(t)) return;
+      var k = t.key || TILE_KEYS[t.name];
+      if (k && !by[k]) by[k] = t;
+    });
+    return by;
+  }
+  function inSession(home) { return home.session === 'regular'; }
+
+  function tileHtml(k, t, home, alarmOn) {
+    var regular = inSession(home);
+    var isIndex = !!ETF_OF[k];
+    var label = isIndex ? (regular ? ETF_OF[k] : FUT_OF[k]) : LABEL[k];
+    var go = isIndex ? (regular ? 'levels' : 'futures') : TILE_GO[k];
+    var right = isIndex ? squares(((home.trend || {}).rows || {})[ETF_OF[k]]) : '';
+    var ud = has(t) ? num(t.ud) : null;
+    var big = '\u2014', bigColour = WHITE, small = '', bar = '', dim = false, style = '';
+    var stock = isIndex || k === 'credit';
+    if (!has(t) || t.state === 'no_reading') {
+      small = MISSING;
+    } else {
+      var pct = num(t.pct), last = num(t.last);
+      var moveColour = WHITE;
+      if (stock) {
+        var mag = ud != null ? Math.abs(ud) : (pct != null ? Math.abs(pct) : 0);   // no ud: a usual day read as 1%
+        var dir = ud != null ? ud : pct;
+        if (mag >= 0.25 && dir) moveColour = dir > 0 ? LIME : RED;
+        if (ud != null && Math.abs(ud) >= 2) style = 'background:' + alpha(moveColour, '33') + ';border-color:' + moveColour;
+      } else if (ud != null && Math.abs(ud) >= 2) {
+        moveColour = TEAL;                    // macro tiles turn teal from 2 usual days
+      }
+      if (isIndex) {
+        big = pct == null ? '\u2014' : signedPct(pct, 2);
+        small = price(last);
+      } else if (k === 'credit') {
+        big = pct == null ? '\u2014' : signedPct(pct, 1);
+        small = num(t.spread_bp) != null ? Math.round(num(t.spread_bp)) + ' bp' : '';
+      } else if (k === 'vix') {
+        big = last == null ? '\u2014' : last.toFixed(1);
+        var cw = curveWord(t.curve_ratio);
+        var chg = num(t.change_pts);
+        if (!regular) {
+          dim = true;
+          right = '<span style="color:' + DIM + '">CLOSE</span>';
+          small = curveWordHtml(cw);
+        } else if (alarmOn && pct != null) {
+          small = signedPct(pct, 0);
+        } else {
+          small = (chg != null ? signed(chg, 1) + ' ' : '') + curveWordHtml(cw);
+        }
+      } else if (k === 'tnx') {
+        big = last == null ? '\u2014' : (t.approx ? '\u2248' : '') + last.toFixed(2) + '%';
+        small = num(t.change_bp) != null ? signed(num(t.change_bp), 1) + ' bp' : '';
+      } else {
+        big = price(last);
+        small = pct != null ? smallPct(pct) : '';
+      }
+      bigColour = moveColour;
+      bar = usualBar(ud, stock ? (moveColour === WHITE ? GREY : moveColour) : (moveColour === TEAL ? TEAL : GREY));
+      if (t.state === 'stale') {
+        bigColour = GREY;
+        small = '<span style="color:' + AMBER + '">' + esc(mt(t.as_of)) + '</span>';
+      }
+    }
+    return '<button type="button" class="r2-tile' + (dim ? ' r2-asleep' : '') + '" data-r2-go="' + GO[go] + '"'
+      + (style ? ' style="' + style + '"' : '') + '>'
+      + '<span class="r2-tl">' + label + right + '</span>'
+      + '<span class="r2-tn" style="color:' + bigColour + '">' + big + '</span>'
+      + '<span class="r2-ts">' + small + '</span>' + bar + '</button>';
+  }
+
+  function callCard(o) {
+    return '<button type="button" class="r2-call" data-r2-go="' + GO[o.go] + '" style="border-color:' + o.border + '">'
+      + '<span class="r2-hd"><span class="r2-lb">' + o.label + '</span><span class="r2-cn">' + (o.number || '') + '</span></span>'
+      + '<span class="r2-word" style="color:' + o.colour + '">' + o.word + '</span>' + o.visual + '</button>';
+  }
+  function callState(c) {
+    /* (e) late: the time replaces the small figure, in amber; missing: a dash and "no reading". */
+    if (!has(c) || c.state === 'no_reading') return { word: '\u2014', colour: GREY, number: MISSING, missing: true };
+    if (c.state === 'stale') return { stale: '<span style="color:' + AMBER + '">' + esc(mt(c.as_of)) + '</span>' };
+    return {};
+  }
+  function premiumWord(w) { return String(w || '').replace(/^PREMIUM\s+/i, ''); }
+  function callsHtml(calls) {
+    var mm = calls.market_mix, rg = calls.regime, cr = calls.crowd, pr = calls.premium;
+    var out = [];
+    var s = callState(mm);
+    out.push(callCard({ label: 'BIAS', go: 'sectors', number: s.number || s.stale || (num((mm || {}).position) != null ? mm.position : ''),
+      word: s.word || esc(mm.word), colour: s.colour || (s.stale ? GREY : leanHex(mm.lean)),
+      border: s.missing ? LINE : alpha(leanHex(mm.lean) === WHITE ? LINE : leanHex(mm.lean), s.missing ? '' : '73'),
+      visual: dial(s.missing ? null : num(mm.position)) }));
+    s = callState(rg);
+    out.push(callCard({ label: 'REGIME', go: 'levels', number: s.number || s.stale || (num((rg || {}).number) != null ? 'DAY ' + rg.number : ''),
+      word: s.word || esc(rg.word), colour: s.colour || (s.stale ? GREY : leanHex(rg.lean)),
+      border: s.missing || leanHex((rg || {}).lean) === WHITE ? LINE : alpha(leanHex(rg.lean), '73'),
+      visual: s.missing ? ribbon([], 0) : ribbon(rg.ribbon, rg.number) }));
+    s = callState(cr);
+    var f = (cr || {}).fact || {};
+    out.push(callCard({ label: 'CROWD', go: 'vol', number: s.number || s.stale || (num(f.extreme) != null && num(f.of) != null ? f.extreme + ' OF ' + f.of : ''),
+      word: s.word || esc(cr.word), colour: s.colour || (s.stale ? GREY : leanHex(cr.lean)),
+      border: s.missing || leanHex((cr || {}).lean) === WHITE ? LINE : alpha(leanHex(cr.lean), '73'),
+      visual: s.missing ? crowdBar(null, null) : crowdBar(num((cr.positions || {})['PUT/CALL']), num((cr.positions || {}).FUTURES)) }));
+    s = callState(pr);
+    var pf = (pr || {}).fact || {};
+    out.push(callCard({ label: 'PREMIUM', go: 'vol',
+      number: s.number || s.stale || (num(pf.implied) != null && num(pf.realized) != null ? num(pf.implied).toFixed(1) + ' / ' + num(pf.realized).toFixed(1) : ''),
+      word: s.word || esc(premiumWord(pr.word)), colour: s.colour || (s.stale ? GREY : leanHex(pr.lean)),
+      border: s.missing || leanHex((pr || {}).lean) === WHITE ? LINE : alpha(leanHex(pr.lean), '73'),
+      visual: premiumBar(s.missing ? null : num(pr.position), leanHex((pr || {}).lean) === WHITE ? GREY : leanHex((pr || {}).lean)) }));
+    return '<div class="r2-calls">' + out.join('') + '</div>';
+  }
+
+  var TIDE_SHORT = { 'BULL FLOW': 'BULL', 'BEAR FLOW': 'BEAR', 'TWO-WAY': 'TWO-WAY', 'PREMIUM SELLING': 'SELLING' };
+  function tideColour(w) { return w === 'BULL FLOW' ? LIME : w === 'BEAR FLOW' ? RED : w === 'PREMIUM SELLING' ? TEAL : WHITE; }
+  function flowMini(tape) {
+    var t = (tape || {}).tide;
+    var right, bar = centreBar(0, GREY), dim = false;
+    if (!has(t) || t.state === 'no_reading') right = MISSING;
+    else if (t.state === 'closed') { right = '<span style="color:' + DIM + '">CLOSE</span>'; dim = true; }
+    else {
+      var w = TIDE_SHORT[t.word] || '', n = num(t.net);
+      var c = tideColour(t.word);
+      if (t.state === 'stale') c = GREY;
+      right = '<span style="color:' + c + '">' + w + (n != null ? ' ' + money(n, true) : '') + '</span>'
+        + (t.state === 'stale' ? ' <span style="color:' + AMBER + '">' + esc(mt(t.as_of)) + '</span>' : '');
+      if (n != null) bar = centreBar(n / 250e6, c);
+    }
+    return '<button type="button" class="r2-mini' + (dim ? ' r2-asleep' : '') + '" data-r2-go="2">'
+      + '<span class="r2-hd"><span class="r2-lb">FLOW</span><span class="r2-mv">' + right + '</span></span>' + bar + '</button>';
+  }
+  function breadthTone(v) { return v >= 60 ? LIME : v <= 40 ? RED : TEAL; }
+  function lastSession(home) {
+    if (home.last_session) return String(home.last_session).slice(0, 10);
+    var c = home.calls || {}, cands = [(c.regime || {}).settled, (c.premium || {}).settled, ((home.tape || {}).sectors || {}).close_date];
+    return cands.filter(Boolean).map(function (d) { return String(d).slice(0, 10); }).sort().pop() || null;
+  }
+  function breadthVals(home) {
+    var tape = home.tape || {}, b = tape.breadth, a = tape.above_50dma;
+    if (has(b) && b.state !== 'no_reading') return { v: [num(b.d20), num(b.d50), num(b.d200)], date: b.date, state: b.state };
+    if (has(a) && a.state !== 'no_reading' && num(a.pct) != null) return { v: [null, num(a.pct), null], date: a.date, state: a.state };
+    return null;
+  }
+  function breadthMini(home) {
+    var b = breadthVals(home);
+    var right, bars = '';
+    if (!b) right = MISSING;
+    else {
+      var old = b.date && lastSession(home) && String(b.date).slice(0, 10) < lastSession(home);
+      right = (old ? '<span style="color:' + AMBER + '">' + wd(b.date) + '</span> ' : '')
+        + b.v.map(function (v) { return v == null ? '\u2014' : String(Math.round(v)); }).join(' ');
+      bars = b.v.map(function (v) {
+        return '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + breadthTone(v) + '"></i>') + '</span>';
+      }).join('');
+    }
+    return '<button type="button" class="r2-mini" data-r2-go="3">'
+      + '<span class="r2-hd"><span class="r2-lb">BREADTH</span><span class="r2-mv">' + right + '</span></span>'
+      + '<span class="r2-fbs">' + bars + '</span></button>';
+  }
+  function cellBg(p) {
+    if (p == null || p === 0) return LINE;
+    var a = Math.min(0.75, 0.10 + 0.25 * Math.abs(p));
+    return p > 0 ? 'rgba(124,255,107,' + a.toFixed(2) + ')' : 'rgba(255,92,51,' + a.toFixed(2) + ')';
+  }
+  function sectorsCard(home) {
+    var s = (home.tape || {}).sectors;
+    if (!has(s)) return '';
+    if (s.state === 'no_reading' || !(s.rows || []).length) {
+      return '<button type="button" class="r2-card r2-tight" data-r2-go="3">' + hd('SECTORS', MISSING) + '</button>';
+    }
+    var rows = s.rows.filter(function (r) { return has(r) && num(r.pct) != null; })
+      .map(function (r) { return { sym: r.symbol, p: num(r.pct) }; });
+    if (num(s.spy) != null) rows.push({ sym: 'SPY', p: num(s.spy), spy: true });
+    rows.sort(function (a, b) { return b.p - a.p; });
+    var right = num(s.beating) != null && num(s.of) != null ? s.beating + ' of ' + s.of + ' beat SPY' : '';
+    return '<button type="button" class="r2-card r2-tight" data-r2-go="3">' + hd('SECTORS', right)
+      + '<span class="r2-cells">' + rows.map(function (r) {
+        return '<span style="background:' + cellBg(r.p) + (r.spy ? ';border-color:' + WHITE : '') + '"><b>' + esc(r.sym) + '</b>' + signedPct(r.p, 1) + '</span>';
+      }).join('') + '</span></button>';
+  }
+  function openMapCard(home) {
+    var o = home.open_map;
+    if (!has(o)) return '';
+    var word = VALUE_WORDS[o.word] ? '<span style="color:' + VALUE_WORDS[o.word] + '">' + o.word + '</span>' : '';
+    if (o.state === 'no_reading') word = MISSING;
+    else if (o.state === 'stale') word = '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>';
+    return '<button type="button" class="r2-card r2-tight r2-om" data-r2-go="6">' + hd('IF IT OPENED NOW', word, 'font-size:12px;font-weight:600')
+      + (o.state === 'no_reading' ? '' : rangeMap(o)) + '</button>';
+  }
+  var WORLD_CITIES = ['Tokyo', 'Hong Kong', 'Frankfurt', 'London', 'Paris', 'Sydney', 'Seoul', 'Europe'];
+  function worldCard(home) {
+    var w = home.world;
+    if (!has(w)) return '';
+    if (w.state === 'no_reading' || !(w.rows || []).length) return '<button type="button" class="r2-card r2-tight" data-r2-go="1">' + hd('WORLD', MISSING) + '</button>';
+    var rows = w.rows.filter(has).slice(0, 5);
+    var open = rows.filter(function (r) { return r.open && WORLD_CITIES.indexOf(r.city) >= 0; })
+      .map(function (r) { return r.city; }).filter(function (c, i, a) { return a.indexOf(c) === i; });
+    return '<button type="button" class="r2-card r2-tight" data-r2-go="1">' + hd('WORLD', open.length ? esc(open.join(', ')) + ' open' : '')
+      + '<span class="r2-cells r2-c' + rows.length + '">' + rows.map(function (r) {
+        var p = num(r.pct);
+        return '<span style="background:' + cellBg(p) + (r.open ? ';border-color:' + WHITE : '') + '"><b>' + esc(String(r.name || '').slice(0, 7)) + '</b>'
+          + (p == null ? '\u2014' : signedPct(p, 1)) + '</span>';
+      }).join('') + '</span></button>';
+  }
+  /* Report names; "FOMC 2pm" (ET, from the event strip) is written in Mountain time. */
+  function reportLabel(lb) {
+    var m = /^(.*?)\s*(\d{1,2})(am|pm)$/i.exec(String(lb || ''));
+    if (!m) return String(lb || '');
+    var h = Number(m[2]) % 12 + (m[3].toLowerCase() === 'pm' ? 12 : 0) - 2;
+    return m[1] + ', ' + ((h % 12) || 12) + (h < 12 ? ' AM' : ' PM') + ' MT';
+  }
+  /* "closes 1:00 PM ET today" -> the MT clock (ET and MT change clocks on the same days). */
+  function etWordsToMt(words) {
+    var m = /(\d{1,2}):(\d\d)\s*(AM|PM)\s*ET/i.exec(String(words || ''));
+    if (!m) return null;
+    var h = Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0) - 2;
+    return ((h % 12) || 12) + (m[2] !== '00' ? ':' + m[2] : '') + (h < 12 ? ' AM' : ' PM') + ' MT';
+  }
+  function nextDates(home) {
+    var n = home.next || {};
+    if (Array.isArray(n.dates)) return n.dates.filter(has);
+    var out = [];
+    var td = n.today;
+    if (okish(td) && td.words) {
+      if (/holiday/i.test(td.words)) out.push({ date: td.date, kind: 'closed' });
+      else { var t = etWordsToMt(td.words); if (t) out.push({ date: td.date, kind: 'half_day', mt: t }); }
+    }
+    ['macro', 'fed'].forEach(function (k) { if (okish(n[k]) && n[k].date) out.push({ date: n[k].date, kind: 'report', label: n[k].label }); });
+    if (okish(n.opex) && n.opex.date) out.push({ date: n.opex.date, kind: 'report', label: 'OpEx' });
+    out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    return out.filter(function (d, i, a) { return !i || d.date !== a[i - 1].date || d.label !== a[i - 1].label; });
+  }
+  function dateWords(d, long) {
+    if (d.kind === 'closed') return 'Closed';
+    if (d.kind === 'half_day') {
+      var t = d.mt || (d.close_at ? mt(d.close_at) : '');
+      return 'Half day' + (t ? (long ? ', closes ' : ', ') + t : '');
+    }
+    return esc(reportLabel(d.label));
+  }
+  function nextStrip(home) {
+    var list = nextDates(home).slice(0, 2);
+    if (!list.length) return '';
+    return '<button type="button" class="r2-strip" data-r2-go="7">' + list.map(function (d) {
+      return '<span><span class="r2-sd">' + wd(d.date) + '</span><span class="r2-st">' + dateWords(d, false) + '</span></span>';
+    }).join('') + '</button>';
+  }
+  function alarmBand(a) {
+    var down = a.side === 'down';
+    var bg = down ? RED : LIME, ink = down ? '#1a0500' : '#061a00';
+    var p = num(a.pct), x = num(a.usual_x);
+    var top = '<span class="r2-hd"><span class="r2-ab">' + (a.what === 'ES' ? 'ES' : 'S&amp;P') + ' ' + (p == null ? '' : signedPct(p, 1)) + '</span>'
+      + '<span class="r2-ax">' + (x == null ? '' : x.toFixed(1) + '\u00d7 A NORMAL DAY') + '</span></span>';
+    var ruler = '';
+    if (down && p != null) {
+      ruler = '<span class="r2-ruler" role="img" aria-label="halts 7 13 20" style="color:' + ink + '">'
+        + abs('left:0;right:0;top:3px;height:5px;border-radius:3px;background:' + ink + '40')
+        + abs('left:0;width:' + clamp(Math.abs(p) / 20 * 100, 0, 100).toFixed(1) + '%;top:3px;height:5px;border-radius:3px;background:' + ink)
+        + abs('left:35%;top:0;width:2px;height:11px;background:' + ink) + abs('left:65%;top:0;width:2px;height:11px;background:' + ink)
+        + abs('right:0;top:0;width:2px;height:11px;background:' + ink)
+        + '<span style="position:absolute;left:calc(35% - 8px);top:10px">' + MINUS + '7</span>'
+        + '<span style="position:absolute;left:calc(65% - 11px);top:10px">' + MINUS + '13</span>'
+        + '<span style="position:absolute;right:0;top:10px">' + MINUS + '20 HALT</span></span>';
+    }
+    return '<button type="button" class="r2-alarm" data-r2-go="6" style="background:' + bg + ';color:' + ink + ';box-shadow:0 0 22px ' + bg + '66">' + top + ruler + '</button>';
+  }
+  function triad(a, down) {
+    var cv = a.curve || {}, se = a.sectors || {}, bo = a.bonds || {};
+    var cells = [];
+    var r = num(cv.ratio);
+    var cword = cv.word === 'STRESS' || cv.word === 'CALM' ? cv.word : (r != null ? (r >= 1 ? 'STRESS' : 'CALM') : null);
+    cells.push(['CURVE', 5, cword, cword === 'STRESS' ? RED : WHITE,
+      r == null ? '' : fillBar((r - 0.6) / 0.6 * 100, cword === 'STRESS' ? RED : GREY, (1 - 0.6) / 0.6 * 100)]);
+    var sw = se.word === 'ONE TRADE' || se.word === 'MIXED' ? se.word : null;
+    var sc = sw === 'ONE TRADE' ? (down ? RED : LIME) : WHITE;
+    cells.push(['SECTORS', 3, sw, sc, num(se.same_way) != null && num(se.of) ? fillBar(se.same_way / se.of * 100, sw === 'ONE TRADE' ? sc : GREY, 10 / 11 * 100) : '']);
+    var bw = bo.word === 'CUSHION' || bo.word === 'FALLING TOO' ? bo.word : null;
+    var bc = bw === 'CUSHION' ? LIME : bw ? RED : WHITE;
+    cells.push(['BONDS', 4, bw, bc, num(bo.pct) != null ? centreBar(num(bo.pct) / 2.5, bc === WHITE ? GREY : bc) : '']);
+    return '<div class="r2-triad">' + cells.map(function (c) {
+      return '<button type="button" class="r2-tri" data-r2-go="' + c[1] + '"><span class="r2-lb">' + c[0] + '</span>'
+        + '<span class="r2-tw" style="color:' + c[3] + '">' + (c[2] || MISSING) + '</span>' + c[4] + '</button>';
+    }).join('') + '</div>';
+  }
+  function slowReads(calls) {
+    var w = [(calls.market_mix || {}).word, (calls.regime || {}).word, (calls.crowd || {}).word, premiumWord((calls.premium || {}).word)];
+    return '<div class="r2-slow"><span class="r2-lb" style="color:' + DIM + '">SLOW READS</span><span class="r2-sw">'
+      + w.map(function (x) { return '<span>' + esc(x || '\u2014') + '</span>'; }).join('') + '</span></div>';
+  }
+  function homeHtml(home) {
+    if (!has(home) || home.state !== 'ok') return dots(0);
+    var by = tileMap(home), regular = inSession(home);
+    var a = has(home.alarm) && home.alarm.on ? home.alarm : null;
+    var slot6 = regular && by.credit ? 'credit' : 'btc';
+    var order = ['spx', 'ndx', 'rut', 'vix', 'tnx', slot6, 'oil', 'dxy', 'gold'];
+    var tiles = '<div class="r2-tiles">' + order.map(function (k) { return tileHtml(k, by[k], home, !!a); }).join('') + '</div>';
+    var middle = regular
+      ? '<div class="r2-pair">' + flowMini(home.tape) + breadthMini(home) + '</div>' + sectorsCard(home)
+      : openMapCard(home) + worldCard(home);
+    if (a) return alarmBand(a) + tiles + triad(a, a.side === 'down') + middle + slowReads(home.calls || {}) + dots(0);
+    return callsHtml(home.calls || {}) + tiles + middle + nextStrip(home) + dots(0);
+  }
+
+  /* ── Swipe screens ──────────────────────────────────────────────────────────────────────── */
+  function stateRight(o) {
+    if (!has(o)) return '';
+    if (o.state === 'no_reading') return MISSING;
+    if (o.state === 'stale') return '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>';
+    if (o.state === 'closed') return '<span style="color:' + DIM + '">CLOSE</span>';
+    return null;
+  }
+  function rowsOf(o) { return has(o) && Array.isArray(o.rows) ? o.rows.filter(has) : []; }
+
+  var FUT_NAMES = { ES: 'S&amp;P', NQ: 'Nasdaq', RTY: 'Russell', YM: 'Dow', CL: 'Oil', GC: 'Gold', SI: 'Silver',
+    NG: 'Nat gas', ZN: '10-yr note', BTC: 'Bitcoin', HG: 'Copper' };
+  function futRow(r, mid) {
+    var sym = String(r.symbol || '').replace(/=F$/, '').replace(/-USD$/, '');
+    var p = num(r.pct), last = num(r.last);
+    var bad = r.state === 'no_reading';
+    var right = bad ? '<span class="r2-rn">\u2014</span><span class="r2-rs" style="color:' + AMBER + '">no reading</span>'
+      : '<span class="r2-rn" style="color:' + (r.state === 'stale' ? GREY : WHITE) + '">' + (p == null ? '\u2014' : signedPct(p, 2)) + '</span>'
+        + '<span class="r2-rs"' + (r.state === 'stale' ? ' style="color:' + AMBER + '">' + esc(mt(r.as_of)) : '>' + price2(last)) + '</span>';
+    return '<div class="r2-frow"><span class="r2-fname"><span>' + (FUT_NAMES[sym] || esc(sym)) + '</span><span class="m r2-fsym">' + esc(sym) + '</span></span>'
+      + '<span class="r2-fmid">' + (bad ? '' : mid) + '</span><span class="r2-fval">' + right + '</span></div>';
+  }
+  function nightBar(r) {
+    var ks = ['night_low', 'night_high', 'y_low', 'y_high', 'close', 'last'];
+    var v = ks.map(function (k) { return num(r[k]); }).filter(function (x) { return x != null; });
+    if (v.length < 2) return '';
+    var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v);
+    if (hi <= lo) hi = lo + 1;
+    var x = function (p) { return (p - lo) / (hi - lo) * 100; };
+    var yl = num(r.y_low), yh = num(r.y_high), nl = num(r.night_low), nh = num(r.night_high), c = num(r.close), n = num(r.last);
+    return '<span class="r2-nbar" role="img" aria-label="range">'
+      + (yl != null && yh != null ? abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:6px;height:4px;border-radius:2px;background:' + NAVY) : '')
+      + (nl != null && nh != null ? abs('left:' + x(nl).toFixed(1) + '%;width:' + Math.max(x(nh) - x(nl), 1).toFixed(1) + '%;top:4px;height:8px;border-radius:2px;background:' + TEAL + '80') : '')
+      + (c != null ? abs('left:' + x(c).toFixed(1) + '%;top:1px;width:1px;height:14px;background:' + GREY) : '')
+      + (n != null ? abs('left:calc(' + x(n).toFixed(1) + '% - 5px);top:3px;width:10px;height:10px;box-sizing:border-box;border-radius:50%;background:' + WHITE + ';border:2px solid ' + CARD) : '')
+      + '</span>';
+  }
+  function futuresHtml(d) {
+    var out = '';
+    if (has(d.indexes)) {
+      var legend = '<span class="r2-leg"><i style="width:12px;height:7px;background:' + TEAL + '80"></i>night</span>'
+        + '<span class="r2-leg" style="margin-left:9px"><i style="width:12px;height:4px;background:' + NAVY + '"></i>yesterday</span>';
+      out += '<section class="r2-card r2-list">' + hd('INDEXES', stateRight(d.indexes) || legend)
+        + '<div>' + rowsOf(d.indexes).slice(0, 4).map(function (r) { return futRow(r, nightBar(r)); }).join('') + '</div></section>';
+    }
+    if (has(d.others)) {
+      out += '<section class="r2-card r2-list">' + hd('EVERYTHING ELSE', stateRight(d.others) || 'since the close')
+        + '<div>' + rowsOf(d.others).slice(0, 6).map(function (r) {
+          var pts = poly(r.spark || [], 112, 18, 1);
+          return futRow(r, pts ? '<svg aria-hidden="true" width="112" height="18" viewBox="0 0 112 18" fill="none" stroke="' + GREY + '" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"><polyline points="' + pts + '"/></svg>' : '');
+        }).join('') + '</div></section>';
+    }
+    return out;
+  }
+
+  function flowHtml(d) {
+    var out = '';
+    var t = d.tide;
+    if (has(t)) {
+      var st = stateRight(t);
+      var w = t.word in TIDE_SHORT ? t.word : '';
+      var c = t.state === 'stale' ? GREY : tideColour(w);
+      var n = num(t.net);
+      var calls = (t.calls || []).map(num), puts = (t.puts || []).map(num);
+      var all = calls.concat(puts).filter(function (v) { return v != null; }).concat([0]);
+      var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), rng = hi - lo || 1;
+      var y = function (v) { return (4 + 84 * (1 - (v - lo) / rng)).toFixed(1); };
+      var line = function (s, col) {
+        var v = s.filter(function (x) { return x != null; });
+        if (v.length < 2) return '';
+        var step = 312 / (v.length - 1);
+        return '<polyline points="' + v.map(function (p, i) { return (i * step).toFixed(1) + ',' + y(p); }).join(' ')
+          + '" stroke="' + col + '" stroke-width="2" fill="none" stroke-linejoin="round"/>';
+      };
+      var chart = calls.length > 1 || puts.length > 1
+        ? '<svg role="img" aria-label="tide" width="100%" height="92" viewBox="0 0 312 92" preserveAspectRatio="none">'
+          + '<line x1="0" x2="312" y1="' + y(0) + '" y2="' + y(0) + '" stroke="' + DIM + '" stroke-width="1" stroke-dasharray="3 4"/>'
+          + line(calls, LIME) + line(puts, RED) + '</svg>' : '';
+      out += '<section class="r2-card">' + hd('TIDE', st || '<span style="color:' + LIME + '">calls</span>&nbsp; <span style="color:' + RED + '">puts</span>')
+        + (t.state === 'no_reading' ? '' : '<span class="r2-hd"><span class="r2-big" style="color:' + c + '">' + (w || '\u2014') + '</span>'
+          + '<span class="r2-bn" style="color:' + c + '">' + (n == null ? '' : money(n, true)) + '</span></span>' + chart)
+        + '</section>';
+    }
+    var mv = d.movers;
+    if (has(mv)) {
+      var up = (mv.up || []).filter(has).slice(0, 5), dn = (mv.down || []).filter(has).slice(0, 5);
+      var mx = Math.max.apply(null, up.concat(dn).map(function (r) { return Math.abs(num(r.net) || 0); }).concat([1]));
+      var col = function (rows, colour) {
+        return '<span class="r2-mcol">' + rows.map(function (r) {
+          var v = Math.abs(num(r.net) || 0);
+          return '<span class="r2-mrow"><span class="m r2-msym">' + esc(r.symbol) + '</span><span class="r2-mbar"><i style="width:' + (v / mx * 100).toFixed(0) + '%;background:' + colour + '"></i></span>'
+            + '<span class="m r2-mval">' + Math.round(v / 1e6) + '</span></span>';
+        }).join('') + '</span>';
+      };
+      var uni = num(mv.universe);
+      out += '<section class="r2-card">' + hd('WHO MOVES THE TIDE', stateRight(mv) || ((uni ? uni + ' names&nbsp; ' : '') + '$M'))
+        + (mv.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + col(up, LIME) + col(dn, RED) + '</span>') + '</section>';
+    }
+    var pr = d.prints;
+    if (has(pr)) {
+      var SIDE = { calls_bought: ['Calls bought', LIME], puts_bought: ['Puts bought', RED], calls_sold: ['Calls sold', RED], puts_sold: ['Puts sold', LIME] };
+      var STATUS = { opened: ['OPENED', TEAL], closed: ['CLOSED', GREY], unclear: ['UNCLEAR', AMBER] };
+      var today = etDate(ms(d.built_at) || Date.now());
+      var day = pr.day ? (String(pr.day).slice(0, 10) === prevWeekday(today) ? 'yesterday' : wd(pr.day) + ' ' + dayNum(pr.day)) : '';
+      out += '<section class="r2-card r2-list">' + hd('BIG PRINTS', stateRight(pr) || day) + '<div>'
+        + rowsOf(pr).slice(0, 4).map(function (r) {
+          var s = SIDE[r.side], k = STATUS[r.status];
+          if (!s) return '';
+          return '<div class="r2-prow"><span class="m r2-psym">' + esc(r.symbol) + '</span><span class="r2-pside" style="color:' + s[1] + '">' + s[0] + '</span>'
+            + '<span class="m r2-pval">' + (num(r.premium) != null ? money(num(r.premium), false) : '') + '</span>'
+            + '<span class="m r2-pst" style="color:' + (k ? k[1] : GREY) + '">' + (k ? k[0] : '') + '</span></div>';
+        }).join('') + '</div></section>';
+    }
+    return out;
+  }
+
+  var SECTOR_NAMES = { XLI: 'Industrials', XLK: 'Tech', XLRE: 'Real estate', XLB: 'Materials', XLV: 'Health',
+    XLU: 'Utilities', XLP: 'Staples', XLF: 'Financials', XLY: 'Consumer', XLC: 'Media', XLE: 'Energy', SPY: 'S&amp;P 500' };
+  var LEADS = [['equal', 'EQUAL'], ['small', 'SMALL'], ['spenders', 'SPENDERS'], ['chips', 'CHIPS'], ['copper', 'COPPER']];
+  function arrow(v) {
+    if (v > 0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + LIME + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l4-5 4 5"/></svg>';
+    if (v < -0.25) return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + RED + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l4 5 4-5"/></svg>';
+    return '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="' + GREY + '" stroke-width="2" stroke-linecap="round"><path d="M2 7h10"/></svg>';
+  }
+  function aboveCard(a, lastSess, label) {
+    if (!has(a)) return '';
+    var old = a.date && lastSess && String(a.date).slice(0, 10) < lastSess;
+    var right = stateRight(a) || (a.date ? '<span' + (old ? ' style="color:' + AMBER + '"' : '') + '>' + wd(a.date).charAt(0) + wd(a.date).slice(1).toLowerCase() + ' close</span>' : '');
+    return '<section class="r2-card">' + hd(label, right)
+      + (a.state === 'no_reading' ? '' : '<span class="r2-above">' + [['20-day', a.d20], ['50-day', a.d50], ['200-day', a.d200]].map(function (x) {
+        var v = num(x[1]);
+        return '<span><span class="r2-hd"><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:12px">' + (v == null ? '\u2014' : Math.round(v) + '%') + '</span></span>'
+          + '<span class="r2-fb">' + (v == null ? '' : '<i style="width:' + clamp(v, 0, 100) + '%;background:' + breadthTone(v) + '"></i>') + '</span></span>';
+      }).join('') + '</span>') + '</section>';
+  }
+  function sectorsHtml(d) {
+    var out = '';
+    if (has(d.today)) {
+      var rows = rowsOf(d.today).filter(function (r) { return num(r.pct) != null; })
+        .map(function (r) { return { sym: r.symbol, p: num(r.pct), vs: r.vs_spy_20d }; });
+      var spy = has(d.today.spy) ? num(d.today.spy.pct) : num(d.today.spy);
+      if (spy != null) rows.push({ sym: 'SPY', p: spy, spy: true });
+      rows.sort(function (a, b) { return b.p - a.p; });
+      var legend = '<span class="r2-leg"><i style="width:8px;height:8px;border-radius:50%;background:' + LIME + '"></i><i style="width:8px;height:8px;border-radius:50%;background:' + RED + '"></i>20 days vs SPY</span>';
+      out += '<section class="r2-card">' + hd('TODAY', stateRight(d.today) || legend)
+        + '<span class="r2-stiles">' + rows.slice(0, 12).map(function (r) {
+          var dot = r.vs === 'ahead' ? LIME : r.vs === 'behind' ? RED : null;
+          return '<span class="r2-stile" style="background:' + cellBg(r.p) + (r.spy ? ';border-color:' + WHITE : '') + '">'
+            + (dot ? '<i style="background:' + dot + '"></i>' : '')
+            + '<span><span class="m" style="font-size:12px">' + esc(r.sym) + '</span><span class="r2-sname">' + (SECTOR_NAMES[r.sym] || '') + '</span></span>'
+            + '<span class="m r2-sp">' + signedPct(r.p, 2) + '</span></span>';
+        }).join('') + '</span></section>';
+    }
+    if (has(d.leads)) {
+      var by = {};
+      rowsOf(d.leads).forEach(function (r) { by[r.key] = num(r.value); });
+      out += '<section class="r2-card">' + hd('WHO LEADS', stateRight(d.leads) || '20 days')
+        + (d.leads.state === 'no_reading' ? '' : '<span class="r2-leads">' + LEADS.map(function (k) {
+          var v = by[k[0]];
+          return '<span>' + (v == null ? '<span style="height:14px"></span>' : arrow(v)) + '<span class="r2-hr">' + k[1] + '</span><span class="m" style="font-size:11px">'
+            + (v == null ? '\u2014' : (Math.abs(v) < 0.05 ? '0.0' : signed(v, 1))) + '</span></span>';
+        }).join('') + '</span>') + '</section>';
+    }
+    out += aboveCard(d.above, lastSession(live.home || {}), 'ABOVE THEIR AVERAGE');
+    return out;
+  }
+
+  function macroTile(label, o, big, small) {
+    if (!has(o)) return '';
+    var ud = num(o.ud), colour = ud != null && Math.abs(ud) >= 2 ? TEAL : WHITE;
+    if (o.state === 'no_reading') { big = '\u2014'; small = MISSING; colour = WHITE; }
+    else if (o.state === 'stale') { colour = GREY; small = '<span style="color:' + AMBER + '">' + esc(mt(o.as_of)) + '</span>'; }
+    return '<span class="r2-tile"><span class="r2-tl">' + label + '</span><span class="r2-tn" style="color:' + colour + '">' + big + '</span>'
+      + '<span class="r2-ts">' + small + '</span>' + (o.state === 'no_reading' ? '' : usualBar(ud, colour === TEAL ? TEAL : GREY)) + '</span>';
+  }
+  function bpStr(v) { return v == null ? '' : signed(v, Math.abs(v) < 10 ? 1 : 0) + ' bp'; }
+  function in20(v) { return v == null ? '' : signed(Math.round(v), -1) + ' in 20d'; }
+  function rateTiles(d) {
+    var t = [];
+    var p = function (o, k) { return has(o) ? num(o[k]) : null; };
+    t.push(macroTile('2-YEAR', d.two, p(d.two, 'pct') == null ? '\u2014' : p(d.two, 'pct').toFixed(2) + '%', bpStr(p(d.two, 'change_bp'))));
+    t.push(macroTile('30-YEAR', d.thirty, p(d.thirty, 'pct') == null ? '\u2014' : p(d.thirty, 'pct').toFixed(2) + '%', bpStr(p(d.thirty, 'change_bp'))));
+    var sw = has(d.s2s10) && ['flat', 'steep', 'inverted'].indexOf(d.s2s10.word) >= 0 ? d.s2s10.word : '';
+    t.push(macroTile('2s10s', d.s2s10, p(d.s2s10, 'bp') == null ? '\u2014' : signed(Math.round(p(d.s2s10, 'bp')), -1), sw));
+    t.push(macroTile('CREDIT', d.credit, p(d.credit, 'bp') == null ? '\u2014' : Math.round(p(d.credit, 'bp')) + ' bp', in20(p(d.credit, 'change_20d_bp'))));
+    t.push(macroTile('REAL 10Y', d.real, p(d.real, 'pct') == null ? '\u2014' : p(d.real, 'pct').toFixed(2) + '%', in20(p(d.real, 'change_20d_bp'))));
+    t.push(macroTile('BREAKEVEN', d.breakeven, p(d.breakeven, 'pct') == null ? '\u2014' : p(d.breakeven, 'pct').toFixed(2) + '%', in20(p(d.breakeven, 'change_20d_bp'))));
+    t.push(macroTile('DOLLAR', d.dollar, price(p(d.dollar, 'last')), p(d.dollar, 'pct') == null ? '' : smallPct(p(d.dollar, 'pct'))));
+    t.push(macroTile('YEN', d.yen, p(d.yen, 'last') == null ? '\u2014' : p(d.yen, 'last').toFixed(1), p(d.yen, 'pct') == null ? '' : smallPct(p(d.yen, 'pct'))));
+    t.push(macroTile('GOLD', d.gold, price(p(d.gold, 'last')), p(d.gold, 'pct') == null ? '' : smallPct(p(d.gold, 'pct'))));
+    t = t.filter(Boolean);
+    return t.length ? '<div class="r2-tiles">' + t.join('') + '</div>' : '';
+  }
+  function ratesHtml(d) {
+    var out = '';
+    var ten = d.ten, cv = d.curve;
+    if (has(ten) || has(cv)) {
+      var st = has(ten) ? ten.state : 'ok';
+      var tp = has(ten) ? num(ten.pct) : null, cb = has(ten) ? num(ten.change_bp) : null;
+      var legend = 'today&nbsp; <span style="color:' + DIM + '">- - month ago</span>';
+      var body = '';
+      if (has(ten)) {
+        body += '<span class="r2-hd"><span class="r2-huge" style="color:' + (st === 'stale' ? GREY : num(ten.ud) != null && Math.abs(num(ten.ud)) >= 2 ? TEAL : WHITE) + '">'
+          + (st === 'no_reading' || tp == null ? '\u2014' : tp.toFixed(2) + '%') + '</span>'
+          + '<span class="m" style="font-size:15px;color:' + GREY + '">' + (st === 'no_reading' ? MISSING : st === 'stale' ? '<span style="color:' + AMBER + '">' + esc(mt(ten.as_of)) + '</span>' : bpStr(cb)) + '</span></span>'
+          + usualBar(num(ten.ud), num(ten.ud) != null && Math.abs(num(ten.ud)) >= 2 ? TEAL : GREY);
+      }
+      var tn = rowsOf({ rows: has(cv) ? cv.tenors : [] }).filter(function (x) { return num(x.today) != null; });
+      if (tn.length >= 2) {
+        var all = [];
+        tn.forEach(function (x) { all.push(num(x.today)); if (num(x.month_ago) != null) all.push(num(x.month_ago)); });
+        var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), rng = hi - lo || 1;
+        var X = function (i) { return (14 + i * (278 / (tn.length - 1))).toFixed(0); };
+        var Y = function (v) { return (8 + 54 * (1 - (v - lo) / rng)).toFixed(1); };
+        var ago = tn.every(function (x) { return num(x.month_ago) != null; })
+          ? '<polyline points="' + tn.map(function (x, i) { return X(i) + ',' + Y(num(x.month_ago)); }).join(' ') + '" stroke="' + DIM + '" stroke-width="2" fill="none" stroke-dasharray="4 4"/>' : '';
+        body += '<svg role="img" aria-label="curve" width="100%" height="70" viewBox="0 0 306 70">' + ago
+          + '<polyline points="' + tn.map(function (x, i) { return X(i) + ',' + Y(num(x.today)); }).join(' ') + '" stroke="' + TEAL + '" stroke-width="2" fill="none"/>'
+          + tn.map(function (x, i) { return '<circle cx="' + X(i) + '" cy="' + Y(num(x.today)) + '" r="4" fill="' + WHITE + '"/>'; }).join('') + '</svg>'
+          + '<span class="r2-ticks">' + tn.map(function (x) {
+            return '<span><span class="r2-hr">' + esc(x.tenor) + '</span><span class="m" style="font-size:12px">' + num(x.today).toFixed(2) + '</span></span>';
+          }).join('') + '</span>';
+      }
+      out += '<section class="r2-card">' + hd('10-YEAR', legend) + body + '</section>';
+    }
+    return out + rateTiles(d);
+  }
+
+  function volHtml(d) {
+    var out = '';
+    var pm = d.premium;
+    if (has(pm)) {
+      var word = premiumWord(pm.word);
+      word = ['CHEAP', 'FAIR', 'RICH'].indexOf(word) >= 0 ? word : '';
+      var legend = '<span class="r2-leg"><i style="width:9px;height:9px;border-radius:50%;background:' + TEAL + '"></i>priced</span>'
+        + '<span class="r2-leg" style="margin-left:9px"><i style="width:9px;height:9px;border-radius:50%;box-sizing:border-box;border:2px solid ' + GREY + '"></i>moved</span>';
+      var X = function (v) { return clamp((v - 8) / 28 * 100, 0, 100); };
+      out += '<section class="r2-card">' + hd('PREMIUM', stateRight(pm) || legend)
+        + (word ? '<span class="r2-big" style="color:' + TEAL + '">' + word + '</span>' : '')
+        + '<span class="r2-prem">' + rowsOf(pm).slice(0, 3).map(function (r) {
+          var im = num(r.implied), re = num(r.realized);
+          if (r.state === 'no_reading' || im == null || re == null) {
+            return '<span class="r2-pr"><span class="m r2-prs">' + esc(r.symbol) + '</span><span class="r2-prt"><span style="position:absolute;left:0;right:0;top:4px;height:4px;border-radius:2px;background:' + TRACK2 + '"></span></span>'
+              + '<span class="m r2-prv">' + MISSING + '</span></span>';
+          }
+          var a = X(im), b = X(re), lo = Math.min(a, b);
+          return '<span class="r2-pr"><span class="m r2-prs">' + esc(r.symbol) + '</span><span class="r2-prt" role="img" aria-label="' + esc(r.symbol) + ' ' + im.toFixed(1) + ' ' + re.toFixed(1) + '">'
+            + abs('left:0;right:0;top:4px;height:4px;border-radius:2px;background:' + TRACK2)
+            + abs('left:' + lo.toFixed(1) + '%;width:' + Math.abs(b - a).toFixed(1) + '%;top:4px;height:4px;background:' + TEAL + '66')
+            + abs('left:calc(' + b.toFixed(1) + '% - 6px);top:0;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + CARD + ';border:2px solid ' + GREY)
+            + abs('left:calc(' + a.toFixed(1) + '% - 6px);top:0;width:12px;height:12px;border-radius:50%;background:' + TEAL)
+            + '</span><span class="m r2-prv"' + (r.state === 'stale' ? ' style="color:' + GREY + '"' : '') + '>' + im.toFixed(1) + ' / ' + re.toFixed(1) + '</span></span>';
+        }).join('') + '</span></section>';
+    }
+    var cv = d.curve;
+    if (has(cv)) {
+      var pts = (cv.points || []).filter(function (p) { return has(p) && num(p.value) != null; });
+      var byT = {};
+      pts.forEach(function (p) { byT[p.tenor] = num(p.value); });
+      var cw = byT['1M'] != null && byT['3M'] ? curveWord(byT['1M'] / byT['3M']) : null;
+      var svg = '';
+      if (pts.length >= 2) {
+        var vs = pts.map(function (p) { return num(p.value); });
+        var lo = Math.min.apply(null, vs), hi = Math.max.apply(null, vs), rng = hi - lo || 1;
+        var X2 = function (i) { return (12 + i * (282 / (pts.length - 1))).toFixed(0); };
+        var Y2 = function (v) { return (8 + 30 * (1 - (v - lo) / rng)).toFixed(1); };
+        svg = '<svg role="img" aria-label="VIX curve" width="100%" height="46" viewBox="0 0 306 46" fill="none">'
+          + '<polyline points="' + pts.map(function (p, i) { return X2(i) + ',' + Y2(num(p.value)); }).join(' ') + '" stroke="' + GREY + '" stroke-width="2"/>'
+          + pts.map(function (p, i) { return '<circle cx="' + X2(i) + '" cy="' + Y2(num(p.value)) + '" r="4.5" fill="' + WHITE + '"/>'; }).join('') + '</svg>'
+          + '<span class="r2-ticks">' + pts.map(function (p) {
+            return '<span><span class="r2-hr">' + esc(p.tenor) + '</span><span class="m" style="font-size:12px">' + num(p.value).toFixed(1) + '</span></span>';
+          }).join('') + '</span>';
+      }
+      out += '<section class="r2-card">' + hd('VIX CURVE', stateRight(cv) || curveWordHtml(cw)) + svg + '</section>';
+    }
+    var pmk = d.put_markup, ex = d.exit_cost;
+    if (has(pmk) || has(ex)) {
+      var mini = function (label, o, val, bar) {
+        if (!has(o)) return '';
+        var right = stateRight(o) || val;
+        return '<span class="r2-mini"><span class="r2-hd"><span class="r2-lb">' + label + '</span><span class="r2-mv">' + right + '</span></span>' + (o.state === 'no_reading' ? '' : bar) + '</span>';
+      };
+      var pv = has(pmk) ? num(pmk.value) : null, us = has(pmk) ? num(pmk.usual) : null;
+      var ev = has(ex) ? num(ex.value) : null;
+      out += '<div class="r2-pair">'
+        + mini('PUT MARKUP', pmk, pv == null ? '\u2014' : signed(pv, 1), centreBar(pv == null ? 0 : (us ? (pv - us) / Math.max(Math.abs(us), 1) : pv / 10), GREY))
+        + mini('EXIT COST', ex, ev == null ? '\u2014' : ev.toFixed(1) + '\u00d7', fillBar(ev == null ? 0 : ev / 2.5 * 100, ev != null && ev >= 2 ? TEAL : GREY, 40))
+        + '</div>';
+    }
+    var cd = d.cheap_dear;
+    if (has(cd)) {
+      var ch = (cd.cheap || []).filter(has).slice(0, 5), de = (cd.dear || []).filter(has).slice(0, 5);
+      var mxp = Math.max.apply(null, ch.concat(de).map(function (r) { return num(r.pct) || 0; }).concat([100]));
+      var colh = function (title, rows, colour, tcol) {
+        return '<span class="r2-mcol"><span class="m" style="font-size:11px;color:' + tcol + '">' + title + '</span>' + rows.map(function (r) {
+          var v = num(r.pct) || 0;
+          return '<span class="r2-mrow"><span class="m r2-msym">' + esc(r.symbol) + '</span><span class="r2-mbar"><i style="width:' + (v / mxp * 100).toFixed(0) + '%;background:' + colour + '"></i></span>'
+            + '<span class="m r2-mval">' + Math.round(v) + '%</span></span>';
+        }).join('') + '</span>';
+      };
+      out += '<section class="r2-card">' + hd('CHEAPEST AND DEAREST OPTIONS', stateRight(cd) || (num(cd.universe) ? cd.universe + ' names' : ''))
+        + (cd.state === 'no_reading' ? '' : '<span class="r2-mgrid">' + colh('CHEAP', ch, TEAL, TEAL) + colh('DEAR', de, GREY, GREY) + '</span>') + '</section>';
+    }
+    return out;
+  }
+
+  var HOUR_TONE = { 'BROKE UP': LIME, 'BROKE DOWN': RED, 'BOTH': TEAL, 'INSIDE': WHITE, 'FORMING': GREY };
+  function levelsHtml(d) {
+    var rows = rowsOf(d).slice(0, 3);
+    if (!rows.length) return '';
+    var f = function (v) { v = num(v); return v == null ? '\u2014' : v.toFixed(2); };
+    return rows.map(function (r) {
+      var word = stateRight(r) || (VALUE_WORDS[r.word] ? '<span style="color:' + VALUE_WORDS[r.word] + '">' + r.word + '</span>' : '');
+      if (r.state === 'no_reading') return '<section class="r2-card r2-lv">' + hd(esc(r.symbol), word) + '</section>';
+      var used = num(r.range_used_pct), fh = HOUR_TONE[r.first_hour] ? r.first_hour : null;
+      return '<section class="r2-card r2-lv">' + hd(esc(r.symbol), word, 'font-size:12px;font-weight:600') + rangeMap(r)
+        + '<span class="r2-lvl"><span>now <b>' + f(r.now) + '</b></span>'
+        + (used != null ? '<span>range used <b style="color:' + (used >= 80 ? TEAL : WHITE) + '">' + Math.round(used) + '%</b></span>' : '')
+        + (fh ? '<span>first hour <b style="color:' + HOUR_TONE[fh] + '">' + fh + '</b></span>' : '') + '</span>'
+        + '<span class="r2-lvg">' + [['LOW', r.y_low], ['VALUE', r.val], ['TO', r.vah], ['HIGH', r.y_high]].map(function (x) {
+          return '<span><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:13px">' + f(x[1]) + '</span></span>';
+        }).join('') + '</span></section>';
+    }).join('') + '<span class="r2-legend"><span class="r2-leg"><i style="width:14px;height:3px;background:' + NAVY + ';border-radius:0"></i>yesterday</span>'
+      + '<span class="r2-leg"><i style="width:14px;height:9px;background:' + TEAL + '4d"></i>value</span>'
+      + '<span class="r2-leg"><i style="width:14px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0;border-radius:0"></i>overnight</span></span>';
+  }
+
+  function nextHtml(d) {
+    var out = '';
+    var days = has(d.days) ? d.days.filter(has) : (Array.isArray(d.days) ? d.days.filter(has) : null);
+    if (Array.isArray(d.days)) {
+      days = d.days.filter(has).slice(0, 10);
+      var mx = Math.max.apply(null, days.map(function (x) { return num(x.size_pct) || 0; }).concat([0.1]));
+      out += '<section class="r2-card">' + hd('WHAT EACH DAY COSTS', 'SPY \u00b1%')
+        + '<span class="r2-days" role="img" aria-label="ten sessions">' + days.map(function (x) {
+          var v = num(x.size_pct);
+          var col = x.notable ? TEAL : x.event ? '#3b4a78' : '#26365a';
+          return '<span class="r2-day"><span class="m" style="font-size:11px;color:' + (x.notable ? TEAL : WHITE) + '">' + (v == null ? '\u2014' : v.toFixed(1)) + '</span>'
+            + '<span class="r2-dbar" style="height:' + (v == null ? 2 : Math.max(3, v / mx * 116)).toFixed(0) + 'px;background:' + col + '"></span>'
+            + '<span class="r2-hr">' + wd(x.date) + '</span><span class="r2-hr">' + dayNum(x.date) + '</span></span>';
+        }).join('') + '</span></section>';
+    }
+    if (Array.isArray(d.dates)) {
+      out += '<section class="r2-card r2-list">' + hd('DATES', '') + '<div>' + d.dates.filter(has).slice(0, 5).map(function (x) {
+        var v = num(x.size_pct);
+        var tone = x.kind === 'closed' ? GREY : x.notable ? TEAL : WHITE;
+        return '<div class="r2-drow"><span class="m r2-dd">' + wd(x.date) + ' ' + dayNum(x.date) + '</span><span class="r2-dt" style="color:' + tone + '">' + dateWords(x, true) + '</span>'
+          + '<span class="m r2-dv">' + (v == null ? '' : '\u00b1' + v.toFixed(1) + '%') + '</span></div>';
+      }).join('') + '</div></section>';
+    }
+    return out;
+  }
+
+  var PAINT = { futures: futuresHtml, flow: flowHtml, sectors: sectorsHtml, rates: ratesHtml, vol: volHtml, levels: levelsHtml, next: nextHtml };
+
+  /* ── The ? key ─────────────────────────────────────────────────────────────────────────── */
+  function keyPic(kind) {
+    switch (kind) {
+      case 'dial': return dial(70);
+      case 'ribbon': return ribbon(['range_chop', 'range_chop', 'breakdown', 'breakdown', 'range_chop', 'uptrend', 'uptrend', 'range_chop', 'breakdown', 'breakdown'].concat(
+        ['range_chop', 'range_chop', 'range_chop', 'breakdown', 'breakdown', 'breakdown', 'range_chop', 'range_chop', 'range_chop', 'breakdown']), 2);
+      case 'crowd': return crowdBar(92, 55);
+      case 'premium': return premiumBar(30, TEAL);
+      case 'squares': return squares({ 20: { above: true }, 50: { above: true, changed: true }, 200: { above: false } });
+      case 'usual': return usualBar(0.6, LIME);
+      case 'flow': return centreBar(0.25, LIME);
+      case 'breadth': return '<span class="r2-fbs">' + [[64, LIME], [48, TEAL], [30, RED]].map(function (x) {
+        return '<span class="r2-fb"><i style="width:' + x[0] + '%;background:' + x[1] + '"></i></span>'; }).join('') + '</span>';
+      case 'night': return nightBar({ y_low: 10, y_high: 20, night_low: 16, night_high: 19, close: 17, last: 18.5 });
+      case 'spark': return '<svg aria-hidden="true" width="88" height="18" viewBox="0 0 88 18" fill="none" stroke="' + GREY + '" stroke-width="1.4"><polyline points="' + poly([3, 5, 4, 7, 6, 9, 8, 11, 10, 12], 88, 18, 1) + '"/></svg>';
+      case 'tide': return '<svg aria-hidden="true" width="88" height="24" viewBox="0 0 88 24" fill="none" stroke-width="2"><line x1="0" x2="88" y1="12" y2="12" stroke="' + DIM + '" stroke-width="1" stroke-dasharray="3 4"/><polyline stroke="' + LIME + '" points="0,12 30,9 60,6 88,3"/><polyline stroke="' + RED + '" points="0,12 30,13 60,15 88,17"/></svg>';
+      case 'movers': return '<span class="r2-mbar" style="display:block"><i style="width:70%;background:' + LIME + '"></i></span>';
+      case 'prints': return '<span class="m" style="font-size:11px;color:' + TEAL + '">OPENED</span>';
+      case 'cells': return '<span class="r2-cells r2-c3"><span style="background:' + cellBg(1) + '">&nbsp;</span><span style="background:' + cellBg(0.6) + ';border-color:' + WHITE + '">&nbsp;</span><span style="background:' + cellBg(-0.5) + '">&nbsp;</span></span>';
+      case 'leads': return '<span style="display:flex;gap:10px">' + arrow(1) + arrow(-1) + arrow(0) + '</span>';
+      case 'curve': return '<svg aria-hidden="true" width="88" height="24" viewBox="0 0 88 24" fill="none" stroke-width="2"><polyline stroke="' + DIM + '" stroke-dasharray="4 4" points="2,20 30,15 58,13 86,6"/><polyline stroke="' + TEAL + '" points="2,22 30,13 58,12 86,4"/></svg>';
+      case 'priced': return '<span class="r2-prt" style="display:block;width:88px">' + abs('left:0;right:0;top:4px;height:4px;border-radius:2px;background:' + TRACK2)
+        + abs('left:25%;width:35%;top:4px;height:4px;background:' + TEAL + '66') + abs('left:calc(60% - 6px);top:0;width:12px;height:12px;box-sizing:border-box;border-radius:50%;background:' + CARD + ';border:2px solid ' + GREY)
+        + abs('left:calc(25% - 6px);top:0;width:12px;height:12px;border-radius:50%;background:' + TEAL) + '</span>';
+      case 'vixcurve': return '<svg aria-hidden="true" width="88" height="24" viewBox="0 0 88 24" fill="none"><polyline stroke="' + GREY + '" stroke-width="2" points="4,18 32,14 60,9 84,6"/></svg>';
+      case 'map': return rangeMap({ y_low: 10, y_high: 20, val: 12, vah: 17, poc: 14, close: 15, now: 18, on_low: 15, on_high: 18.5 });
+      case 'used': return '<span class="m" style="font-size:12px;color:' + TEAL + '">80%</span>';
+      case 'hour': return '<span class="m" style="font-size:11px;color:' + LIME + '">BROKE UP</span>';
+      case 'days': return '<span style="display:flex;gap:4px;align-items:flex-end;height:24px">' + [8, 14, 12, 22, 10].map(function (h, i) {
+        return '<span style="width:12px;height:' + h + 'px;border-radius:2px;background:' + (i === 3 ? TEAL : '#26365a') + '"></span>'; }).join('') + '</span>';
+    }
+    return '';
+  }
+  function keyHtml(screen) {
+    var k = KEY[screen], present = live.present[screen];
+    var rows = k.rows.filter(function (r) {
+      if (!r.card || !present) return true;
+      return r.card.split('|').some(function (c) { return present[c]; });
+    });
+    return '<section class="r2-card r2-key-card">' + hd(k.title, '') + '<div>' + rows.map(function (r) {
+      return '<div class="r2-krow"><span class="r2-kpic">' + keyPic(r.pic) + '</span><span class="r2-ktext">' + esc(r.text) + '</span></div>';
+    }).join('') + '</div></section>'
+      + '<section class="r2-card">' + hd('COLOURS', '') + '<span class="r2-kcols">' + COLOURS.map(function (c) {
+        return '<span><i style="background:' + c[0] + '"></i>' + c[1] + '</span>';
+      }).join('') + '</span></section>'
+      + '<button type="button" class="r2-close m" data-r2-close>CLOSE</button>';
+  }
+
+  /* ── State, reads and painting ─────────────────────────────────────────────────────────── */
+  var live = { home: null, screens: {}, at: {}, present: {} };
+  var HOME_MS = 15000, SCREEN_MS = 60000;
+  var root, track, keyBox, index = 0, width = 0, frame = 0, madeInert = [];
+
+  function getJson(u) {
+    var f = window.__v2 && window.__v2.apiFetch;
+    return (f ? f(u) : fetch(u, { credentials: 'same-origin', cache: 'no-store' })).then(function (r) {
+      if (!r.ok) { var e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
+      return r.json();
+    });
+  }
+  function screenEl(n) { return track.querySelector('[data-r2-n="' + n + '"]'); }
+
+  /* (d)6: a call word too long for one line drops to 17 px, then wraps onto two at 15 px. */
+  function fitWords(el) {
+    el.querySelectorAll('.r2-word').forEach(function (w) {
+      w.style.fontSize = '20px'; w.style.whiteSpace = 'nowrap';
+      if (w.scrollWidth > w.clientWidth + 1) w.style.fontSize = '17px';
+      if (w.scrollWidth > w.clientWidth + 1) { w.style.fontSize = '15px'; w.style.whiteSpace = 'normal'; }
+    });
+  }
+  function paintHome() {
+    var el = screenEl(0);
+    el.innerHTML = homeHtml(live.home);
+    fitWords(el);
+    paintHeader();
+  }
+  function paintScreen(n) {
+    var name = SCREENS[n], d = live.screens[name];
+    var body = has(d) && d.state === 'ok' ? PAINT[name](d) : '';
+    var present = {};
+    if (has(d)) Object.keys(d).forEach(function (k) { if (has(d[k]) || Array.isArray(d[k])) present[k] = true; });
+    live.present[name] = present;
+    screenEl(n).innerHTML = pills(n) + body + dots(n);
+    centrePills();
+  }
+
+  var PILL_WORD = { regular: 'OPEN', pre_market: 'PRE-MARKET', after_hours: 'OVERNIGHT', overnight: 'OVERNIGHT', closed: 'CLOSED' };
+  function halfDay(home) {
+    if (typeof home.half_day === 'boolean') return home.half_day;
+    var td = (home.next || {}).today;
+    return okish(td) && !!td.words && !/holiday/i.test(td.words);
+  }
+  function indexAsOf(home) {
+    if ((home.header || {}).index_as_of) return ms(home.header.index_as_of);
+    var by = tileMap(home), best = null;
+    ['spx', 'ndx', 'rut'].forEach(function (k) {
+      var t = by[k], v = t && ms(t.as_of);
+      if (v != null && (best == null || v > best)) best = v;
+    });
+    return best;
+  }
+  function ageWords(s) { return s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 3600) + ' h'; }
+  function paintHeader() {
+    var home = live.home;
+    var pill = root.querySelector('.r2-pill-s'), brk = root.querySelector('.r2-breaker');
+    var dot = root.querySelector('.r2-dot'), age = root.querySelector('.r2-agew');
+    if (!has(home) || home.state !== 'ok') { pill.hidden = true; brk.hidden = true; age.textContent = ''; dot.style.background = AMBER; return; }
+    var regular = inSession(home);
+    var word = PILL_WORD[home.session] || '';
+    if (regular && halfDay(home)) word = 'HALF DAY';
+    pill.hidden = !word;
+    pill.textContent = word;
+    var pc = regular ? LIME : TEAL;
+    pill.style.color = pc; pill.style.borderColor = pc + '66';
+    var ks = home.kill_switch;
+    /* (e): the BREAKER pill must never be hidden while the kill switch is armed. */
+    brk.hidden = !(has(ks) && (ks.active === true || (ks.display_state && !/^CLEAR/i.test(ks.display_state))));
+    var t = indexAsOf(home);
+    if (t == null) { age.textContent = ''; dot.style.background = AMBER; return; }
+    var s = Math.max(0, (Date.now() - t) / 1000);
+    age.textContent = ageWords(s);
+    dot.style.background = s > (regular ? 180 : 1200) ? AMBER : LIME;
+  }
+
+  function readHome() {
+    if (document.hidden || !document.documentElement.classList.contains('r2-on')) return;
+    getJson('/api/phone/home').then(function (d) { live.home = d; paintHome(); if (index === 3) paintScreen(3); }, function () { paintHeader(); });
+  }
+  function readScreen(n, force) {
+    var name = SCREENS[n];
+    if (!name || n === 0 || document.hidden) return;
+    var at = live.at[name] || 0;
+    if (!force && Date.now() - at < SCREEN_MS - 2000) return;
+    live.at[name] = Date.now();
+    getJson('/api/phone/screen/' + name).then(function (d) { live.screens[name] = d; paintScreen(n); },
+      function () { if (!live.screens[name]) paintScreen(n); });
+  }
+
+  /* ── Shell and behaviour ───────────────────────────────────────────────────────────────── */
+  function shell() {
+    var screens = '';
+    for (var i = 0; i < 8; i++) {
+      screens += '<section class="r2-screen" data-r2-n="' + i + '" aria-label="' + (i ? PILLS[i] : 'HOME') + '">'
+        + (i ? pills(i) : '') + dots(i) + '</section>';
+    }
+    return '<header class="r2-top">'
+      + '<button type="button" class="r2-brand" data-r2-go="0">PANDORA</button><span class="r2-grow"></span>'
+      + '<span class="r2-pill-s m" hidden></span><span class="r2-breaker m" hidden>BREAKER</span>'
+      + '<span class="r2-age"><i class="r2-dot"></i><span class="r2-agew m"></span></span>'
+      + '<button type="button" class="r2-q" data-r2-key aria-label="?"><span class="m">?</span></button>'
+      + '</header>'
+      + '<div class="r2-main"><div class="r2-track">' + screens + '</div><div class="r2-keybox" hidden></div></div>'
+      + '<nav class="r2-nav" aria-label="AGORA STATER ABACUS BOOK">'
+      + '<a class="r2-deck m" href="/app' + PREVIEW + '" aria-current="page">AGORA</a>'
+      + '<a class="r2-deck m" href="/app/stater' + PREVIEW + '">STATER</a>'
+      + '<a class="r2-deck m" href="/app/analytics' + PREVIEW + '">ABACUS</a>'
+      + '<button type="button" class="r2-book m" data-r2-book><svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3h10M2 7h10M2 11h6"/></svg>BOOK</button>'
+      + '</nav>';
+  }
+  function mark(i) {
+    var was = index;
+    index = clamp(i, 0, 7);
+    if (index !== was) { closeKey(); readScreen(index, false); }
+  }
+  function go(i, smooth) {
+    var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    closeKey();
+    track.scrollTo({ left: i * track.clientWidth, behavior: smooth && !calm ? 'smooth' : 'auto' });
+    mark(i);
+  }
+  function centrePills() {
+    root.querySelectorAll('.r2-pills').forEach(function (row) {
+      var on = row.querySelector('[aria-current="true"]');
+      if (on) row.scrollLeft = on.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+    });
+  }
+  function realign() {
+    if (track.clientWidth && track.clientWidth !== width) {
+      width = track.clientWidth;
+      track.scrollTo({ left: index * width, behavior: 'auto' });
+      centrePills();
+    }
+  }
+  function openKey() {
+    keyBox.innerHTML = keyHtml(SCREENS[index]);
+    keyBox.hidden = false;
+    track.setAttribute('inert', '');
+  }
+  function closeKey() {
+    if (!keyBox || keyBox.hidden) return;
+    keyBox.hidden = true; keyBox.innerHTML = '';
+    track.removeAttribute('inert');
+  }
+
+  function build() {
+    root = document.createElement('div');
+    root.id = 'r2';
+    root.innerHTML = shell();
+    document.body.appendChild(root);
+    track = root.querySelector('.r2-track');
+    keyBox = root.querySelector('.r2-keybox');
+
+    track.addEventListener('scroll', function () {
+      if (frame) return;
+      frame = requestAnimationFrame(function () {
+        frame = 0;
+        if (track.clientWidth) mark(Math.round(track.scrollLeft / track.clientWidth));
+      });
+    }, { passive: true });
+
+    root.addEventListener('click', function (e) {
+      var el = e.target.closest('[data-r2-go], [data-r2-book], [data-r2-key], [data-r2-close]');
+      if (!el) return;
+      if (el.hasAttribute('data-r2-key')) { if (keyBox.hidden) openKey(); else closeKey(); }
+      else if (el.hasAttribute('data-r2-close')) closeKey();
+      else if (el.hasAttribute('data-r2-go')) go(Number(el.getAttribute('data-r2-go')), true);
+      else location.hash = '#positions';   // the page's own Positions panel opens on this address
+    });
+
+    window.addEventListener('resize', function () {
+      if (document.documentElement.classList.contains('r2-on')) realign();
+    });
+    new MutationObserver(function () {
+      if (!document.documentElement.classList.contains('pp-open')) { width = 0; realign(); }
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
+    setInterval(readHome, HOME_MS);
+    setInterval(function () { if (index) readScreen(index, false); }, 15000);
+    setInterval(function () { if (!document.hidden && live.home) paintHeader(); }, 5000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { readHome(); if (index) readScreen(index, false); }
+    });
+  }
+
+  function sync() {
+    if (NARROW.matches) {
+      if (!root) build();
+      document.documentElement.classList.add('r2-on');
+      ['.v2-topbar', '.v2-page', '.deck-bar'].forEach(function (sel) {
+        var el = document.querySelector(sel);
+        if (el && !el.hasAttribute('inert')) { el.setAttribute('inert', ''); madeInert.push(el); }
+      });
+      width = 0;
+      realign();
+      readHome();
+    } else {
+      document.documentElement.classList.remove('r2-on');
+      madeInert.forEach(function (el) { el.removeAttribute('inert'); });
+      madeInert = [];
+    }
+  }
+  if (NARROW.addEventListener) NARROW.addEventListener('change', sync);
+  else NARROW.addListener(sync);
+  sync();
+})();

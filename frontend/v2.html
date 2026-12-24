@@ -450,9 +450,13 @@
             return;
           }
           if (got() === 'classic') drop();
-          var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/assets/phone-v2/phone-v2.css?v=11';
+          /* R-IV.1638(c), R-IV.1640(e): ?phone=next is the new look, for THIS visit only; stored nowhere. */
+          var next = q === 'next';
+          var l = document.createElement('link'); l.rel = 'stylesheet';
+          l.href = next ? '/assets/phone-r2/phone-r2.css?v=1' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
-            var s = document.createElement('script'); s.src = '/assets/phone-v2/phone-v2.js?v=19';
+            var s = document.createElement('script');
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=1' : '/assets/phone-v2/phone-v2.js?v=19';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);
@@ -489,7 +493,8 @@
         };
         if (q === 'mock') return;
         var narrow = window.matchMedia('(max-width: 768px)');
-        var RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/];
+        var RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/,
+                   /phone-r2\.js\?v=(\d+)/, /phone-r2\.css\?v=(\d+)/];
         var EVERY_MS = 5 * 60 * 1000;
         var KEY = 'pv2-reloaded-for';
         function sig(text) {
