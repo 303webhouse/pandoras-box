@@ -57,7 +57,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Orbit&display=swap" rel="stylesheet" media="(min-width: 769px)" data-desk>
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack.min.css" media="(min-width: 769px)" data-desk>
+    <!-- R-IV.1658(a): the grid's and the charts' libraries are our own copies, so no delivery site can
+         hold up or break the desktop, BOOK or a chart. -->
+    <link rel="stylesheet" href="/assets/vendor/gridstack-11.1.2/gridstack.min.css?v=1" media="(min-width: 769px)" data-desk>
     <link rel="stylesheet" href="/v2.css?v=75" media="(min-width: 769px)" data-desk>
     <!-- R-IV.1369: the cleaned Regime pop-out, BOOK and CROWD. Its own file, loaded by this
          page only and AFTER v2.css, so the three pages that pin v2.css are not moved. -->
@@ -82,8 +84,8 @@
     <meta name="theme-color" content="#050810">
     <script>
       /* R-IV.1652: NOTHING OF THE DESKTOP'S HOLDS UP THE PHONE'S FIRST PICTURE, and no outside site can.
-         A browser draws nothing until the stylesheets in the head have come, and two of the eight above
-         come from other companies' servers; with those slow, the phone stayed blank. So all eight say
+         A browser draws nothing until the stylesheets in the head have come, and one of the eight above
+         comes from another company's server (two until R-IV.1658); with it slow, the phone stayed blank. So all eight say
          "wider windows" (media, data-desk) and this script decides:
            wide windows: they already matched, so they held the page as before; now they apply always;
            the new look on a phone: they apply right after Home's first answer (phone-r2.js calls
@@ -475,8 +477,8 @@
     </script>
     <!-- R-IV.1635(f)1, (c)2: deferred, in this order, so none of them holds up the page or the phone
          loader below; all of them still run, in order, before DOMContentLoaded. -->
-    <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
-    <script defer src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
+    <script defer src="/assets/vendor/chartjs-4.4.3/chart.umd.js?v=1"></script>
+    <script defer src="/assets/vendor/gridstack-11.1.2/gridstack-all.js?v=1"></script>
     <script defer src="/assets/agora-quotes.js?v=3"></script>
     <script defer src="/v2.js?v=135"></script>
     <script defer src="/assets/b9/b9_live.js?v=3"></script>

@@ -18,6 +18,10 @@
       "pin": 182,
       "sha256": "fd015e37440f206aa8c43b93c5780fd013e79293d7dee6e8a336a8c86c1098de"
     },
+    "assets/vendor/chartjs-4.4.3/chart.umd.js": {
+      "pin": 1,
+      "sha256": "6e708cb2c2b41604db1f5dec01724856ec53ac867899a1e4e2cfb8f0ace6bed9"
+    },
     "styles.css": {
       "pin": 156,
       "sha256": "c0c411a25d1f1d65f7260c96d738628e2ba8685aa61d0a5263e35874bb1453a8"
@@ -115,6 +119,18 @@
     "assets/tv/tv_tile.js": {
       "pin": 2,
       "sha256": "3f44a104fa943afc556f74f8c0cd5fb5706e7cbdae8eb77cf0383e527fd0d2c7"
+    },
+    "assets/vendor/chartjs-4.4.3/chart.umd.js": {
+      "pin": 1,
+      "sha256": "6e708cb2c2b41604db1f5dec01724856ec53ac867899a1e4e2cfb8f0ace6bed9"
+    },
+    "assets/vendor/gridstack-11.1.2/gridstack-all.js": {
+      "pin": 1,
+      "sha256": "154711a96b242691e74660fee6b80e94e818bc3e4c60baf56233c4ac661d0266"
+    },
+    "assets/vendor/gridstack-11.1.2/gridstack.min.css": {
+      "pin": 1,
+      "sha256": "bc2aea753187f9b53755746adb37253696b8c163f395c912ca2696a34c0e3938"
     },
     "v2.css": {
       "pin": 75,
