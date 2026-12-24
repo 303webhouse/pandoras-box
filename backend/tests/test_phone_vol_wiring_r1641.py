@@ -123,6 +123,12 @@ def test_the_three_sources_exist_with_their_cadence():
     assert {"vol_exit", "vol_cd", "vol_markup"} <= set(ph._sources())
 
 
+@pytest.mark.parametrize("session,want", [("regular", 300), ("overnight", 3600), ("closed", 3600)])
+def test_exit_cost_is_read_every_five_minutes_only_in_the_session(monkeypatch, session, want):
+    monkeypatch.setitem(ph._cache, "index_strip", (0.0, {"market_session": session}, None))
+    assert ph.ttl_for("vol_exit") == want
+
+
 # ── PUT MARKUP's one write a day ─────────────────────────────────────────────────────────────
 def test_the_write_window_is_1650_to_2000_et_on_trading_days_half_days_included():
     at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=UTC)          # noqa: E731
@@ -230,6 +236,77 @@ def test_an_empty_answer_is_tried_three_times_half_an_hour_apart_and_then_stored
     assert _run(pcd.maybe_write_markup(t + timedelta(minutes=60), pool, nothing)) is False
     (_, card), = conn.writes
     assert card["state"] == "no_reading" and len(calls) == 18            # three tries of six, no more
+
+
+# ── the delta the vendor does not send ───────────────────────────────────────────────────────
+def _vendor(monkeypatch, spot=100.0, delta=None, log=None):
+    """get_options_snapshot's real row shape: a volatility on every contract, `delta` as given."""
+    from integrations import spot_price, uw_api
+
+    async def snapshot(ticker, expiration_date=None, contract_type=None, **_):
+        if log is not None:
+            log.append(("chain", ticker, expiration_date, contract_type))
+        # Puts dearer the lower the strike, calls flat: a plain index skew.
+        return [{"details": {"contract_type": contract_type, "strike_price": float(k)},
+                 "greeks": {"delta": delta, "gamma": None, "theta": None, "vega": None},
+                 "implied_volatility": (0.20 + (100 - k) * 0.004) if contract_type == "put" else 0.18}
+                for k in range(85, 116)]
+
+    async def price(ticker, **_):
+        if log is not None:
+            log.append(("spot", ticker))
+        return spot, "stock_state", None
+
+    monkeypatch.setattr(uw_api, "get_options_snapshot", snapshot)
+    monkeypatch.setattr(spot_price, "spot_now", price)
+
+
+def test_with_no_delta_from_the_vendor_the_card_still_reads_at_25_delta(monkeypatch):
+    """The live route sends delta: null. Read as sent, the card can never show a number."""
+    log, conn = [], FakeConn()
+    _vendor(monkeypatch, log=log)
+    assert _run(pcd.maybe_write_markup(WED_1700, FakePool(conn))) is True
+    (_, card), = conn.writes
+    assert card["state"] == "ok" and card["delta_from"] == pcd.DELTA_FROM
+    # 30 days out, the 25-delta put is struck near 96.3, where this skew's volatility is about
+    # 21.5%; the calls are a flat 18%.
+    assert 3.2 < card["value"] < 4.2
+    assert len([x for x in log if x[0] == "chain"]) == 6                 # as SPINE budgeted
+    assert sorted(x[1] for x in log if x[0] == "spot") == ["IWM", "QQQ", "SPY"]   # one price per fund
+
+
+def test_read_as_the_vendor_sends_it_there_is_no_number(monkeypatch):
+    """Why the fill exists: the same rows without it give no reading for every fund."""
+    from integrations import uw_api
+    _vendor(monkeypatch)
+
+    async def raw(ticker, expiry, kind):
+        return await uw_api.get_options_snapshot(ticker, expiration_date=expiry, contract_type=kind)
+    conn = FakeConn()
+    pcd._mk.update(tries=pcd.MARKUP_TRIES - 1)                          # the day's last try, so it is stored
+    pcd._mk["for"] = SESSION
+    assert _run(pcd.maybe_write_markup(WED_1700, FakePool(conn), raw)) is False
+    (_, card), = conn.writes
+    assert card["state"] == "no_reading"
+
+
+def test_the_computed_delta_is_the_hubs_own_and_a_vendor_delta_is_kept(monkeypatch):
+    from integrations.risk_free_rate import RISK_FREE_RATE_3M
+    from utils.options_math import bs_greeks_from_iv
+    _vendor(monkeypatch)
+    rows = _run(pcd.chain_with_deltas(SESSION)("SPY", "2027-01-15", "put"))
+    row = next(r for r in rows if r["details"]["strike_price"] == 95.0)
+    want = bs_greeks_from_iv(100.0, 95.0, 30 / 365.0, RISK_FREE_RATE_3M, 0.22, "put")["delta"]
+    assert row["greeks"]["delta"] == want and -0.25 < want < -0.15
+    _vendor(monkeypatch, delta=-0.4321)
+    rows = _run(pcd.chain_with_deltas(SESSION)("SPY", "2027-01-15", "put"))
+    assert {r["greeks"]["delta"] for r in rows} == {-0.4321}
+
+
+def test_with_no_share_price_there_is_no_delta_and_no_number(monkeypatch):
+    _vendor(monkeypatch, spot=None)
+    rows = _run(pcd.chain_with_deltas(SESSION)("SPY", "2027-01-15", "call"))
+    assert {r["greeks"]["delta"] for r in rows} == {None}
 
 
 def test_a_failure_is_logged_never_raised_and_waits_five_minutes():

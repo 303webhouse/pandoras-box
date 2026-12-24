@@ -126,12 +126,47 @@ def markup_window(now: datetime) -> Optional[date]:
     return et.date() if MARKUP_FROM <= et.time() < MARKUP_UNTIL else None
 
 
-async def _uw_chain(ticker: str, expiry: str, kind: str):
-    from integrations.uw_api import get_options_snapshot
-    return await get_options_snapshot(ticker, expiration_date=expiry, contract_type=kind)
+#: Where each contract's delta comes from; stored on the card.
+DELTA_FROM = "computed by the hub from each contract's implied volatility (Black-Scholes, no dividends)"
 
 
-async def write_markup(conn, session: date, now: datetime, fetch=_uw_chain) -> Optional[bool]:
+def chain_with_deltas(session: date):
+    """fetch(ticker, expiry, kind) for `phone_vol.put_markup`, with every contract's delta filled in.
+
+    The vendor's option-contracts route returns each contract's implied volatility but NO delta: the
+    spec lists none, and a live probe on 2026-05-24 found it null on every contract
+    (docs/codex-briefs/hub-get-options-chain-task1-spec-2026-05-24.md). PUT MARKUP is read AT 25
+    delta, so without this it could never show a number. The delta is computed the way the hub's own
+    option-chain service computes it: `bs_greeks_from_iv` on the vendor's volatility, the current
+    share price and calendar days / 365. A delta the vendor does send is kept.
+
+    Per day: six chain calls and three share prices, one per fund."""
+    spots: Dict[str, Optional[float]] = {}
+
+    async def fetch(ticker: str, expiry: str, kind: str):
+        from integrations.risk_free_rate import RISK_FREE_RATE_3M
+        from integrations.spot_price import spot_now
+        from integrations.uw_api import get_options_snapshot
+        from utils.options_math import bs_greeks_from_iv
+        rows = await get_options_snapshot(ticker, expiration_date=expiry, contract_type=kind)
+        if not rows:
+            return rows
+        if ticker not in spots:
+            spots[ticker] = (await spot_now(ticker))[0]
+        years = (date.fromisoformat(expiry) - session).days / 365.0
+        out = []
+        for c in rows:
+            greeks = dict(c.get("greeks") or {})
+            if greeks.get("delta") is None:
+                greeks["delta"] = bs_greeks_from_iv(
+                    spots[ticker], (c.get("details") or {}).get("strike_price"), years,
+                    RISK_FREE_RATE_3M, c.get("implied_volatility"), kind)["delta"]
+            out.append({**c, "greeks": greeks})
+        return out
+    return fetch
+
+
+async def write_markup(conn, session: date, now: datetime, fetch=None) -> Optional[bool]:
     """One attempt. None: not due yet (no row, or no stored expiries). True: written. False: a
     reading without a number, kept for another try unless the tries are spent."""
     from services.read_only import phone_vol
@@ -154,8 +189,8 @@ async def write_markup(conn, session: date, now: datetime, fetch=_uw_chain) -> O
         """SELECT (put_markup->>'value')::float AS v FROM phone_calls_daily
             WHERE session_date < $1 AND put_markup->>'state' = 'ok'
             ORDER BY session_date DESC LIMIT $2""", session, MARKUP_EARLIER)]
-    card = await phone_vol.put_markup(conn, session, fetch, earlier)
-    card["as_of"] = now.isoformat()
+    card = await phone_vol.put_markup(conn, session, fetch or chain_with_deltas(session), earlier)
+    card.update(as_of=now.isoformat(), delta_from=DELTA_FROM)
     _mk["tries"] += 1
     if card.get("state") != "ok" and _mk["tries"] < MARKUP_TRIES:
         return False
@@ -166,7 +201,7 @@ async def write_markup(conn, session: date, now: datetime, fetch=_uw_chain) -> O
     return card.get("state") == "ok"
 
 
-async def maybe_write_markup(now: datetime, pool=None, fetch=_uw_chain) -> Optional[bool]:
+async def maybe_write_markup(now: datetime, pool=None, fetch=None) -> Optional[bool]:
     """Called each Home cycle; cheap when nothing is due."""
     session = markup_window(now)
     if session is None or _mk["session"] == session or _mk["running"]:

@@ -52,7 +52,7 @@ TTL: Dict[str, float] = {
     "macro": 900, "trend": 300,
     "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120, "tide_rows": 120,
     # VOL (build 35): EXIT COST every five minutes; the list and PUT MARKUP are settled reads.
-    "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,
+    "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,      # vol_exit: see ttl_for (hourly outside the session)
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -72,6 +72,10 @@ def ttl_for(name: str) -> float:
     if name == "premium":
         ix = (_cache.get("index_strip") or (0, None, None))[1]
         return PREMIUM_TTL_REGULAR_S if _session_state(ix) == "regular" else PREMIUM_TTL_OTHER_S
+    if name == "vol_exit":
+        # Its slots only arrive in the session; outside it the last ones do not change.
+        ix = (_cache.get("index_strip") or (0, None, None))[1]
+        return TTL[name] if _session_state(ix) == "regular" else 3600
     return TTL.get(name, 0)
 
 
