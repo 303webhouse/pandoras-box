@@ -1843,7 +1843,12 @@ app = FastAPI(
     title="Pandora's Box API",
     description="Real-time trading signal processor",
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    # R-IV.1656(b)2: the list of every route is not published, so /openapi.json, /docs and /redoc are
+    # 404. On 12-18 a stranger fetched it and 96 addresses then tried our real route names.
+    openapi_url=None,
+    docs_url=None,
+    redoc_url=None,
 )
 
 # CORS — restrict to known frontend origins.

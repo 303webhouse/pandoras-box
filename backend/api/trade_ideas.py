@@ -417,21 +417,19 @@ async def get_main_feed():
       3. ta_feed   — top 10 TA scanner results by score (no minimum)
 
     Returns {feed_source, banner, groups, total_groups}.
-    When ZEUS routing is disabled returns {feed_source: "pre_zeus", ...} using
-    the standard grouped endpoint (no banner, no tab switching in UI).
+    When ZEUS routing is disabled returns {feed_source: "pre_zeus", ...} with no groups
+    (no banner, no tab switching in UI).
     """
     from config import ZEUS_TIERED_ROUTING_ENABLED
 
     pool = await get_postgres_client()
 
     if not ZEUS_TIERED_ROUTING_ENABLED:
-        result = await get_trade_ideas_grouped()
-        return {
-            "feed_source": "pre_zeus",
-            "banner": None,
-            "groups": result["groups"],
-            "total_groups": result["total_groups"],
-        }
+        # R-IV.1656(b)3: this went through /trade-ideas/grouped, which is for a signed-in caller and adds
+        # the position each name touches, and this route asks for no sign-in. It also never worked: called
+        # as a function, that route's defaults are Query objects, so it raised. With tiered routing off
+        # there is no feed to serve in the open; a signed-in page reads /trade-ideas/grouped itself.
+        return {"feed_source": "pre_zeus", "banner": None, "groups": [], "total_groups": 0}
 
     TIER_CONFIG = [
         ("top_feed",  3,    "TOP FEED \u2014 Conviction plays with whale + Pythia backing"),

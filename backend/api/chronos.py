@@ -22,6 +22,25 @@ logger = logging.getLogger("chronos_api")
 router = APIRouter(prefix="/chronos")
 
 
+#: The market's own facts about a report. A caller without the key or a session gets these and nothing
+#: else: the table also marks the names Nick holds or watches (in_position_book, in_watchlist,
+#: position_overlap_details), and no open answer may say that (R-IV.1638(h), R-IV.1653(e)3). A list of
+#: what is public, not of what is private, so a column added tomorrow is not served by accident.
+PUBLIC_FIELDS = frozenset({
+    "id", "ticker", "company_name", "report_date", "timing", "fiscal_period", "fiscal_year",
+    "eps_estimate", "eps_actual", "revenue_estimate", "revenue_actual", "market_cap", "is_sp500",
+    "expected_move", "expected_move_perc", "reaction", "last_updated",
+})
+
+
+def _rows_for(request: Request, rows) -> list:
+    """The rows as dicts: whole for a signed-in caller, the public fields for anyone else."""
+    from utils.write_guard import classify_credential
+    if classify_credential("GET", request.headers, request.cookies) in ("key", "session"):
+        return [dict(r) for r in rows]
+    return [{k: v for k, v in dict(r).items() if k in PUBLIC_FIELDS} for r in rows]
+
+
 def _monday_friday(ref: date = None):
     """Return (Monday, Friday) of the week containing ref (default: today)."""
     d = ref or date.today()
@@ -65,6 +84,7 @@ async def init_chronos_table():
 # ── GET /chronos/calendar ──────────────────────────────────────────
 @router.get("/calendar")
 async def get_earnings_calendar(
+    request: Request,
     date_from: Optional[str] = Query(None),
     date_to: Optional[str] = Query(None),
     ticker: Optional[str] = Query(None),
@@ -87,7 +107,7 @@ async def get_earnings_calendar(
                 d_from, d_to
             )
 
-    return {"count": len(rows), "earnings": [dict(r) for r in rows]}
+    return {"count": len(rows), "earnings": _rows_for(request, rows)}
 
 
 # ── GET /chronos/book-impact ───────────────────────────────────────
@@ -142,7 +162,7 @@ async def get_book_impact(_=Depends(require_api_key)):
 
 # ── GET /chronos/this-week ─────────────────────────────────────────
 @router.get("/this-week")
-async def get_this_week():
+async def get_this_week(request: Request):
     """This week's earnings summary."""
     monday, friday = _monday_friday()
 
@@ -153,7 +173,7 @@ async def get_this_week():
             monday, friday
         )
 
-    all_entries = [dict(r) for r in rows]
+    all_entries = _rows_for(request, rows)
     book_impact = [e for e in all_entries if e.get("in_position_book")]
     watchlist = [e for e in all_entries if e.get("in_watchlist")]
     # Top 15 by market cap
@@ -172,6 +192,7 @@ async def get_this_week():
 # ── GET /chronos/market-movers ─────────────────────────────────────
 @router.get("/market-movers")
 async def get_market_movers(
+    request: Request,
     period: str = Query("this_week", regex="^(this_week|next_week)$"),
 ):
     """Top 15 earnings by market cap for the period."""
@@ -189,7 +210,7 @@ async def get_market_movers(
             monday, friday
         )
 
-    return {"period": period, "movers": [dict(r) for r in rows]}
+    return {"period": period, "movers": _rows_for(request, rows)}
 
 
 # ── POST /chronos/refresh ─────────────────────────────────────────
@@ -288,8 +309,8 @@ async def get_next_earnings_batch(tickers: str = Query(..., description="Comma-s
 
 # ── GET /chronos/upcoming ──────────────────────────────────────────
 @router.get("/upcoming")
-async def get_upcoming_earnings(days: int = Query(14, ge=1, le=30)):
-    """Upcoming earnings for the next N days, with position/watchlist flags."""
+async def get_upcoming_earnings(request: Request, days: int = Query(14, ge=1, le=30)):
+    """Upcoming earnings for the next N days; the position and watchlist flags for a signed-in caller."""
     today = date.today()
     d_to = today + timedelta(days=days)
 
@@ -305,7 +326,7 @@ async def get_upcoming_earnings(days: int = Query(14, ge=1, le=30)):
             today, d_to
         )
 
-    entries = [dict(r) for r in rows]
+    entries = _rows_for(request, rows)
     book_impact = [e for e in entries if e.get("in_position_book")]
 
     return {
