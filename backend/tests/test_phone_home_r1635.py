@@ -384,3 +384,54 @@ def test_a_futures_tile_names_its_base_from_the_feed():
     t = ph._tile_from_future("S&P", row, {}, NOW)
     assert t["from"] == "the 2026-12-24 1 PM ET close" and t["minutes_late"] == 12
     assert "4 PM" not in json.dumps(t)
+
+
+# ── the vendor-backed read is not called every cycle (fear-price's uncached Yahoo download) ──
+
+def _counting_sources(session, fail_premium=False):
+    import asyncio as _a
+    calls = {"premium": 0}
+
+    async def v(x):
+        return x
+
+    async def premium():
+        calls["premium"] += 1
+        if fail_premium:
+            raise RuntimeError("yahoo refused")
+        return {"curve": {}, "gaps": []}
+
+    src = {"index_strip": lambda: v({"market_session": session, "indices": []}), "premium": premium}
+    return src, calls
+
+
+@pytest.mark.parametrize("session,ttl", [("regular", 900), ("closed", 3600)])
+def test_fear_price_is_read_at_most_once_per_ttl(monkeypatch, session, ttl):
+    import asyncio as _a
+    from stable_engine import phone_home as ph
+    ph.reset_for_tests()
+    src, calls = _counting_sources(session)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(ph.time, "monotonic", lambda: clock["t"])
+    for _ in range(int(ttl / 15) - 1):            # one TTL's worth of 15-second cycles
+        _a.run(ph.build(sources=src))
+        clock["t"] += 15
+    assert calls["premium"] == 1
+    clock["t"] += 30
+    _a.run(ph.build(sources=src))
+    assert calls["premium"] == 2
+    ph.reset_for_tests()
+
+
+def test_a_failed_fear_price_read_waits_its_ttl(monkeypatch):
+    import asyncio as _a
+    from stable_engine import phone_home as ph
+    ph.reset_for_tests()
+    src, calls = _counting_sources("regular", fail_premium=True)
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(ph.time, "monotonic", lambda: clock["t"])
+    for _ in range(10):
+        out = _a.run(ph.build(sources=src))
+        clock["t"] += 15
+    assert calls["premium"] == 1 and "premium" in out["source_errors"]
+    ph.reset_for_tests()

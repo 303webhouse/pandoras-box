@@ -47,9 +47,25 @@ OK, STALE, CLOSED, NO_READING = "ok", "stale", "closed", "no_reading"
 TTL: Dict[str, float] = {
     "index_strip": 0, "futures": 0, "overnight": 0, "fx": 0, "kill": 0, "tide": 0,
     "bias": 60, "regime_strategy": 60, "breadth": 60, "sectors": 60, "crowd": 60,
-    "premium": 60, "yields": 60, "macro": 900, "trend": 300,
+    "premium": 900, "yields": 60,         # premium: see ttl_for (900 s in session, 3600 s outside)
+    "macro": 900, "trend": 300,
 }
 
+#: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
+#: read the SPY chain on every call, so the Home loop -- which runs whether or not anyone is
+#: looking -- reads it every 15 minutes in the regular session and hourly outside it, never on
+#: the 60-second cadence of the other settled reads.
+PREMIUM_TTL_REGULAR_S, PREMIUM_TTL_OTHER_S = 900, 3600
+
+
+def ttl_for(name: str) -> float:
+    if name == "premium":
+        ix = (_cache.get("index_strip") or (0, None, None))[1]
+        return PREMIUM_TTL_REGULAR_S if _session_state(ix) == "regular" else PREMIUM_TTL_OTHER_S
+    return TTL.get(name, 0)
+
+
+_failed: Dict[str, Tuple[float, str]] = {}
 _snapshot: Optional[Dict[str, Any]] = None
 _cache: Dict[str, Tuple[float, Any, Optional[str]]] = {}
 
@@ -576,8 +592,14 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
 
 async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tuple[Any, Optional[str]]:
     hit = _cache.get(name)
-    if hit and mono - hit[0] < TTL.get(name, 0) and hit[2] is None:
+    ttl = ttl_for(name)
+    if hit and mono - hit[0] < ttl and hit[2] is None:
         return hit[1], hit[2]
+    # A source with a TTL that just failed is not asked again until its TTL has passed: a failing
+    # vendor-backed read (fear-price's Yahoo download) must not be retried every 15 seconds.
+    failed = _failed.get(name)
+    if ttl and failed and mono - failed[0] < ttl:
+        return (hit[1] if hit else None), failed[1]
     try:
         data = await asyncio.wait_for(fn(), timeout=SOURCE_TIMEOUT_S)
         if hasattr(data, "body") and not isinstance(data, dict):   # a JSONResponse
@@ -590,6 +612,9 @@ async def _read(name: str, fn: Callable[[], Awaitable[Any]], mono: float) -> Tup
         data, err = (hit[1] if hit else None), "%s: %s" % (name, type(exc).__name__)
     if err is None:
         _cache[name] = (mono, data, None)
+        _failed.pop(name, None)
+    else:
+        _failed[name] = (mono, err)
     return data, err
 
 
@@ -656,3 +681,4 @@ def reset_for_tests() -> None:
     global _snapshot
     _snapshot = None
     _cache.clear()
+    _failed.clear()
