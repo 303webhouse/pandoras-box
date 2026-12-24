@@ -5,6 +5,10 @@
 
 #r2 { display: none; }
 html.r2-on.pp-open #r2 { display: none !important; }
+/* R-IV.1648(h)17: BOOK is the page's own Positions panel. The desktop's header above it (128 px of
+   another app's logo and links) is not part of this look, so the panel starts at the top. */
+html.r2-on .v2-topbar { display: none !important; }
+html.r2-on .pp-panel, html.r2-on .rp-panel { top: 0; }
 
 @media (max-width: 768px) {
   html.r2-on, html.r2-on body { overflow: hidden; }

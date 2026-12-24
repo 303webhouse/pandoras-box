@@ -49,7 +49,7 @@
     flow: { title: 'HOW TO READ FLOW', rows: [
       { pic: 'tide', text: 'TIDE. Money going into calls and into puts across the whole market. The number is calls minus puts.', card: 'tide' },
       { pic: 'movers', text: 'WHO MOVES THE TIDE. The stocks pulling it up and down the most.', card: 'movers' },
-      { pic: 'prints', text: 'BIG PRINTS. The largest option trades. OPENED: a new bet still there the next morning. CLOSED: someone getting out.', card: 'prints' }
+      { pic: 'prints', text: 'BIG PRINTS. Yesterday\u2019s largest one-way option bets, one contract a row. OPENED: still there this morning. CLOSED: someone getting out.', card: 'prints' }
     ] },
     sectors: { title: 'HOW TO READ SECTORS', rows: [
       { pic: 'cells', text: 'Colour is today\u2019s move. White outline: SPY. Dot: ahead of or behind SPY over 20 days.', card: 'today' },
@@ -484,7 +484,8 @@
   function dayTop(rows) { return Math.max.apply(null, rows.map(function (r) { return Math.abs(r.p); }).concat([2.6])); }
   function cellBg(p, top) {
     if (p == null || p === 0) return LINE;
-    var a = 0.10 + 0.65 * Math.min(1, Math.abs(p) / (top || 2.6));
+    /* R-IV.1648(h)19: white figures must stay readable on the strongest shade, and lime is the brighter. */
+    var a = 0.10 + (p > 0 ? 0.40 : 0.60) * Math.min(1, Math.abs(p) / (top || 2.6));
     return p > 0 ? 'rgba(124,255,107,' + a.toFixed(2) + ')' : 'rgba(255,92,51,' + a.toFixed(2) + ')';
   }
   function sectorsCard(home) {
@@ -602,8 +603,10 @@
     var sw = se.word === 'ONE TRADE' || se.word === 'MIXED' ? se.word : null;
     var sc = sw === 'ONE TRADE' ? (down ? RED : LIME) : WHITE;
     cells.push(['SECTORS', 3, sw, sc, num(se.same_way) != null && num(se.of) ? fillBar(se.same_way / se.of * 100, sw === 'ONE TRADE' ? sc : GREY, 10 / 11 * 100) : '']);
-    var bw = bo.word === 'CUSHION' || bo.word === 'FALLING TOO' ? bo.word : null;
-    var bc = bw === 'CUSHION' ? LIME : bw ? RED : WHITE;
+    /* R-IV.1648(h)18: bonds beside a fall in stocks and beside a rise have their own words. */
+    var tones = { 'CUSHION': LIME, 'RISING TOO': LIME, 'FALLING TOO': RED, 'FALLING': WHITE, 'FLAT': WHITE };
+    var bw = tones[bo.word] ? bo.word : null;
+    var bc = bw ? tones[bw] : WHITE;
     /* Bonds rising = yields falling: the bar leans with the bond, from the 30-year yield's change. */
     var bfrac = num(bo.pct) != null ? num(bo.pct) / 2.5 : num(bo.yield_30y_change_bp) != null ? -num(bo.yield_30y_change_bp) / 25 : null;
     cells.push(['BONDS', 4, bw, bc, bfrac != null ? centreBar(bfrac, bc === WHITE ? GREY : bc) : '']);

@@ -91,7 +91,7 @@ def test_the_last_five_sessions_are_counted_backwards_over_holidays(now, want):
 
 
 #: Each source that reads our own database. A new one belongs in this list.
-DB_SOURCES = ("trend", "iv", "tide_rows", "levels_in", "vol_exit", "vol_cd", "vol_markup")
+DB_SOURCES = ("trend", "iv", "tide_rows", "levels_in", "vol_exit", "vol_cd", "vol_markup", "tide_last")
 
 
 @pytest.mark.parametrize("name", DB_SOURCES)

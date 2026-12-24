@@ -1,4 +1,4 @@
-"""R-IV.1646(b) and R-IV.1647(c): the new phone look (?phone=next) in its hard cases, at 360 x 740.
+"""R-IV.1646(b), R-IV.1647(c) and R-IV.1648(h): the new phone look (?phone=next) in its hard cases, at 360 x 740.
 
 Run:  python tests/test_r1646_phone_next_states.py
 
@@ -325,6 +325,43 @@ with sync_playwright() as p:
     pg, ctx, errs = open_page(b, a)
     got = pg.evaluate("(s) => [...document.querySelectorAll(s)].map(n => [n.innerText.replace(/\\s+/g, ' '), n.scrollWidth > n.clientWidth + 1])", el('home') + ' .r2-strip > span')
     check('two dates too long for the strip are the nearer one, uncut', got == [['THU 14 CPI, Retail sales', False]], got)
+    ctx.close()
+
+    # R-IV.1648(h)18 bonds beside a big move; (h)19 the strongest shades
+    for word, colour in (('CUSHION', LIME), ('FALLING TOO', RED), ('RISING TOO', LIME), ('FALLING', WHITE), ('FLAT', WHITE)):
+        a = answers()
+        a['home']['alarm'] = {'on': True, 'side': 'up', 'what': 'S&P', 'pct': 3.4, 'usual_x': 3.6, 'curve': {'ratio': 0.9, 'word': 'CALM'},
+                              'sectors': {'word': 'ONE TRADE', 'same_way': 11, 'of': 11}, 'bonds': {'word': word, 'yield_30y_change_bp': -4.0}}
+        for i, r in enumerate(a['screens']['sectors']['today']['rows']):
+            r.update(pct=4.0 if i < 6 else -4.0)
+        pg, ctx, errs = open_page(b, a)
+        got = pg.evaluate("() => { const n = [...document.querySelectorAll('#r2 .r2-tri')].pop().querySelector('.r2-tw'); return [n.textContent, getComputedStyle(n).color]; }")
+        check('(h)18 BONDS says %s in its colour' % word, got[0] == word and rgb(got[1]) == colour, got)
+        check('(h)18 with %s nothing runs past its card' % word, not pg.evaluate(PAST, el('home')), pg.evaluate(PAST, el('home')))
+        if word == 'FLAT':
+            swipe(pg, 'sectors')
+            top = set(pg.evaluate("(s) => [...document.querySelectorAll(s)].map(n => getComputedStyle(n).backgroundColor)", el('sectors') + ' .r2-stile'))
+            check('(h)19 the strongest lime is 0.50 and the strongest vermilion 0.70', {'rgba(124, 255, 107, 0.5)', 'rgba(255, 92, 51, 0.7)'} <= top, top)
+        ctx.close()
+
+    # (h)17 BOOK opens at the top, without the desktop's header, and closes back to the new look
+    pg, ctx, errs = open_page(b, answers())
+    pg.click('#r2 [data-r2-book]')
+    for _ in range(12):
+        pg.clock.run_for(300)
+        pg.wait_for_timeout(150)
+        if pg.evaluate("() => document.documentElement.classList.contains('pp-open')"):
+            break
+    pg.clock.run_for(800)
+    pg.wait_for_timeout(500)
+    book = pg.evaluate("() => { const p = document.querySelector('.pp-panel.open'), t = document.querySelector('.v2-topbar'); return {open: !!p, top: p && Math.round(p.getBoundingClientRect().top), header: t ? getComputedStyle(t).display : null, look: getComputedStyle(document.querySelector('#r2')).display}; }")
+    check('(h)17 BOOK opens at the top of the screen, with no desktop header', book == {'open': True, 'top': 0, 'header': 'none', 'look': 'none'}, book)
+    if book['open']:
+        pg.click('.pp-panel .pp-x')
+        pg.clock.run_for(1000)
+        pg.wait_for_timeout(400)
+    back = pg.evaluate("() => [document.documentElement.classList.contains('pp-open'), getComputedStyle(document.querySelector('#r2')).display, document.querySelectorAll('#r2 [data-r2-n=\"0\"] .r2-tn').length]")
+    check('(h)17 and closes back to the new look', back == [False, 'flex', 9], back)
     ctx.close()
 
     # (b)3 the empty frame, then a good screen kept through "warming" and an error
