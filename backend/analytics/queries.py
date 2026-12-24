@@ -649,28 +649,6 @@ async def get_convergence_candidate_rows(
     return await fetch_rows(query, params)
 
 
-async def get_latest_portfolio_snapshots(account: Optional[str] = None) -> List[Dict[str, Any]]:
-    conditions = ["1=1"]
-    params: List[Any] = []
-    if account:
-        params.append(account.upper())
-        conditions.append(f"UPPER(account) = ${len(params)}")
-    query = f"""
-        WITH ranked AS (
-            SELECT
-                *,
-                ROW_NUMBER() OVER (PARTITION BY account ORDER BY timestamp DESC) AS rn
-            FROM portfolio_snapshots
-            WHERE {" AND ".join(conditions)}
-        )
-        SELECT *
-        FROM ranked
-        WHERE rn = 1
-        ORDER BY account
-    """
-    return await fetch_rows(query, params)
-
-
 async def get_latest_benchmarks() -> Dict[str, float]:
     query = """
         WITH ranked AS (
@@ -747,6 +725,7 @@ async def get_schema_table_summary() -> Dict[str, Dict[str, Any]]:
         "trade_legs",
         "benchmarks",
         "portfolio_snapshots",
+        "correlated_risk_daily",
         "strategy_health",
         "health_alerts",
         "uw_snapshots",

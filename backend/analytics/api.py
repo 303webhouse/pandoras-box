@@ -47,7 +47,6 @@ from analytics.queries import (
     get_convergence_candidate_rows,
     get_factor_rows,
     get_latest_benchmarks,
-    get_latest_portfolio_snapshots,
     get_price_bars,
     get_schema_table_summary,
     get_signal_stats_rows,
@@ -1517,165 +1516,12 @@ async def convergence_stats(
 
 @analytics_router.get("/portfolio-risk", dependencies=[Depends(require_api_key)])
 async def portfolio_risk(account: Optional[str] = None):
-    snapshots = await get_latest_portfolio_snapshots(account=account)
-    if not snapshots:
-        return {
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-            "accounts": {},
-            "cross_account_total_risk": 0.0,
-            "cross_account_net_delta": 0.0,
-        }
-
-    open_positions = await fetch_rows(
-        """
-        SELECT
-            account,
-            ticker,
-            direction,
-            structure,
-            risk_amount,
-            entry_price,
-            stop_loss,
-            target_1
-        FROM trades
-        WHERE LOWER(COALESCE(status, 'open')) = 'open'
-        """
-    )
-    tickers_by_account: Dict[str, List[str]] = {}
-    positions_by_account_direction: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    direction_risk_totals: Dict[str, float] = {"LONG": 0.0, "SHORT": 0.0}
-    ticker_exposure_map: Dict[str, Dict[str, Any]] = {}
-    for row in open_positions:
-        acct = str(row.get("account") or "UNKNOWN").lower()
-        tickers_by_account.setdefault(acct, [])
-        ticker_value = str(row.get("ticker") or "").upper()
-        if ticker_value and ticker_value not in tickers_by_account[acct]:
-            tickers_by_account[acct].append(ticker_value)
-        dir_bucket = "LONG" if direction_label(row.get("direction")) == "BULLISH" else "SHORT"
-        risk_amount = abs(_as_float(row.get("risk_amount"), 0.0))
-        direction_risk_totals[dir_bucket] = direction_risk_totals.get(dir_bucket, 0.0) + risk_amount
-        positions_by_account_direction.setdefault((acct, dir_bucket), []).append(
-            {
-                "ticker": ticker_value,
-                "direction": dir_bucket,
-                "structure": row.get("structure"),
-                "risk_amount": round(risk_amount, 3),
-                "entry_price": _as_float(row.get("entry_price")),
-                "stop_loss": _as_float(row.get("stop_loss")),
-                "target_1": _as_float(row.get("target_1")),
-            }
-        )
-
-        if ticker_value:
-            entry = ticker_exposure_map.setdefault(
-                ticker_value,
-                {"ticker": ticker_value, "total_risk": 0.0, "long_risk": 0.0, "short_risk": 0.0},
-            )
-            entry["total_risk"] += risk_amount
-            if dir_bucket == "LONG":
-                entry["long_risk"] += risk_amount
-            else:
-                entry["short_risk"] += risk_amount
-
-    accounts_payload: Dict[str, Any] = {}
-    total_risk = 0.0
-    total_delta = 0.0
-    latest_ts = None
-    for snapshot in snapshots:
-        acct = str(snapshot.get("account") or "UNKNOWN").lower()
-        risk = _as_float(snapshot.get("total_risk"))
-        risk_pct = _as_float(snapshot.get("risk_pct_of_account"))
-        net_delta = _as_float(snapshot.get("net_delta"))
-        total_risk += risk
-        total_delta += net_delta
-
-        ts = snapshot.get("timestamp")
-        if isinstance(ts, datetime):
-            if latest_ts is None or ts > latest_ts:
-                latest_ts = ts
-
-        warning = None
-        if int(snapshot.get("correlated_positions") or 0) >= 3:
-            warning = (
-                "Correlated cluster detected. Treat net exposure as one position; "
-                "tighten risk controls."
-            )
-
-        account_balance = None
-        if risk_pct > 0:
-            account_balance = round(risk / risk_pct, 3)
-
-        direction_exposure = snapshot.get("direction_exposure") or {}
-        sector_exposure = snapshot.get("sector_exposure") or {}
-        if isinstance(direction_exposure, str):
-            try:
-                direction_exposure = json.loads(direction_exposure)
-            except json.JSONDecodeError:
-                direction_exposure = {}
-        if isinstance(sector_exposure, str):
-            try:
-                sector_exposure = json.loads(sector_exposure)
-            except json.JSONDecodeError:
-                sector_exposure = {}
-
-        accounts_payload[acct] = {
-            "balance": account_balance,
-            "open_positions": int(snapshot.get("total_positions") or 0),
-            "total_risk": round(risk, 3),
-            "risk_pct": round(risk_pct * 100.0, 3),
-            "net_delta": round(net_delta, 4),
-            "direction_exposure": direction_exposure,
-            "sector_exposure": sector_exposure,
-            "tickers": tickers_by_account.get(acct, []),
-            "correlated_positions": int(snapshot.get("correlated_positions") or 0),
-            "max_correlated_loss": round(_as_float(snapshot.get("max_correlated_loss")), 3),
-            "warning": warning,
-        }
-
-    ticker_exposure: List[Dict[str, Any]] = []
-    for ticker, data in ticker_exposure_map.items():
-        dominant_direction = "LONG" if data.get("long_risk", 0.0) >= data.get("short_risk", 0.0) else "SHORT"
-        ticker_exposure.append(
-            {
-                "ticker": ticker,
-                "risk": round(_as_float(data.get("total_risk")), 3),
-                "direction": dominant_direction,
-            }
-        )
-    ticker_exposure.sort(key=lambda row: _as_float(row.get("risk")), reverse=True)
-
-    correlated_groups: List[Dict[str, Any]] = []
-    for (acct, direction_bucket), positions in positions_by_account_direction.items():
-        if len(positions) < 2:
-            continue
-        combined_risk = round(sum(abs(_as_float(p.get("risk_amount"))) for p in positions), 3)
-        estimated_impact = round(combined_risk * 0.45, 3)
-        recommendation = (
-            "Consider reducing one position or adding a hedge so correlated risk remains below 10%."
-            if combined_risk > 0
-            else "Monitor concentration risk."
-        )
-        correlated_groups.append(
-            {
-                "account": acct,
-                "direction": direction_bucket,
-                "tickers": [p.get("ticker") for p in positions if p.get("ticker")],
-                "positions": positions,
-                "combined_risk": combined_risk,
-                "estimated_1pct_move_impact": estimated_impact,
-                "recommendation": recommendation,
-            }
-        )
-
-    return {
-        "timestamp": latest_ts.isoformat() if latest_ts else datetime.utcnow().isoformat() + "Z",
-        "accounts": accounts_payload,
-        "direction_risk": {k: round(v, 3) for k, v in direction_risk_totals.items()},
-        "ticker_exposure": ticker_exposure,
-        "correlated_groups": correlated_groups,
-        "cross_account_total_risk": round(total_risk, 3),
-        "cross_account_net_delta": round(total_delta, 4),
-    }
+    """Each account's newest correlated-risk row: its largest bet as a share of its own value
+    (analytics/portfolio_monitor.py, R-IV.1665(e)1). Recorded once a session; nothing is sent."""
+    from analytics.portfolio_monitor import LATEST_SQL, MEASURE, served
+    from models.phone_book import GROUP_LINE_PCT
+    rows = await fetch_rows(LATEST_SQL, [canonical_account(account) if account else None])
+    return {"measure": MEASURE, "line_pct": GROUP_LINE_PCT, "sends": False, "accounts": {r["account"]: served(r) for r in rows}}
 
 
 @analytics_router.get("/price-data", dependencies=[Depends(require_api_key)])
@@ -1781,58 +1627,11 @@ async def risk_history(
     end: Optional[str] = None,
     limit: int = Query(2000, ge=1, le=20000),
 ):
+    """The same rows over time, oldest first. They begin where the measure does, in the last days of 2026."""
+    from analytics.portfolio_monitor import HISTORY_SQL, MEASURE, served
     start_dt, end_dt = window_bounds(days=days, start=start, end=end)
-    if account:
-        rows = await fetch_rows(
-            """
-            SELECT timestamp, risk_pct_of_account, total_risk, net_delta
-            FROM portfolio_snapshots
-            WHERE UPPER(account) = UPPER($1)
-              AND timestamp >= $2
-              AND timestamp <= $3
-            ORDER BY timestamp ASC
-            LIMIT $4
-            """,
-            [account, start_dt, end_dt, limit],
-        )
-    else:
-        rows = await fetch_rows(
-            """
-            SELECT
-                timestamp,
-                AVG(risk_pct_of_account) AS risk_pct_of_account,
-                SUM(total_risk) AS total_risk,
-                SUM(net_delta) AS net_delta
-            FROM portfolio_snapshots
-            WHERE timestamp >= $1
-              AND timestamp <= $2
-            GROUP BY timestamp
-            ORDER BY timestamp ASC
-            LIMIT $3
-            """,
-            [start_dt, end_dt, limit],
-        )
-
-    payload_rows = []
-    for row in rows:
-        ts = row.get("timestamp")
-        iso_ts = ts.isoformat() if isinstance(ts, datetime) else str(ts)
-        payload_rows.append(
-            {
-                "date": iso_ts[:10],
-                "timestamp": iso_ts,
-                "risk_pct": round(_as_float(row.get("risk_pct_of_account")) * 100.0, 3),
-                "total_risk": round(_as_float(row.get("total_risk")), 3),
-                "net_delta": round(_as_float(row.get("net_delta")), 4),
-            }
-        )
-
-    return {
-        "account": account.lower() if account else "all",
-        "window_days": days,
-        "rows": payload_rows,
-        "count": len(payload_rows),
-    }
+    rows = await fetch_rows(HISTORY_SQL, [start_dt.date(), end_dt.date(), canonical_account(account) if account else None, limit])
+    return {"measure": MEASURE, "window_days": days, "rows": [served(r) for r in rows], "count": len(rows)}
 
 
 @analytics_router.post("/backtest")

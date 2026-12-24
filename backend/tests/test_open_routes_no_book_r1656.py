@@ -22,7 +22,7 @@ DEPTH = 4
 TABLES = re.compile(
     r"\b(?:FROM|JOIN|UPDATE|INTO)\s+(unified_positions|open_positions|positions|options_positions|"
     r"closed_positions|position_\w+|account_balances|cash_flows|trades|portfolio_\w+|stop_events|phone_plan|"
-    r"close_attempts)\b", re.I)
+    r"close_attempts|book_daily|correlated_risk_daily)\b", re.I)
 FIELDS = re.compile(r"\b(in_position_book|position_overlap_details|in_watchlist|book_impact)\b")
 RAW_CALENDAR = re.compile(r"SELECT\s+\*\s+FROM\s+(earnings_calendar)\b", re.I)
 

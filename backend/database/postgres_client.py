@@ -509,6 +509,28 @@ async def init_database():
                 ON portfolio_snapshots(account, timestamp);
         """)
 
+        # R-IV.1665(e)1: each account's largest bet as a share of its own value, one row a session
+        # (analytics/portfolio_monitor.py). portfolio_snapshots above keeps its old rows; nothing writes it.
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS correlated_risk_daily (
+                session_date DATE NOT NULL,
+                account TEXT NOT NULL,
+                taken_at TIMESTAMPTZ NOT NULL,
+                state TEXT NOT NULL,
+                reason TEXT,
+                name TEXT,
+                themed BOOLEAN,
+                side TEXT,
+                lines INTEGER,
+                usd NUMERIC,
+                account_value NUMERIC,
+                pct NUMERIC,
+                unknown_lines INTEGER NOT NULL DEFAULT 0,
+                over_line BOOLEAN NOT NULL DEFAULT FALSE,
+                PRIMARY KEY (session_date, account)
+            )
+        """)
+
         # Strategy health snapshots (rolling quality scores per signal source).
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS strategy_health (

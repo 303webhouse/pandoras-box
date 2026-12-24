@@ -2322,19 +2322,20 @@ async def run_benchmark_tracker_job():
 
 
 async def run_portfolio_monitor_job():
-    """Persist portfolio risk snapshot and alert on correlated exposure."""
+    """Record each account's largest bet as a share of its own value (R-IV.1665(e)1). Sends nothing."""
     now = get_eastern_now()
     _scheduler_status["portfolio_monitor"]["status"] = "running"
     try:
-        from analytics.portfolio_monitor import snapshot_portfolio_and_alert
+        from analytics.portfolio_monitor import record_correlated_risk
 
-        result = await snapshot_portfolio_and_alert()
+        result = await record_correlated_risk()
         _scheduler_status["portfolio_monitor"]["last_run"] = now.isoformat()
         _scheduler_status["portfolio_monitor"]["status"] = result.get("status", "completed")
         logger.info("Portfolio monitor updated: %s", result.get("status"))
     except Exception as e:
-        _scheduler_status["portfolio_monitor"]["status"] = f"error: {e}"
-        logger.error(f"Portfolio monitor error: {e}")
+        # Its kind only: the text of a database error can quote a row of the book.
+        _scheduler_status["portfolio_monitor"]["status"] = f"error: {type(e).__name__}"
+        logger.error("Portfolio monitor error: %s", type(e).__name__)
 
 
 async def run_health_monitor_job():

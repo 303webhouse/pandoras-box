@@ -646,6 +646,29 @@ def top_bet(lines: Sequence[Dict[str, Any]], themes: Dict[str, Any]) -> Dict[str
             "lines": g["lines"], "usd": round(g["usd"])}
 
 
+#: From here on the largest bet of one account is worth a word (R-IV.1658(e)). Recorded only, for now.
+GROUP_LINE_PCT = 12.0
+
+
+def group_of_account(lines: Sequence[Dict[str, Any]], themes: Dict[str, Any], value: Optional[float],
+                     partial: bool) -> Dict[str, Any]:
+    """The largest bet in one account, as a share of THAT account's own value (R-IV.1665(e)1).
+
+    TOP BET says which bet is the largest of all that the lines could lose; this says what it could cost
+    the account. No share without a whole value: an account that is short a price has none. A line whose
+    loss is not known is counted in `unknown`, and the share is then the least it can be."""
+    b = bets(lines, themes)
+    if not b["groups"]:
+        return {"state": "none", "reason": "nothing here can lose a known amount", "unknown": b["unknown"], "over": False}
+    g = b["groups"][0]
+    out = {"name": g["name"], "themed": g["themed"], "side": g["side"], "lines": g["lines"], "usd": round(g["usd"], 2),
+           "unknown": b["unknown"], "over": False}
+    if partial or value is None or value <= 0:
+        return dict(out, state="no_reading", reason="a position in the account has no price" if partial else "the account has no value yet")
+    pct = g["usd"] / value * 100
+    return dict(out, state="ok", value=round(value, 2), pct=round(pct, 1), over=pct >= GROUP_LINE_PCT)
+
+
 #: The universe's own buckets that say what a fund is and not what it bets on (api.stable's `generic`).
 NOT_A_THEME = frozenset({"Sector ETF", "Benchmark", "Scan Only", "Unmapped"})
 #: Treasury-bill funds: cash that pays interest.
@@ -810,6 +833,8 @@ def assemble(rows: Sequence[Dict[str, Any]], *, legs: Dict[str, List[Dict[str, A
                                        day=days.get(a["key"]) or {"state": "no_reading"}, cash=a.get("cash"),
                                        value=a.get("value"), ceiling=room if a["key"] == ROBINHOOD else None,
                                        themes=themes, events=events, today=today)
+        scopes[a["key"]]["group"] = group_of_account([ln for ln in lines if ln["account"] == a["key"]], themes,
+                                                     _f(a.get("value")), bool(a.get("partial")))
     for ln in lines:
         m, beta = ln.get("_model"), ln.get("beta")
         if m and beta is not None:

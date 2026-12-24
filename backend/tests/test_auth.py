@@ -597,6 +597,7 @@ BOOK_TABLES = {
     "unified_positions", "position_lots", "position_legs", "closed_positions",
     "options_positions", "pending_trades", "account_balances", "cash_flows",
     "trades", "trade_executions", "signal_outcomes", "portfolio_snapshots",
+    "book_daily", "correlated_risk_daily",                     # R-IV.1662, R-IV.1665: both name what he holds
 }
 
 # Handlers that name a book table but do NOT serve its rows. Each is justified by
