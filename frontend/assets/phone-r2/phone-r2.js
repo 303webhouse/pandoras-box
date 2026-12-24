@@ -95,16 +95,21 @@
   function has(o) { return o != null && typeof o === 'object'; }
   function okish(o) { return has(o) && (o.state === 'ok' || o.state === 'closed' || o.state == null); }
   var MINUS = '\u2212';
-  function signed(v, dp) { return (v > 0 || (v === 0 && dp >= 0) ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(dp); }
+  /* A zero (as rounded) carries no sign: "0.00%", "0.0". dp < 0 is read as 0 places. */
+  function signed(v, dp) {
+    var t = Math.abs(v).toFixed(Math.max(0, dp));
+    return (Number(t) === 0 ? '' : v > 0 ? '+' : MINUS) + t;
+  }
   function signedPct(v, dp) { return signed(v, dp) + '%'; }
   function smallPct(v) { return signedPct(v, Math.abs(v) < 0.1 ? 2 : 1); }
   function price(v) {
     if (v == null) return '\u2014';
     return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2);
   }
-  function price2(v) {      // the futures screen keeps two places on big numbers too
+  function price2(v) {      // the futures screen keeps two places up to 10,000
     if (v == null) return '\u2014';
-    return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    var dp = Math.abs(v) >= 10000 ? 0 : 2;
+    return v.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
   }
   function money(v, withSign) {
     var a = Math.abs(v), s = withSign ? (v >= 0 ? '+' : MINUS) : '';
@@ -563,7 +568,9 @@
     cells.push(['SECTORS', 3, sw, sc, num(se.same_way) != null && num(se.of) ? fillBar(se.same_way / se.of * 100, sw === 'ONE TRADE' ? sc : GREY, 10 / 11 * 100) : '']);
     var bw = bo.word === 'CUSHION' || bo.word === 'FALLING TOO' ? bo.word : null;
     var bc = bw === 'CUSHION' ? LIME : bw ? RED : WHITE;
-    cells.push(['BONDS', 4, bw, bc, num(bo.pct) != null ? centreBar(num(bo.pct) / 2.5, bc === WHITE ? GREY : bc) : '']);
+    /* Bonds rising = yields falling: the bar leans with the bond, from the 30-year yield's change. */
+    var bfrac = num(bo.pct) != null ? num(bo.pct) / 2.5 : num(bo.yield_30y_change_bp) != null ? -num(bo.yield_30y_change_bp) / 25 : null;
+    cells.push(['BONDS', 4, bw, bc, bfrac != null ? centreBar(bfrac, bc === WHITE ? GREY : bc) : '']);
     return '<div class="r2-triad">' + cells.map(function (c) {
       return '<button type="button" class="r2-tri" data-r2-go="' + c[1] + '"><span class="r2-lb">' + c[0] + '</span>'
         + '<span class="r2-tw" style="color:' + c[3] + '">' + (c[2] || MISSING) + '</span>' + c[4] + '</button>';
@@ -917,9 +924,8 @@
 
   function nextHtml(d) {
     var out = '';
-    var days = has(d.days) ? d.days.filter(has) : (Array.isArray(d.days) ? d.days.filter(has) : null);
     if (Array.isArray(d.days)) {
-      days = d.days.filter(has).slice(0, 10);
+      var days = d.days.filter(has).slice(0, 10);
       var mx = Math.max.apply(null, days.map(function (x) { return num(x.size_pct) || 0; }).concat([0.1]));
       out += '<section class="r2-card">' + hd('WHAT EACH DAY COSTS', 'SPY \u00b1%')
         + '<span class="r2-days" role="img" aria-label="ten sessions">' + days.map(function (x) {
@@ -1055,7 +1061,7 @@
     if (regular && halfDay(home)) word = 'HALF DAY';
     pill.hidden = !word;
     pill.textContent = word;
-    var pc = regular ? LIME : TEAL;
+    var pc = regular ? LIME : home.session === 'closed' ? GREY : TEAL;
     pill.style.color = pc; pill.style.borderColor = pc + '66';
     var ks = home.kill_switch;
     /* (e): the BREAKER pill must never be hidden while the kill switch is armed. */
