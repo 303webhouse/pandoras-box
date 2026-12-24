@@ -49,7 +49,7 @@ TTL: Dict[str, float] = {
     "bias": 60, "regime_strategy": 60, "breadth": 60, "sectors": 60, "crowd": 60,
     "premium": 900, "yields": 60,         # premium: see ttl_for (900 s in session, 3600 s outside)
     "macro": 900, "trend": 300,
-    "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120,
+    "iv": 900, "usual": 300, "sections": 900, "world": 60, "levels_in": 120, "tide_rows": 120,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -692,6 +692,11 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         from stable_engine import ext_hours
         return ext_hours.credit_now()
 
+    async def _tide_rows():
+        from database.postgres_client import get_postgres_client
+        from jobs.uw_flow_poller import load_tide_rows
+        return await load_tide_rows(await get_postgres_client())
+
     async def _sections():
         """Credit, real and breakeven from the regime card's own FRED reads (cached 15 minutes in
         integrations.fred_series). NOT the regime-sections route: its leadership block makes an
@@ -769,6 +774,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "sections": _sections,
         "world": stable.get_world_indexes,
         "levels_in": _levels_in,
+        "tide_rows": _tide_rows,
     }
 
 
@@ -859,7 +865,7 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
         payload["next"]["dates"] = ps.next_dates(payload["next"], now)[:2]
         screens = {
             "futures": ps.futures_screen(src),
-            "flow": ps.flow_screen(payload["tape"]),
+            "flow": ps.flow_screen(payload["tape"], src.get("tide_rows")),
             "sectors": ps.sectors_screen(src, payload["tape"]),
             "rates": ps.rates_screen(src, payload["tiles"]),
             "vol": ps.vol_screen(src, payload["calls"]),

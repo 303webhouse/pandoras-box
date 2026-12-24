@@ -258,3 +258,15 @@ def test_no_phone_module_reads_a_registered_test_table():
         code = code_of_file(here / f).lower()
         for t in ("triton_flow_shadow", "darkpool", "dark_pool", "option_quote_grid", "option_quote_capture"):
             assert t not in code, (f, t)
+
+
+def test_movers_left_out_until_a_row_carries_the_net_then_five_and_five():
+    assert "movers" not in ps.flow_screen({}, [])
+    assert "movers" not in ps.flow_screen({}, [{"ticker": "SPY", "net_bought": None}])
+    rows = [{"ticker": t, "net_bought": v} for t, v in
+            [("SPY", 30e6), ("QQQ", 20e6), ("NVDA", -40e6), ("AAPL", -1e6), ("ZZZZ", 99e6)]]
+    mv = ps.flow_screen({}, rows)["movers"]
+    assert mv["up"][0] == {"symbol": "SPY", "net": 30_000_000}
+    assert mv["down"][0]["symbol"] == "NVDA"
+    assert all(r["symbol"] != "ZZZZ" for r in mv["up"])          # outside the public universe
+    assert mv["universe"] == 4

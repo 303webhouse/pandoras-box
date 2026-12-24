@@ -105,13 +105,33 @@ def hold_tide(src, today: date) -> None:
     _tide_day["last_as_of"] = td.get("as_of")
 
 
-def flow_screen(home_tape: Dict[str, Any]) -> Dict[str, Any]:
+def flow_screen(home_tape: Dict[str, Any], tide_rows: Optional[List[dict]] = None) -> Dict[str, Any]:
     tide = dict((home_tape or {}).get("tide") or _nr("no tide reading"))
     if tide.get("state") == OK:
         tide["calls"] = _thin(_tide_day["calls"], TIDE_POINTS)
         tide["puts"] = _thin(_tide_day["puts"], TIDE_POINTS)
         tide.pop("net_means", None)
-    return {"tide": tide}
+    out = {"tide": tide}
+    mv = movers_block(tide_rows)
+    if mv is not None:
+        out["movers"] = mv
+    return out
+
+
+def movers_block(tide_rows: Optional[List[dict]]) -> Optional[Dict[str, Any]]:
+    """WHO MOVES THE TIDE (R-IV.1638(i)5): five most bullish and five most bearish of the flow
+    poller's fixed public universe by net bought premium. Left out (None) until a row carries the
+    new net field -- the column fills from the first poll after the deploy. Rule (h): the universe
+    is the poller's allowlist; positions are never read."""
+    if not tide_rows:
+        return None
+    from jobs.uw_flow_poller import tide_leaders
+    t = tide_leaders(tide_rows, n=5)
+    if not t.get("covers"):
+        return None
+    conv = lambda rows: [{"symbol": r["ticker"], "net": round(r["net_m"] * 1e6)} for r in rows]  # noqa: E731
+    return {"state": OK, "up": conv(t.get("bullish") or []), "down": conv(t.get("bearish") or []),
+            "universe": t["covers"]}
 
 
 # ── SECTORS ──────────────────────────────────────────────────────────────────────────────────
