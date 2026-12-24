@@ -1067,21 +1067,57 @@ def format_technical_data(snapshot: dict) -> str:
 
 # ── Economic Calendar ─────────────────────────────────────────
 
-ECON_CALENDAR_FILE = DATA_DIR / "econ_calendar_2026.json"
+# R-IV.1638(i)7: every data/econ_calendar_*.json, not one year's file. DATA_DIR is the old VPS path;
+# the repo's own data/ folder is read too, so the dates are found wherever this runs.
+ECON_CALENDAR_DIRS = (DATA_DIR, Path(__file__).resolve().parent.parent / "data")
+ECON_CALENDAR_GLOB = "econ_calendar_*.json"
+
+
+def _econ_calendar_files() -> list:
+    """Every calendar file in every directory, sorted by file name, one path per file name."""
+    found = {}
+    for d in ECON_CALENDAR_DIRS:
+        try:
+            for f in sorted(Path(d).glob(ECON_CALENDAR_GLOB)):
+                found.setdefault(f.name, f)
+        except OSError:
+            continue
+    return [found[k] for k in sorted(found)]
+
+
+def _load_econ_events() -> list:
+    """All rows from all calendar files, de-duplicated by (date, event)."""
+    rows, seen = [], set()
+    for f in _econ_calendar_files():
+        try:
+            events = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            _log.warning("Failed to read economic calendar %s: %s", f.name, e)
+            continue
+        for ev in events:
+            try:
+                key = (ev["date"], ev["event"])
+            except (KeyError, TypeError):
+                continue
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(ev)
+    return rows
 
 
 def fetch_economic_calendar(dte_days: int = 30) -> list[dict]:
     """
     Load upcoming economic events within dte_days from today.
-    Reads from a static JSON file of known high-impact events.
+    Reads every data/econ_calendar_*.json (static lists of known high-impact events).
     Returns list of {event, date, days_until, impact} dicts.
     """
     try:
-        if not ECON_CALENDAR_FILE.exists():
-            _log.debug("No economic calendar file found at %s", ECON_CALENDAR_FILE)
+        events = _load_econ_events()
+        if not events:
+            _log.debug("No economic calendar file found in %s", ECON_CALENDAR_DIRS)
             return []
 
-        events = json.loads(ECON_CALENDAR_FILE.read_text(encoding="utf-8"))
         today = _dt.date.today()
         cutoff = today + _dt.timedelta(days=dte_days)
 

@@ -1,0 +1,9 @@
+econ_calendar_2027.json - sources, read by SPINE on 2026-12-24 (UTC)
+
+NFP, CPI   bls.gov/schedule/2027/home.htm; the same days in OMB's 2027 schedule of principal economic indicators.
+GDP, PCE   bea.gov/news/schedule/next-year; the same days in OMB's schedule.
+FOMC       federalreserve.gov press release of 2026-11-12 (the REVISED 2027 schedule): the October 26-27 meeting takes no rate decision and the last decision of the year moved to November 17. There is no December 2027 meeting.
+OPEX       third Fridays. June is Thursday June 17, because NYSE is closed on Friday June 18.
+Holidays   nyse.com hours and calendars, 2027.
+Left out   Jackson Hole 2027 (no date announced that SPINE could find) and the Fed minutes.
+The first row (2026-12-31) is this year's fourth quarter-end, which the 2026 file never had.

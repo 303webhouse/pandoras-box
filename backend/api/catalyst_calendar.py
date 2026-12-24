@@ -6,7 +6,8 @@ catalysts. Powers the regime bar's "next catalyst" display and the full
 calendar view.
 
 Data sources:
-- data/econ_calendar_2026.json (static, curated)
+- data/econ_calendar_*.json (static, curated; every year's file is read and merged,
+  de-duplicated by date + event, so a new year is a new file and no code change)
 - Redis regime:custom_catalysts (user-added via POST)
 """
 
@@ -48,8 +49,11 @@ _CALENDAR_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "data")
 
 
 def _load_static_calendar() -> List[dict]:
-    """Load the curated econ calendar JSON."""
+    """Load every curated econ calendar JSON (data/econ_calendar_*.json), sorted by file name,
+    merged and de-duplicated by (date, event) -- R-IV.1638(i)7: the reader used to be pinned to one
+    year's file and the hub had no macro dates once that year ran out."""
     results = []
+    seen = set()
     for fname in sorted(os.listdir(_CALENDAR_DIR)):
         if fname.startswith("econ_calendar") and fname.endswith(".json"):
             fpath = os.path.join(_CALENDAR_DIR, fname)
@@ -57,6 +61,10 @@ def _load_static_calendar() -> List[dict]:
                 with open(fpath, "r", encoding="utf-8") as f:
                     events = json.load(f)
                 for ev in events:
+                    key = (ev.get("date"), ev.get("event"))
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     ev.setdefault("category", _infer_category(ev.get("event", "")))
                     results.append(ev)
             except Exception as e:
