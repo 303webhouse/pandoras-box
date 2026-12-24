@@ -46,6 +46,15 @@ prints the value. The guard fails closed: if it cannot load, nothing is archived
 position_sync_audit is archived with csv_paths left out by rule (R-IV.1616(c)1); its other text
 and jsonb cells pass the guard like every table's.
 
+THE STATES OF A POSITION (R-IV.1634(c)3). position_sync_audit's before_state and after_state are left
+out of its own archive, because some of their cells carry an account number. They are kept by a
+second archive, `position_sync_audit_state` (VIEWS): the row's id and the two states, with the VALUE of
+every key in REDACT_KEYS replaced by "[removed]" at any depth. Postgres does the replacing in the
+SELECT, so the day hash is over the redacted text on both sides. The removed keys are named in the
+ledger's `excluded` column as `keys:...`. Every written row is parsed again: it must still be JSON,
+and no removed key may hold anything else. The guard runs on it like on every table, and a hit there
+STOPS the run (it means a key is missing from REDACT_KEYS); --discover names such keys, never a value.
+
 THE ORDER (R-IV.1616(c)3): option_quote_grid, option_quote_grid_band, pythia_events,
 darkpool_backfill_pages, option_quote_capture first, in that order; then the rest, fastest-growing
 first.
@@ -54,6 +63,7 @@ first.
   python scripts/db_archive.py --run [--minutes 60]   archive pending days, oldest first
   python scripts/db_archive.py --recheck [--minutes 60]  re-check days written >= 7 days ago
   python scripts/db_archive.py --status               per table: verified, due, re-checked, purge-ready
+  python scripts/db_archive.py --discover NAME        a VIEWS archive: the keys the guard still trips on
 Exit: 0 done, 1 a mismatch, 2 an error, 3 F: not found, 4 guard unavailable,
       5 inside 09:30-16:00 ET, 6 F: write lock held.
 """
@@ -119,7 +129,17 @@ TABLES: Dict[str, str] = {
     "flow_events": "captured_at",
     "crypto_cycle_log": "computed_at",
     "option_quote_grid": "session_date",
+    "position_sync_audit_state": "executed_at",      # a VIEWS archive of position_sync_audit
 }
+#: A second archive of a table: name -> (the table it reads, the columns it takes from it).
+VIEWS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
+    "position_sync_audit_state": ("position_sync_audit", ("id", "before_state", "after_state")),
+}
+#: The jsonb keys whose value is replaced, per VIEWS archive. `account` by ruling (R-IV.1634(c)3).
+REDACT_KEYS: Dict[str, Tuple[str, ...]] = {
+    "position_sync_audit_state": ("account",),
+}
+REMOVED = "[removed]"
 #: Tables not archived until SPINE says so (none: position_sync_audit released, R-IV.1616(c)1).
 HELD: Dict[str, str] = {}
 #: Columns left out by rule (the guard adds its own to guard_exclusions.json).
@@ -190,8 +210,32 @@ def _q(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def row_text_sql(columns: Sequence[str]) -> str:
-    items = ", ".join("coalesce(%s::text, E'\\x1d')" % _q(c) for c in columns)
+def _src(table: str) -> str:
+    """The table a name reads: itself, or the one behind a VIEWS archive."""
+    return VIEWS[table][0] if table in VIEWS else table
+
+
+def redact_pattern(keys: Sequence[str]) -> str:
+    """`"key": value` in Postgres's own text form of a jsonb (one space after the colon), for a value
+    that is a string, a number, true, false or null. The same text is a valid pattern for Postgres
+    and for Python's re. A key holding an object or a list is not matched; the guard and the parse
+    of every written row catch that."""
+    if not keys or not all(re.fullmatch(r"[a-z_0-9]+", k) for k in keys):
+        raise ValueError("a redacted key must be a plain lower-case name")
+    return r'"(%s)": ("([^"\\]|\\.)*"|[^][{},"]+)' % "|".join(keys)
+
+
+def _val(column: str, table: Optional[str] = None) -> str:
+    """The column's text, with the removed keys' values replaced where the archive is a redacted one."""
+    text = "%s::text" % _q(column)
+    if table in REDACT_KEYS and column != "id":
+        return "regexp_replace(%s, '%s', '\"\\1\": \"%s\"', 'g')" % (
+            text, redact_pattern(REDACT_KEYS[table]), REMOVED)
+    return text
+
+
+def row_text_sql(columns: Sequence[str], table: Optional[str] = None) -> str:
+    items = ", ".join("coalesce(%s, E'\\x1d')" % _val(c, table) for c in columns)
     return "array_to_string(ARRAY[%s], E'\\x1f')" % items
 
 
@@ -200,36 +244,36 @@ def _order(table: str, pk: Sequence[str]) -> str:
     that name first, and in the old row fetch the output column "id" was `"id"::text` -- so `ORDER BY "id"`
     sorted 1, 10, 11 ... 2, 20 while the hash's string_agg sorted 1, 2, 3. The first proof run's
     double hash caught it on 2026-02-20 (24 rows, every value equal, order not)."""
-    return ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
+    return ", ".join("%s.%s" % (_q(_src(table)), _q(c)) for c in pk)
 
 
 def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
     """Each row's md5 is computed in the scan (OFFSET 0 keeps the subquery from being flattened),
     so the sort under string_agg carries a day, a 32-character hash and the key -- never the row.
     The key is ordered as its own type (k0, k1 ...), never as text."""
-    keys = ", ".join("%s.%s AS k%d" % (_q(table), _q(c), i) for i, c in enumerate(pk))
+    keys = ", ".join("%s.%s AS k%d" % (_q(_src(table)), _q(c), i) for i, c in enumerate(pk))
     order = ", ".join("s.k%d" % i for i in range(len(pk)))
     return ("SELECT d, count(*) AS n, md5(string_agg(h, '' ORDER BY %s)) AS h FROM ("
             "SELECT (%s)::date AS d, md5(%s) AS h, %s FROM %s WHERE %s >= %%s AND %s < %%s "
             "OFFSET 0) s GROUP BY 1 ORDER BY 1"
-            % (order, _q(part), row_text_sql(columns), keys, _q(table), _q(part), _q(part)))
+            % (order, _q(part), row_text_sql(columns, table), keys, _q(_src(table)), _q(part), _q(part)))
 
 
 def keys_sql(table: str, part: str, pk: Sequence[str]) -> str:
     """One day's primary keys in Postgres's order. Only the keys are sorted."""
-    keys = ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
+    keys = ", ".join("%s.%s" % (_q(_src(table)), _q(c)) for c in pk)
     return ("/* keys */ SELECT %s FROM %s WHERE %s >= %%s AND %s < %%s ORDER BY %s"
-            % (keys, _q(table), _q(part), _q(part), _order(table, pk)))
+            % (keys, _q(_src(table)), _q(part), _q(part), _order(table, pk)))
 
 
 def batch_sql(table: str, columns: Sequence[str], pk: Sequence[str], n: int) -> str:
     """n rows by primary key, with NO ORDER BY: Postgres sorts nothing; the caller puts the rows
     back in the keys' order. The key comes back first, as its own type, to match on."""
-    keys = ", ".join("%s.%s" % (_q(table), _q(c)) for c in pk)
-    cols = ", ".join("%s::text" % _q(c) for c in columns)
+    keys = ", ".join("%s.%s" % (_q(_src(table)), _q(c)) for c in pk)
+    cols = ", ".join(_val(c, table) for c in columns)
     one = "(" + ", ".join(["%s"] * len(pk)) + ")"
     return ("/* rows */ SELECT %s, %s FROM %s WHERE (%s) IN (%s)"
-            % (keys, cols, _q(table), keys, ", ".join([one] * n)))
+            % (keys, cols, _q(_src(table)), keys, ", ".join([one] * n)))
 
 
 # ── days ──────────────────────────────────────────────────────────────────────────────────────
@@ -328,6 +372,13 @@ def excluded_for(root: str, table: str) -> Dict[str, str]:
     return out
 
 
+def left_out(table: str, excluded: Dict[str, str]) -> str:
+    """The ledger's `excluded` cell: the columns left out, or the keys whose values were removed."""
+    if table in REDACT_KEYS:
+        return "keys:" + "+".join(REDACT_KEYS[table])
+    return ",".join(sorted(excluded)) or "-"
+
+
 # ── the guard ─────────────────────────────────────────────────────────────────────────────────
 
 def load_guard(guard_dir: str = GUARD_DIR):
@@ -351,6 +402,55 @@ def guard_rows(matcher, columns: Sequence[str], rows: Sequence[Sequence[Optional
             if v is not None and matcher.find(v):
                 raise GuardHit(c)
         raise GuardHit(columns[0])          # unreachable in practice: fail closed on the table
+
+
+class NotRedacted(Exception):
+    """A redacted row that is not JSON any more, or still holds a removed key's value."""
+
+
+def check_redacted(table: str, columns: Sequence[str], rows: Sequence[Sequence[Optional[str]]]) -> None:
+    """Every state of a redacted archive parses, and its removed keys hold REMOVED and nothing else.
+    Raises NotRedacted(column); prints nothing."""
+    keys = set(REDACT_KEYS.get(table, ()))
+    if not keys:
+        return
+
+    def clean(node) -> bool:
+        if isinstance(node, dict):
+            return all((v == REMOVED if k in keys else clean(v)) for k, v in node.items())
+        return all(clean(v) for v in node) if isinstance(node, list) else True
+
+    for r in rows:
+        for c, v in zip(columns, r):
+            if c == "id" or v is None:
+                continue
+            try:
+                ok = clean(json.loads(v))
+            except ValueError:
+                ok = False
+            if not ok:
+                raise NotRedacted(c)
+
+
+def tripping_keys(matcher, value: Optional[str]) -> set:
+    """The names of the keys under which the guard finds a number, never the value. "(outside a key)"
+    when the whole text trips it and no single value does."""
+    if value is None or not matcher.find(value):
+        return set()
+    out = set()
+
+    def walk(node, key):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, k)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, key)
+        elif node is not None and matcher.find(str(node)):
+            out.add(str(key))
+
+    walk(json.loads(value), "(top)")
+    return out or {"(outside a key)"}
 
 
 # ── parquet ───────────────────────────────────────────────────────────────────────────────────
@@ -443,9 +543,11 @@ CATALOG_PK_SQL = ("SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.att
 
 
 def table_shape(cur, table: str, excluded: Dict[str, str]):
-    cur.execute(CATALOG_COLS_SQL, ("public." + table,))
+    cur.execute(CATALOG_COLS_SQL, ("public." + _src(table),))
     all_cols = [(r[0], r[1]) for r in cur.fetchall()]
-    cur.execute(CATALOG_PK_SQL, ("public." + table,))
+    if table in VIEWS:
+        all_cols = [ct for ct in all_cols if ct[0] in VIEWS[table][1]]
+    cur.execute(CATALOG_PK_SQL, ("public." + _src(table),))
     pk = [r[0] for r in cur.fetchall()]
     cols = [c for c, _t in all_cols if c not in excluded]
     types = {c: t for c, t in all_cols if c not in excluded}
@@ -472,6 +574,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
                 raise WindowOpen()          # the days already written stay VERIFIED
             n_pg, h_pg = want.get(d, (0, None))
             guard_rows(matcher, cols, rows)
+            check_redacted(table, cols, rows)
             path = file_path(root, table, d)
             meta = {"table": table, "day": d.isoformat(), "partition": part, "pk": pk,
                     "excluded": excluded, "run": run}
@@ -483,7 +586,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
             _append(os.path.join(root, "ledger.tsv"), LEDGER_COLS, {
                 "archived_utc": _utc(), "run": run, "table": table, "day": d.isoformat(),
                 "rows": len(rows), "pg_md5": h_pg, "file_md5": fmd5, "sha256": sha, "bytes": size,
-                "columns": len(cols), "excluded": ",".join(sorted(excluded)) or "-",
+                "columns": len(cols), "excluded": left_out(table, excluded),
                 "status": status, "path": os.path.relpath(path, root)})
             tally[status] += 1
             if not ok:
@@ -509,7 +612,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
                 _append(os.path.join(root, "ledger.tsv"), LEDGER_COLS, {
                     "archived_utc": _utc(), "run": run, "table": table, "day": d.isoformat(),
                     "rows": 0, "pg_md5": "-", "file_md5": "-", "sha256": "-", "bytes": 0,
-                    "columns": len(cols), "excluded": ",".join(sorted(excluded)) or "-",
+                    "columns": len(cols), "excluded": left_out(table, excluded),
                     "status": "VERIFIED", "path": "-"})
                 tally["EMPTY"] += 1
             d += timedelta(days=1)
@@ -517,7 +620,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
 
 
 def first_day(cur, table: str, part: str) -> Optional[date]:
-    cur.execute("SELECT min(%s)::date FROM %s" % (_q(part), _q(table)))
+    cur.execute("SELECT min(%s)::date FROM %s" % (_q(part), _q(_src(table))))
     r = cur.fetchone()
     return r[0] if r else None
 
@@ -532,13 +635,13 @@ def measure(conn, now=None) -> List[dict]:
         for table, part in TABLES.items():
             cur.execute("SELECT pg_total_relation_size(%s::regclass), "
                         "greatest(c.reltuples, 1)::bigint FROM pg_class c "
-                        "WHERE c.oid = %s::regclass", ("public." + table, "public." + table))
+                        "WHERE c.oid = %s::regclass", ("public." + _src(table), "public." + _src(table)))
             size, tuples = cur.fetchone()
             cur.execute("SELECT count(*) FROM %s WHERE %s >= %%s AND %s < %%s"
-                        % (_q(table), _q(part), _q(part)),
+                        % (_q(_src(table)), _q(part), _q(part)),
                         (lo.isoformat(), (last + timedelta(days=1)).isoformat()))
             n7 = int(cur.fetchone()[0])
-            cur.execute("SELECT count(*) FROM %s WHERE %s IS NULL" % (_q(table), _q(part)))
+            cur.execute("SELECT count(*) FROM %s WHERE %s IS NULL" % (_q(_src(table)), _q(part)))
             nulls = int(cur.fetchone()[0])
             per_day = n7 / 7.0
             out.append({"table": table, "partition": part, "rows_per_day": round(per_day, 1),
@@ -578,6 +681,12 @@ def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run:
                         totals[k] += t[k]
                     break
                 except GuardHit as hit:
+                    if table in VIEWS:
+                        # Leaving the column out would leave the archive empty: a key is missing
+                        # from REDACT_KEYS. Nothing of this chunk's day was written.
+                        say("  GUARD: %s.%s still trips it; name its keys with --discover %s"
+                            % (table, hit.column, table))
+                        raise
                     # The column is left out from now on; the chunk is read again without it.
                     add_guard_exclusion(root, table, hit.column)
                     totals["guard_columns"].append("%s.%s" % (table, hit.column))
@@ -587,6 +696,40 @@ def run_archive(conn, root: str, plan: List[dict], matcher, minutes: float, run:
                         raise
             say("  %s %s..%s done" % (table, start, end - timedelta(days=1)))
     return _verdict(totals), totals
+
+
+def discover(conn, table: str, matcher, minutes: float, say=print, now=None,
+             clock=_time.monotonic) -> Dict[str, int]:
+    """Read a VIEWS archive's rows as they would be written, and count the KEYS under which the guard
+    still finds an account number. Writes nothing anywhere; prints key names and counts only."""
+    t0, found = clock(), {}
+    part = TABLES[table]
+    with conn:
+        cur = conn.cursor()
+        cols, _types, pk = table_shape(cur, table, {})
+        first, last = first_day(cur, table, part), last_archivable_day(now() if now else None)
+        rows_read = 0
+        d = first
+        while d is not None and d <= last:
+            if in_market_window(now() if now else None):
+                raise WindowOpen()
+            if clock() - t0 > minutes * 60:
+                say("  time budget spent at %s: run it again with more --minutes" % d)
+                break
+            cur.execute(keys_sql(table, part, pk), (d.isoformat(), (d + timedelta(days=1)).isoformat()))
+            keys = [tuple(r) for r in cur.fetchall()]
+            for i in range(0, len(keys), BATCH_ROWS):
+                batch = keys[i:i + BATCH_ROWS]
+                cur.execute(batch_sql(table, cols, pk, len(batch)), [v for key in batch for v in key])
+                for r in cur.fetchall():
+                    rows_read += 1
+                    for c, v in zip(cols, r[len(pk):]):
+                        for k in (tripping_keys(matcher, v) if c != "id" else ()):
+                            found["%s.%s" % (c, k)] = found.get("%s.%s" % (c, k), 0) + 1
+            d += timedelta(days=1)
+    say("  %d rows read from %s; keys still tripping the guard: %s"
+        % (rows_read, first, ", ".join("%s x%d" % kv for kv in sorted(found.items())) or "none"))
+    return found
 
 
 def _verdict(totals: dict) -> int:
@@ -729,6 +872,7 @@ def main(argv=None) -> int:
     g.add_argument("--run", action="store_true")
     g.add_argument("--recheck", action="store_true")
     g.add_argument("--status", action="store_true")
+    g.add_argument("--discover", choices=sorted(VIEWS), help="a VIEWS archive: name the keys still tripping the guard")
     ap.add_argument("--minutes", type=float, default=60.0)
     ap.add_argument("--only", help="one table (a proof run)")
     ap.add_argument("--max-days", type=int, default=0, help="at most this many days per table")
@@ -765,7 +909,10 @@ def main(argv=None) -> int:
         conn = connect()
         try:
             plan_path = os.path.join(ROOT, "plan.json")
-            if a.plan or not os.path.exists(plan_path):
+            if a.discover:
+                found = discover(conn, a.discover, matcher, a.minutes)
+                code, info = EXIT_OK, {"discover": a.discover, "keys": found}
+            elif a.plan or not os.path.exists(plan_path):
                 plan = measure(conn)
                 _write_json(plan_path, {"measured_utc": _utc(), "tables": plan})
                 for p in plan:
