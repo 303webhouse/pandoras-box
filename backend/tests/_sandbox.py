@@ -2,7 +2,7 @@
 
 Every conftest.py imports this FIRST, before any application module. There is no opt-out.
 
-It does five things:
+It does six things:
   1. REFUSES to start if the shell already points a database, cache or hub address somewhere
      that is not this machine (names are printed, never values).
   2. SETS every such address to localhost port 9, where nothing listens. A cleared variable can
@@ -13,6 +13,9 @@ It does five things:
      proactor loop, psycopg2 and curl_cffi, which Python's audit events do not cover.
   5. Puts a stand-in `railway` first on PATH and refuses to launch railway, psql, redis-cli
      or ssh.
+  6. Answers "connection refused" for that dead port itself, at once (R-IV.1650). Windows asks a
+     closed port again for about two seconds per address before it says so; the full run tries it
+     more than 500 times. The error a test sees is the one the system would have given.
 
 WHAT IT CANNOT DO. It lives inside one Python process. A child process (a script run with
 subprocess, node, git, a browser) gets the dead environment and nothing else from this file, and
@@ -22,6 +25,7 @@ cannot be walked around has to sit outside Python (a firewall rule on a test int
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 import tempfile
@@ -125,6 +129,17 @@ def check_address(address) -> None:
         _refuse("a connection to another machine")
 
 
+def is_dead(host, port) -> bool:
+    """The address this file points everything at: this machine, port 9."""
+    return is_local(host) and str(port) == DEAD_PORT
+
+
+def answer_for_the_dead_port(address) -> None:
+    """R-IV.1650: refuse at once, in asyncio's own words, so one try costs nothing on Windows."""
+    if isinstance(address, tuple) and len(address) > 1 and is_dead(address[0], address[1]):
+        raise ConnectionRefusedError(errno.ECONNREFUSED, f"Connect call failed {address}")
+
+
 def check_open(path, temp_root: str) -> None:
     if not isinstance(path, (str, bytes, os.PathLike)):
         return
@@ -170,6 +185,8 @@ def _install_audit_hook() -> None:
         elif event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
             if len(args) > 1:
                 check_address(args[1])
+                if event == "socket.connect":
+                    answer_for_the_dead_port(args[1])
         elif event == "open":
             check_open(args[0], temp_root)
         elif event == "subprocess.Popen":
@@ -199,6 +216,7 @@ def _wrap_what_the_audit_hook_cannot_see() -> None:
 
         def connect(self, conn, address):
             check_address(address)
+            answer_for_the_dead_port(address)
             return real_connect(self, conn, address)
 
         windows_events.IocpProactor.connect = connect
@@ -216,6 +234,12 @@ def _wrap_what_the_audit_hook_cannot_see() -> None:
                 for host in str(parts.get(key) or "").split(","):
                     if host and not host.startswith("/") and not is_local(host):
                         _refuse("a psycopg2 connection to another machine")
+            port = parts.get("port") or os.environ.get("PGPORT")
+            if str(port) == DEAD_PORT and not str(parts.get("host") or "").startswith("/"):
+                raise psycopg2.OperationalError(
+                    'connection to server at "%s", port %s failed: Connection refused\n'
+                    "\tIs the server running on that host and accepting TCP/IP connections?\n"
+                    % (parts.get("host") or DEAD_HOST, DEAD_PORT))
             return real_pg(dsn, *args, **kwargs)
 
         psycopg2.connect = pg_connect
