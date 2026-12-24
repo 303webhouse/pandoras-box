@@ -178,7 +178,7 @@ def regime(rs: Optional[dict], err: Optional[str], now: datetime, ix: Optional[d
     fresh = rs.get("data_freshness") or {}
     state = STALE if fresh.get("stale") else OK
     pos = (REGIME_LADDER.index(key) / (len(REGIME_LADDER) - 1) * 100.0) if key in REGIME_LADDER else None
-    out = {"state": state, "word": rs.get("regime_label"), "lean": _REGIME_LEAN.get(key, "neutral"),
+    out = {"state": state, "word": rs.get("regime_label"), "key": key, "lean": _REGIME_LEAN.get(key, "neutral"),
            "number": rs.get("held_sessions"), "number_means": "sessions in the current label",
            "settled": rs.get("settled_close"), "ribbon": ribbon,
            "position": clamp100(pos),
@@ -284,10 +284,14 @@ def _tile_from_future(name, row, fut, now, unit="", reason_missing=None) -> Dict
            "pct": None if pct is None else round(pct, 3),
            # The feed's own words for its base when it serves them (a half day closes at 1 PM,
            # R-IV.1637(a)3); otherwise the session it names, never an assumed "4 PM".
-           "from": row.get("base_words") or (("the %s close" % row.get("base_session"))
-                                             if row.get("base_session") else "the last close"),
+           "from": (("the %s %s close" % (row["base_session"], row["base_close_words"]))
+                    if row.get("base_close_words") and row.get("base_session")
+                    else ("the %s close" % row["base_session"]) if row.get("base_session")
+                    else "the last close"),
            "spark": spark(row.get("spark") or []), "as_of": _iso(row.get("bar_ts")),
-           "minutes_late": _age_min(row.get("bar_ts"), now) if row.get("bar_ts") else late}
+           # The feed's own lateness (fetch time minus the newest bar's end) when it serves one.
+           "minutes_late": row.get("minutes_late") if row.get("minutes_late") is not None
+                           else (_age_min(row.get("bar_ts"), now) if row.get("bar_ts") else late)}
     if unit:
         out["unit"] = unit
     return out
@@ -365,9 +369,9 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
         dxy_tile(src.get("fx"), errs.get("fx"), now),
         _tile_from_future("Crude", _fut_row(fut, "CL=F"), fut, now),
         _tile_from_future("Gold", _fut_row(fut, "GC=F"), fut, now,
-                          reason_missing="gold is not in the futures read yet (build 31)"),
+                          reason_missing="gold is not in the futures read"),
         _tile_from_future("Bitcoin", _fut_row(fut, "BTC-USD"), fut, now,
-                          reason_missing="bitcoin is not in the futures read yet (build 31)"),
+                          reason_missing="bitcoin is not in the futures read"),
     ]
 
 

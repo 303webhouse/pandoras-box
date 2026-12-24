@@ -161,7 +161,7 @@ def test_regime_has_word_run_settled_and_a_30_ribbon():
     rg = _build()["calls"]["regime"]
     assert rg["word"] == "BREAKDOWN" and rg["number"] == 2 and rg["settled"] == "2026-12-22"
     assert len(rg["ribbon"]) == 30 and rg["ribbon"][-1] == "breakdown"
-    assert rg["position"] == 20 and rg["lean"] == "bear"
+    assert rg["position"] == 20 and rg["lean"] == "bear" and rg["key"] == "breakdown"
 
 
 def test_crowd_drops_the_prefix_and_uses_the_desktop_axis():
@@ -193,9 +193,9 @@ def test_outside_the_session_they_are_the_futures_plus_the_etf_overnight():
     assert len(t["S&P"]["spark"]) == ph.SPARK_POINTS
 
 
-def test_gold_and_bitcoin_say_why_until_build_31():
+def test_gold_and_bitcoin_say_why_when_missing():
     t = {x["name"]: x for x in _build()["tiles"]}
-    assert t["Gold"]["state"] == ph.NO_READING and "build 31" in t["Gold"]["reason"]
+    assert t["Gold"]["state"] == ph.NO_READING and "not in the futures read" in t["Gold"]["reason"]
     assert t["Bitcoin"]["state"] == ph.NO_READING
 
 
@@ -376,3 +376,11 @@ def test_fear_price_serves_implied_realized_and_its_average():
     from api import fear_price
     code = code_of_file(fear_price.__file__)
     assert "'implied'" in code and "'realized'" in code and "'average_gap_pts'" in code
+
+
+def test_a_futures_tile_names_its_base_from_the_feed():
+    row = {"symbol": "ES=F", "last": 1.0, "pct": 0.1, "base_session": "2026-12-24",
+           "base_close_words": "1 PM ET", "minutes_late": 12, "bar_ts": "2026-12-24T19:00:00+00:00"}
+    t = ph._tile_from_future("S&P", row, {}, NOW)
+    assert t["from"] == "the 2026-12-24 1 PM ET close" and t["minutes_late"] == 12
+    assert "4 PM" not in json.dumps(t)
