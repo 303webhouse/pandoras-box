@@ -438,6 +438,29 @@ def test_it_is_made_at_startup_and_scheduled_after_the_close():
     sched = (BACK / "scheduler/bias_scheduler.py").read_text(encoding="utf-8")
     block = sched[sched.index("run_book_daily_job,\n"):][:260]
     assert "hour='8-21', minute=50" in block and "id='book_daily'" in block
+    assert "next_run_time=datetime.now(ET) + timedelta(seconds=90)" in block                     # and once after a start
+
+
+def test_a_run_set_for_now_comes_before_the_first_ten_to():
+    """APScheduler runs `next_run_time` first, whatever day it is, and only then follows the trigger."""
+    pytest.importorskip("apscheduler")
+    from apscheduler.schedulers.background import BackgroundScheduler
+    from apscheduler.triggers.cron import CronTrigger
+    import threading
+    ran = threading.Event()
+    s = BackgroundScheduler(timezone=ET)
+    s.start()
+    j = s.add_job(ran.set, CronTrigger(day_of_week="mon-fri", hour="8-21", minute=50, timezone=ET),
+                  next_run_time=datetime.now(ET) + timedelta(milliseconds=50), misfire_grace_time=1800)
+    try:
+        assert ran.wait(5)
+        for _ in range(100):
+            if j.next_run_time and j.next_run_time.minute == 50:
+                break
+            threading.Event().wait(0.02)
+        assert j.next_run_time.minute == 50 and j.next_run_time.weekday() < 5
+    finally:
+        s.shutdown(wait=False)
 
 
 def test_a_name_bought_today_is_asked_for_once_and_not_every_hour(monkeypatch):

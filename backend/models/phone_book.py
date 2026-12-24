@@ -439,11 +439,15 @@ def build_line(key: Tuple, rows: List[Dict[str, Any]], legs: Optional[List[Dict[
         one["usual_day_pct"] = round(vol30 * 100 / math.sqrt(252), 2)
     out["one"] = one
     if shares:
+        out["side"] = "down" if out["short"] else "up"
         if held and cost is not None:
             out["average"] = round(cost / held, 4)
         out["_model"] = None if spot is None or held is None else {
             "worth": lambda s, days=0.0, vol=0.0: held * s * (-1.0 if out["short"] else 1.0), "spot": spot}
         return out
+    if legs:                                                # which way it wants the stock to go, by its two far ends
+        ends = intrinsic(legs, 2.0 * max(l["strike"] for l in legs)) - intrinsic(legs, 0.0)
+        out["side"] = "up" if ends > 0 else "down" if ends < 0 else None
     if not legs or held is None or cost is None or held <= 0:
         out["_model"], out["_why"] = None, "the legs or the size are not known"
         return out
@@ -593,29 +597,51 @@ def by_expiry(lines: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]],
 REPORT_ORDER = {"FOMC": 0, "CPI": 1, "JOBS": 2}
 
 
-def top_bet(lines: Sequence[Dict[str, Any]], themes: Dict[str, Any]) -> Dict[str, Any]:
-    """The largest single theme, as a share of the dollars at risk. A name without a theme of its own (a
-    whole-market fund, say) counts in the whole and is never the answer; cash-like funds are not a bet
-    and are left out of both."""
-    by: Dict[str, float] = {}
-    inverse: Dict[str, float] = {}
-    whole = 0.0
+def could_lose(ln: Dict[str, Any]) -> Optional[float]:
+    """What one line can lose, as the correlated-risk measure counts it (R-IV.1658(e)): an option what is
+    still paid for it, a credit its worst case; shares what a 10% move of SPY against them costs, the
+    ladder's own row. Shares at their full price would drown every option in the book."""
+    if ln["kind"] == "option":
+        return ln.get("risk")
+    worth = ln.get("value") if ln.get("value") is not None else ln.get("cost")
+    return None if worth is None else abs(worth) * 0.10 * abs(1.0 if ln.get("beta") is None else ln["beta"])
+
+
+def bets(lines: Sequence[Dict[str, Any]], themes: Dict[str, Any]) -> Dict[str, Any]:
+    """{"groups": [{name, themed, side, usd, lines}], "whole", "unknown"}, the largest first.
+
+    One group is one theme on one side: long shares of a theme and puts on it are two bets, not one of
+    twice the size, and an inverse fund is on the other side of its theme. A name with no theme of its
+    own stands alone under its ticker. Cash-like funds are not a bet and are left out of the whole."""
+    by: Dict[Tuple[str, Optional[str]], Dict[str, Any]] = {}
+    whole, unknown = 0.0, 0
     for ln in lines:
-        usd = ln.get("risk")
-        t = (themes or {}).get(ln["ticker"]) or {}
-        if not usd or ln["ticker"] in CASH_LIKE:
+        if ln["ticker"] in CASH_LIKE:
             continue
+        usd, t = could_lose(ln), (themes or {}).get(ln["ticker"]) or {}
+        if usd is None:
+            unknown += 1
+            continue
+        themed = bool(t.get("theme")) and t["theme"] not in NOT_A_THEME
+        side = ln.get("side")
+        if themed and t.get("inverse") and side:
+            side = "down" if side == "up" else "up"
+        g = by.setdefault((t["theme"] if themed else ln["ticker"], side),
+                          {"name": t["theme"] if themed else ln["ticker"], "themed": themed, "side": side, "usd": 0.0, "lines": 0})
+        g["usd"] += usd
+        g["lines"] += 1
         whole += usd
-        name = t.get("theme")
-        if name and name not in NOT_A_THEME:
-            by[name] = by.get(name, 0.0) + usd
-            if t.get("inverse"):
-                inverse[name] = inverse.get(name, 0.0) + usd
-    if not whole or not by:
-        return {"state": "no_reading", "reason": "no theme is known for these names"}
-    name = max(by, key=lambda n: (by[n], n))
-    return {"state": "ok", "theme": name, "pct": round(by[name] / whole * 100),
-            "inverse": inverse.get(name, 0.0) > by[name] / 2}
+    return {"groups": sorted(by.values(), key=lambda g: (-g["usd"], g["name"], g["side"] or "")), "whole": whole, "unknown": unknown}
+
+
+def top_bet(lines: Sequence[Dict[str, Any]], themes: Dict[str, Any]) -> Dict[str, Any]:
+    """The largest bet, as a share of all that the lines can lose."""
+    b = bets(lines, themes)
+    if not b["groups"] or b["whole"] <= 0:
+        return {"state": "no_reading", "reason": "nothing here can lose a known amount"}
+    g = b["groups"][0]
+    return {"state": "ok", "theme": g["name"], "pct": round(g["usd"] / b["whole"] * 100), "side": g["side"],
+            "lines": g["lines"], "usd": round(g["usd"])}
 
 
 #: The universe's own buckets that say what a fund is and not what it bets on (api.stable's `generic`).

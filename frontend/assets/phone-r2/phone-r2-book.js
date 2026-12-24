@@ -269,7 +269,7 @@
     var rows = [[b('ROOM'), 'What the options account may still put at risk.'], [b('40/41', C.GREY), 'Lines with a price, out of all of them.'],
       [b('\u2248', C.GREY), 'IF SPY MOVES: each line moves by its own beta. An estimate, all at once, volatility unchanged.'],
       [b('ONE DAY'), 'What time takes from the options by tomorrow.'], [b('VOL +1'), 'What they make if options get one point dearer.'],
-      [b('TOP BET'), 'The largest theme, as a share of the money at risk.'],
+      [b('TOP BET'), 'The largest single bet, as a share of all the lines could lose.'],
       [reach(-0.6), 'REACH. Green dot: past break-even already.'], [reach(0.5), 'Before the tick: a usual move gets it there.'],
       [reach(1.6), 'Past the tick: it needs more than a usual move.'], [b('7d', C.TEAL), 'Teal: seven days or less, or a report before expiry.']];
     return '<section class="r2-card r2-key-card">' + hd('HOW TO READ BOOK', '') + '<div>' + rows.map(function (r) {

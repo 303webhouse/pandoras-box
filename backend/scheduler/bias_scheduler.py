@@ -3012,10 +3012,12 @@ async def start_scheduler():
 
         # BOOK's nightly closes and betas (R-IV.1662) -- 16:50 ET, then again each hour until one
         # run has the session. By day the same run asks once for a name bought since; with nothing new
-        # it costs two indexed reads.
+        # it costs two indexed reads. It also looks 90 seconds after every start, so the first start
+        # with this table does not leave BOOK without prices and betas until the next ten-to.
         scheduler.add_job(
             run_book_daily_job,
             CronTrigger(day_of_week='mon-fri', hour='8-21', minute=50, timezone=ET),
+            next_run_time=datetime.now(ET) + timedelta(seconds=90),
             id='book_daily',
             name='BOOK nightly closes and betas',
             replace_existing=True,

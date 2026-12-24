@@ -410,12 +410,36 @@ def test_more_expiries_than_fit_are_added_up_in_the_last_column():
     assert len(e["days"]) == pb.MAX_EXPIRIES and e["days"][-1]["more"] == 3 and e["days"][-1]["usd"] == 400 and e["total"] == 900
 
 
-def test_the_top_bet_is_a_share_of_the_risk_and_cash_is_not_a_bet():
+def test_the_top_bet_is_a_share_of_what_the_lines_can_lose_and_cash_is_not_a_bet():
+    """Shares count what a 10% move of SPY against them costs, options what is still paid for them."""
     rows = [row("AAA", "stock", 1, 460, 500), row("BBB", "stock", 1, 300, 310), row("CCC", "stock", 1, 240, 230),
-            row("SGOV", "stock", 100, 100, 100)]
-    t = answer(rows, themes={"AAA": {"theme": "AI"}, "BBB": {"theme": "Banks", "inverse": True}})["scopes"]["ALL"]["top"]
-    assert t == {"state": "ok", "theme": "AI", "pct": 46, "inverse": False}
-    assert answer(rows)["scopes"]["ALL"]["top"]["state"] == "no_reading"
+            row("SGOV", "stock", 100, 100, 100), row("DDD", "long_put", 1, 0.60, 0.5, long=20, expiry=JAN15)]
+    themes = {"AAA": {"theme": "AI"}, "BBB": {"theme": "Banks", "inverse": True}, "DDD": {"theme": "Sector ETF"}}
+    t = answer(rows, themes=themes, betas={"AAA": 1.0, "BBB": -2.0, "CCC": 1.0, "SGOV": 0.0})["scopes"]["ALL"]["top"]
+    # AAA 50, BBB 62, CCC 23, DDD 60: the whole is 195
+    assert t == {"state": "ok", "theme": "Banks", "pct": 32, "side": "down", "lines": 1, "usd": 62}
+    assert answer(rows[:1] + rows[3:4])["scopes"]["ALL"]["top"]["theme"] == "AAA"                # no theme: under its own name
+    assert answer(rows[3:4])["scopes"]["ALL"]["top"]["state"] == "no_reading"
+
+
+def test_two_sides_of_one_theme_are_two_bets():
+    rows = [row("AAA", "stock", 10, 50, 50), row("BBB", "put_debit_spread", 1, 1.0, 1.0, long=50, short=45, expiry=JAN15),
+            row("CCC", "long_put", 1, 0.8, 0.8, long=30, expiry=JAN15), row("INV", "stock", 10, 20, 20),
+            row("DDD", "iron_condor", 1, -0.5, -0.4, long=40, short=45, expiry=JAN15)]
+    themes = {t: {"theme": "AI", "inverse": t == "INV"} for t in ("AAA", "BBB", "CCC", "INV")}
+    a = answer(rows, themes=themes, betas={"AAA": 1.5, "INV": -3.0, "BBB": 1.0, "CCC": 1.0, "DDD": 1.0})
+    got = {(g["name"], g["side"]): (round(g["usd"]), g["lines"]) for g in pb.bets(a["lines"], themes)["groups"]}
+    assert got[("AI", "up")] == (75, 1) and got[("AI", "down")] == (240, 3)                       # 100 + 80 + 60
+    assert [line(a, t)["side"] for t in ("AAA", "BBB", "CCC", "INV")] == ["up", "down", "down", "up"]
+
+
+@pytest.mark.parametrize("legs,side", [
+    ([("CALL", 1, 80), ("CALL", -1, 85)], "up"), ([("PUT", -1, 80), ("PUT", 1, 75)], "up"),       # a credit put spread
+    ([("CALL", 1, 80), ("PUT", 1, 80)], None), ([("PUT", 1, 80), ("PUT", -2, 75), ("PUT", 1, 70)], None)])
+def test_which_way_a_structure_wants_the_stock_to_go(legs, side):
+    lg = [{"option_type": k, "side": "LONG" if s > 0 else "SHORT", "strike": x, "expiry": JAN15, "qty": abs(s)} for k, s, x in legs]
+    r = row("AAA", "custom", 1, 1.0, 1.0, expiry=JAN15)
+    assert line(answer([r], legs={r["position_id"]: lg}), "AAA")["side"] == side
 
 
 def test_an_earnings_date_inside_the_life_of_the_option_is_marked():
