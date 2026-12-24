@@ -126,9 +126,19 @@ async def get_regime_sections() -> Dict[str, Any]:
     except Exception as exc:                                        # noqa: BLE001
         out["auction"] = {"available": False,
                           "reason": "the market-profile read failed: %s" % type(exc).__name__}
-    # §8 lamps. The kill state is NOT read here: the card already holds it, and a second
-    # reader of the kill switch is a second thing that can disagree about whether it is armed.
-    out["lamps"] = rs.lamps_block(kill_state=None)
+    # §8 lamps. R-IV.1635(g)2: the lamp read null ("not readable") while /api/board/kill-switch
+    # answered CLEAR, because nothing here passed the state in. It is now read through THE SAME
+    # handler /api/board/kill-switch serves (one reader, so the two cannot disagree), and its
+    # display_state is the lamp. A failed read stays "not readable", never a guessed CLEAR.
+    kill_state = None
+    try:
+        from api.board_state import get_kill_switch
+
+        ks = (await get_kill_switch() or {}).get("kill_switch") or {}
+        kill_state = ks.get("display_state")
+    except Exception as exc:                                        # noqa: BLE001
+        logger.debug("[regime-sections] kill-switch read failed: %s", type(exc).__name__)
+    out["lamps"] = rs.lamps_block(kill_state=kill_state)
     out["field_origin"] = {"credit": "derived", "rates": "derived",
                            "leadership": "derived", "zweig": "derived",
                            "auction": "stored", "lamps": "derived"}
