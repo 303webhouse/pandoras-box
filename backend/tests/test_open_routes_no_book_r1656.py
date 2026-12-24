@@ -49,7 +49,8 @@ def _get_routes():
     """Call it from a test that takes conftest's `client`: that fixture is what may import main first."""
     from fastapi.routing import APIRoute
     from main import app
-    return [r for r in app.routes if isinstance(r, APIRoute) and r.methods & {"GET", "HEAD"}]
+    from tests._routes import app_routes, real_route
+    return [r for r in app_routes(app) if isinstance(real_route(r), APIRoute) and r.methods & {"GET", "HEAD"}]
 
 
 @lru_cache(maxsize=None)

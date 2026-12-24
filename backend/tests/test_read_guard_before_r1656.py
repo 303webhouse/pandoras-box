@@ -11,6 +11,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from tests._routes import app_routes
 from tests.test_read_guard_r1554 import KEY, _app, _fresh, _rows, _session_cookie  # noqa: F401
 from utils import read_guard
 
@@ -60,7 +61,7 @@ def test_every_page_and_route_of_the_app_gets_the_same_verdict_both_ways(client)
     shells = read_guard.shell_patterns(client.app)
     assert len(shells) > 5
     checked = 0
-    for r in client.app.routes:
+    for r in app_routes(client.app):
         path = getattr(r, "path", None)
         if not path or not (getattr(r, "methods", None) or set()) & {"GET", "HEAD"}:
             continue

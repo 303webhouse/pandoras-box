@@ -223,8 +223,9 @@ def test_the_route_serves_no_cached_card_on_failure():
 
 def test_the_route_is_registered_on_the_app():
     from main import app
+    from tests._routes import app_routes
 
-    paths = {getattr(r, "path", "") for r in app.routes}
+    paths = {getattr(r, "path", "") for r in app_routes(app)}
     assert "/api/stable/notables" in paths, sorted(p for p in paths if "stable" in p)[:12]
 
 

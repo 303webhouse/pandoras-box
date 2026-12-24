@@ -126,6 +126,42 @@ def library_versions() -> dict:
     return out
 
 
+#: What the ROOT requirements.txt names: the file Railway installs from (R-IV.1661(f)). Most of it says
+#: "this version or newer". A test holds this list to that file.
+NAMED = (
+    "fastapi", "uvicorn", "python-multipart", "websockets", "redis", "asyncpg", "psycopg2-binary",
+    "pydantic", "aiofiles", "python-dotenv", "python-dateutil", "pytz", "httpx", "yfinance", "pandas",
+    "pandas-ta", "tradingview-ta", "discord-py", "aiohttp", "apscheduler", "fredapi",
+    "google-generativeai", "anthropic", "fastmcp",
+)
+
+
+def canonical(name: str) -> str:
+    """The one spelling of a package's name: discord.py, discord_py and Discord-Py are discord-py."""
+    return re.sub(r"[-_.]+", "-", name or "").lower()
+
+
+def installed_libraries() -> dict:
+    """{"python": its version, "named": {library in the root requirements.txt: version or None},
+    "all": {every installed library: version}}. Never raises. For a signed-in reader and the
+    database only: a list of versions tells a stranger which known faults to try."""
+    import platform
+    from importlib import metadata
+    everything = {}
+    try:
+        for dist in metadata.distributions():
+            try:
+                name, version = canonical(dist.metadata["Name"]), str(dist.version)
+            except Exception:  # noqa: BLE001 -- one unreadable package must not hide the others
+                continue
+            if name:
+                everything.setdefault(name, version[:40])
+    except Exception:  # noqa: BLE001
+        pass
+    return {"python": platform.python_version(), "named": {n: everything.get(n) for n in NAMED},
+            "all": dict(sorted(everything.items()))}
+
+
 def build_identity() -> dict:
     """The /health `build` block. Never raises."""
     try:

@@ -1691,6 +1691,13 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("uw probe did NOT start: %s", e)
 
+    # R-IV.1661(f)3: which libraries this build runs on, one job_runs row when the set has changed.
+    try:
+        from jobs.library_record import run_once_after_boot as _library_record_once
+        asyncio.create_task(_library_record_once())
+    except Exception as e:
+        logger.error("library record did NOT start: %s", e)
+
     # Outcome resolver: walk 15m bars for accepted signals every 15 min (market hours)
     # S-1 Phase 2 (F-2, 2026-07-13): scoped to EQUITY only -- crypto now has its
     # own 24/7 loop below (crypto_outcome_resolver_loop), since crypto trades
@@ -2438,6 +2445,13 @@ async def vwap_validation_endpoint():
     if result:
         return result
     return {"status": "unavailable", "message": "VWAP validation not available (missing yfinance/pandas or outside market hours)"}
+
+
+@app.get("/api/monitoring/libraries", dependencies=[Depends(require_api_key)])
+def libraries_endpoint():
+    """The libraries this build runs on, and their versions. Signed in or with the hub key only."""
+    from build_identity import installed_libraries
+    return installed_libraries()
 
 
 @app.get("/api/analytics/confluence-validation", dependencies=[Depends(require_api_key)])

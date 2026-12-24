@@ -7,6 +7,8 @@ without auth. Parametrized tests cover all known protected routes.
 import inspect
 import pytest
 
+from utils.route_walk import all_routes
+
 
 # Routes exempt from HEADER/API-key auth by design.
 # NOTE (Phase 1 webhook hardening): the TradingView webhooks below are NOT plain-public —
@@ -263,9 +265,10 @@ class TestAuthCompleteness:
     def test_no_unprotected_mutations(self, client):
         """Fail if any mutation route lacks auth and isn't in the exempt list."""
         from main import app
+        from tests._routes import app_routes
 
         all_mutations = []
-        for route in app.routes:
+        for route in app_routes(app):
             if hasattr(route, "methods") and hasattr(route, "path"):
                 for method in route.methods:
                     if method in MUTATION_METHODS:
@@ -359,7 +362,7 @@ def _has_auth(dependant) -> bool:
 
 def _ungated_book_gets(app) -> list:
     out = []
-    for route in app.routes:
+    for route in all_routes(app):
         methods = getattr(route, "methods", None) or set()
         path = getattr(route, "path", "")
         if "GET" in methods and path.startswith(BOOK_PREFIXES):
@@ -433,7 +436,7 @@ class TestBookReadCompleteness:
     def test_there_is_something_to_check(self, client):
         """Guards against the completeness test passing because the prefix matched nothing."""
         from main import app
-        n = sum(1 for r in app.routes
+        n = sum(1 for r in all_routes(app)
                 if "GET" in (getattr(r, "methods", None) or set())
                 and getattr(r, "path", "").startswith(BOOK_PREFIXES))
         assert n >= 30, f"only {n} GET routes under the book prefixes — the scan is not seeing the routers"
@@ -695,7 +698,7 @@ def _reads_table(src: str, table: str) -> bool:
 def _book_reading_gets(app) -> list:
     """(path, tables) for every GET whose handler reaches a book table."""
     found = []
-    for route in app.routes:
+    for route in all_routes(app):
         methods = getattr(route, "methods", None) or set()
         path = getattr(route, "path", "")
         ep = getattr(route, "endpoint", None)
@@ -725,7 +728,7 @@ class TestBookReadsDiscoveredByHandler:
             "/api/pending-trades",
             "/api/signals/statistics",
         }
-        by_path = {getattr(r, "path", ""): r for r in app.routes
+        by_path = {getattr(r, "path", ""): r for r in all_routes(app)
                    if "GET" in (getattr(r, "methods", None) or set())}
         missing = sorted(p for p in six if p not in by_path)
         assert not missing, f"route(s) vanished from the app: {missing}"
@@ -762,7 +765,7 @@ class TestBookReadsDiscoveredByHandler:
         from main import app
         offenders = [(p, t) for p, t in _book_reading_gets(app)
                      if p not in BOOK_READ_EXEMPT_GETS
-                     and not _has_auth({r.path: r for r in app.routes
+                     and not _has_auth({r.path: r for r in all_routes(app)
                                         if getattr(r, "path", "") == p
                                         and "GET" in (getattr(r, "methods", None) or set())}[p].dependant)]
         assert not offenders, (

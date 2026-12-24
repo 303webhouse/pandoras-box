@@ -14,6 +14,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 from starlette.routing import Mount
 
+from tests._routes import app_routes, real_route
 from utils import write_guard
 from utils.write_guard import ALLOWLIST, WriteGuardMiddleware
 
@@ -43,8 +44,8 @@ def _write_routes(routes, prefix=""):
     out = []
     for r in routes:
         path = prefix + getattr(r, "path", "")
-        if isinstance(r, Mount):
-            sub = getattr(r.app, "routes", None)
+        if isinstance(real_route(r), Mount):
+            sub = getattr(real_route(r).app, "routes", None)
             out.append(("MOUNT", path, r))
             if sub:
                 out.extend(_write_routes(sub, path))
@@ -86,8 +87,8 @@ def test_every_allowlist_entry_says_why_it_is_public():
 def test_every_allowlist_entry_names_a_real_route(app):
     """No stale entries: each is a write route in the table, or sits under the MCP mount
     (whose OAuth routes exist only when the OAuth variables are set, as in production)."""
-    table = {p for m, p, _ in _write_routes(app.routes) if m != "MOUNT"}
-    mounts = {p for m, p, _ in _write_routes(app.routes) if m == "MOUNT"}
+    table = {p for m, p, _ in _write_routes(app_routes(app)) if m != "MOUNT"}
+    mounts = {p for m, p, _ in _write_routes(app_routes(app)) if m == "MOUNT"}
     for path in ALLOWLIST:
         under_mount = any(path == mp or path.startswith(mp + "/") for mp in mounts)
         assert path in table or under_mount, "allowlist entry %s matches no route" % path
@@ -116,7 +117,7 @@ def test_the_guard_is_installed_outermost(app):
 
 def test_no_route_handles_options_itself(app):
     """OPTIONS is exempt because it is only ever the CORS preflight here."""
-    for r in app.routes:
+    for r in app_routes(app):
         assert "OPTIONS" not in (getattr(r, "methods", None) or set()), getattr(r, "path", r)
 
 
@@ -124,7 +125,7 @@ def test_every_write_route_is_authed_guarded_or_allowlisted(app, monkeypatch):
     """THE ROUTE-TABLE TEST. A real anonymous request to every write route, enforce mode."""
     monkeypatch.setenv("WRITE_GUARD_MODE", "enforce")
     client = TestClient(app, raise_server_exceptions=False)
-    routes = [(m, p, r) for m, p, r in _write_routes(app.routes) if m != "MOUNT"]
+    routes = [(m, p, r) for m, p, r in _write_routes(app_routes(app)) if m != "MOUNT"]
     assert len(routes) > 150, "the route table looks wrong: %d write routes" % len(routes)
     unprotected, checked = [], 0
     for method, path, route in routes:

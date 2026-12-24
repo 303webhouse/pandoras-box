@@ -59,9 +59,10 @@ def registry() -> List[Dict[str, Any]]:
     has and not what the probe happened to understand.
     """
     from main import app
+    from tests._routes import app_routes
 
     rows: List[Dict[str, Any]] = []
-    for route in app.routes:
+    for route in app_routes(app):
         endpoint = getattr(route, "endpoint", None)
         if endpoint is None:
             continue

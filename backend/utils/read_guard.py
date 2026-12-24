@@ -144,17 +144,22 @@ def is_page_shell(route) -> bool:
 
 
 def shell_patterns(app) -> Tuple[Any, ...]:
-    """The path patterns of the app's page shells, from its registered routes."""
-    return tuple(r.path_regex for r in getattr(app, "routes", ()) or ()
+    """The path patterns of the app's page shells, from its registered routes. The verdict is taken
+    before the router runs, so the route the request will match is not known yet; `_after` compares
+    the two."""
+    from utils.route_walk import all_routes
+    return tuple(r.path_regex for r in all_routes(app)
                  if is_page_shell(r) and getattr(r, "path_regex", None) is not None)
 
 
 def route_label(scope, status: Optional[int]) -> str:
-    """The route's template when the router matched one; else the path itself (a plain
+    """The route's full template when the router matched one; else the path itself (a plain
     Starlette route such as /docs sets no route), or NO_ROUTE for a 404 -- a scanner's probes
-    must not become one row per made-up path."""
+    must not become one row per made-up path. Rows written before 2026-12-28 lack the prefix the
+    router was included with (utils/route_walk.py says why)."""
+    from utils.route_walk import full_template
     route = scope.get("route")
-    p = getattr(route, "path", None) if route is not None else None
+    p = full_template(route, str(scope.get("path", ""))) if route is not None else None
     if p:
         return str(p)[:200]
     if status == 404:

@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, WebSocket
 from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
 
+from tests._routes import app_routes
 from utils import read_guard
 from utils.pivot_auth import require_api_key
 from utils.read_guard import ReadGuardMiddleware
@@ -198,7 +199,7 @@ def test_mcp_health_docs_and_openapi_are_counted(tmp_path):
 
 def test_the_production_page_shells_are_file_routes(client):
     """The shells main.py serves are known by their response class, not by a list."""
-    by_path = {getattr(r, "path", None): r for r in client.app.routes}
+    by_path = {getattr(r, "path", None): r for r in app_routes(client.app)}
     for p in ("/app", "/app/stater", "/app/abacus", "/v2.js", "/manifest.json"):
         assert read_guard.is_page_shell(by_path[p]), p
     for p in ("/api/bias/{timeframe}", "/health"):
