@@ -282,13 +282,14 @@ def _tile_from_future(name, row, fut, now, unit="", reason_missing=None) -> Dict
     late = (fut or {}).get("data_delay_minutes")
     out = {"state": OK, "name": name, "symbol": row.get("symbol"), "last": last,
            "pct": None if pct is None else round(pct, 3),
-           "from": ("the %s 4 PM ET close" % row.get("base_session")) if row.get("base_session") else "the last 4 PM ET close",
+           # The feed's own words for its base when it serves them (a half day closes at 1 PM,
+           # R-IV.1637(a)3); otherwise the session it names, never an assumed "4 PM".
+           "from": row.get("base_words") or (("the %s close" % row.get("base_session"))
+                                             if row.get("base_session") else "the last close"),
            "spark": spark(row.get("spark") or []), "as_of": _iso(row.get("bar_ts")),
            "minutes_late": _age_min(row.get("bar_ts"), now) if row.get("bar_ts") else late}
     if unit:
         out["unit"] = unit
-    if (fut or {}).get("session") == "closed":
-        out["state"] = CLOSED
     return out
 
 
@@ -309,8 +310,11 @@ def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str,
     out = _tile_from_future(name, _fut_row(fut, fut_sym), fut, now)
     ln = _overnight_line(ol, etf)
     if ln:
-        out["etf_overnight"] = {k: ln.get(k) for k in ("ticker", "state", "last", "pct", "session",
-                                                       "price_at", "reason") if k in ln}
+        out["etf_overnight"] = {k: ln.get(k) for k in ("symbol", "state", "last", "pct", "base",
+                                                       "session", "reason") if k in ln}
+    elif isinstance(ol, dict) and (ol.get("next_session") or {}).get("words"):
+        out["etf_overnight"] = {"symbol": etf, "state": CLOSED,
+                                "reason": ol["next_session"]["words"]}
     return out
 
 

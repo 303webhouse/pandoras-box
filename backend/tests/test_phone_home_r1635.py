@@ -42,7 +42,7 @@ def _payloads(session="regular"):
         "index_strip": {"indices": strip_rows, "as_of": "2026-12-23T17:59:00+00:00",
                         "market_session": session, "incoherent": []},
         "futures": {"futures": fut, "etfs": [], "session": "open", "data_delay_minutes": 10},
-        "overnight": {"session": session, "lines": [{"ticker": "SPY", "state": "ok", "last": 735.0,
+        "overnight": {"session": session, "lines": [{"symbol": "SPY", "state": "ok", "last": 735.0,
                                                      "pct": 0.1, "session": "overnight"}]},
         "fx": {"fx": [{"symbol": "DXY", "level": 106.3, "day_change_pct": 0.07,
                        "as_of": "2026-12-23T17:58:00+00:00", "series": _series([106.4, 106.3])}],
