@@ -103,7 +103,7 @@
     // R-IV.1661: on the phone's new look only BOOK needs a sign-in, so the box belongs to BOOK. It is not
     // drawn once BOOK has been left, and leaving BOOK (its Back button or the phone's own) takes it away.
     const phone = document.documentElement.classList.contains('r2-on');
-    const inBook = () => /^#positions/.test(location.hash);
+    const inBook = () => /^#(positions|book)/.test(location.hash);          // BOOK, the older panel or the new one
     if (phone && !inBook()) return;
     _loginShown = true;
     const ov = document.createElement('div');

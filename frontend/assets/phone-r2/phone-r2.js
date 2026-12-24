@@ -1207,9 +1207,11 @@
   }
   function readHome() {
     if (document.hidden || !document.documentElement.classList.contains('r2-on')) return;
+    if (inBook()) paintHeader();
     /* (b)3: "warming" or an error keeps the last good answer on the screen; its age keeps counting. */
     getJson('/api/phone/home').then(function (d) {
       deskStyles();
+      setTimeout(loadBook, 400);
       if (!has(d) || d.state !== 'ok') { paintHeader(); return; }
       live.home = d; paintHome();
       if (index === 3 || index === 4) paintScreen(index);      // both compare dates with last_session
@@ -1274,14 +1276,32 @@
     }
   }
   function openKey() {
-    keyBox.innerHTML = keyHtml(SCREENS[index]);
+    keyBox.innerHTML = inBook() ? window.r2Book.key() : keyHtml(SCREENS[index]);
     keyBox.hidden = false;
     track.setAttribute('inert', '');
   }
   function closeKey() {
     if (!keyBox || keyBox.hidden) return;
     keyBox.hidden = true; keyBox.innerHTML = '';
-    track.removeAttribute('inert');
+    if (!inBook()) track.removeAttribute('inert');
+  }
+
+  /* R-IV.1662: BOOK in this look is a file of its own, fetched when Home has been drawn, so it costs the
+     opening nothing. Until it is here, or when it cannot be fetched, BOOK is the older panel, as before. */
+  function inBook() { return !!window.r2Book && window.r2Book.isOpen(); }
+  function openBook() {
+    if (window.r2Book) window.r2Book.open();
+    else location.hash = '#positions';                 // the page's own Positions panel opens on this address
+  }
+  function loadBook() {
+    var files = window.r2BookFiles;
+    if (!files || window.r2kit) return;
+    window.r2kit = { root: function () { return root; }, track: function () { return track; }, closeKey: closeKey, getJson: getJson,
+      esc: esc, num: num, has: has, clamp: clamp, signed: signed, lateTime: lateTime, hd: hd, usualBar: usualBar,
+      colours: { LIME: LIME, RED: RED, TEAL: TEAL, AMBER: AMBER, WHITE: WHITE, GREY: GREY, DIM: DIM, CARD: CARD, TRACK2: TRACK2 } };
+    var l = document.createElement('link'), s = document.createElement('script');
+    l.rel = 'stylesheet'; l.href = files[1]; document.head.appendChild(l);
+    s.src = files[0]; document.head.appendChild(s);
   }
 
   function build() {
@@ -1301,12 +1321,14 @@
     }, { passive: true });
 
     root.addEventListener('click', function (e) {
+      /* From BOOK, the name and AGORA lead back to the screens without loading the page again. */
+      if (inBook() && e.target.closest('.r2-brand, .r2-deck[aria-current="page"]')) { e.preventDefault(); closeKey(); window.r2Book.close(); return; }
       var el = e.target.closest('[data-r2-go], [data-r2-book], [data-r2-key], [data-r2-close]');
       if (!el) return;
       if (el.hasAttribute('data-r2-key')) { if (keyBox.hidden) openKey(); else closeKey(); }
       else if (el.hasAttribute('data-r2-close')) closeKey();
       else if (el.hasAttribute('data-r2-go')) go(Number(el.getAttribute('data-r2-go')), true);
-      else location.hash = '#positions';   // the page's own Positions panel opens on this address
+      else { closeKey(); openBook(); }
     });
 
     window.addEventListener('resize', function () {

@@ -32,7 +32,7 @@
           document.head.appendChild(l);
         }
         pre(next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
-        pre(next ? '/assets/phone-r2/phone-r2.js?v=6' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=7' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
         if (!next) return;
         /* R-IV.1652: the look's own copy of its letters, and Home's first answer, asked for at the same
            moment as the look itself. phone-r2.js uses this answer once, then reads Home as always. */
@@ -466,7 +466,7 @@
     <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/gridstack@11.1.2/dist/gridstack-all.min.js"></script>
     <script defer src="/assets/agora-quotes.js?v=3"></script>
-    <script defer src="/v2.js?v=134"></script>
+    <script defer src="/v2.js?v=135"></script>
     <script defer src="/assets/b9/b9_live.js?v=3"></script>
     <script>
       /* R-IV.1444: the TV tile is ON BY DEFAULT on a desktop (Nick approved the preview 10-25).
@@ -536,11 +536,16 @@
              links, R-IV.1640(e)) and at ?phone=next. ?phone=old is the look before it, for THIS visit only
              and stored nowhere, kept for two weeks; ?phone=mock is that look's own test page. */
           var next = q !== 'old' && q !== 'mock';
+          /* R-IV.1662: BOOK in this look, fetched by its script once Home is drawn. Only at ?book=next until
+             Nick has approved the drawing; without these files BOOK opens the older panel. */
+          if (next && /[?&]book=next\b/.test(location.search)) {
+            window.r2BookFiles = ['/assets/phone-r2/phone-r2-book.js?v=1', '/assets/phone-r2/phone-r2-book.css?v=1'];
+          }
           var l = document.createElement('link'); l.rel = 'stylesheet';
           l.href = next ? '/assets/phone-r2/phone-r2.css?v=4' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=6' : '/assets/phone-v2/phone-v2.js?v=20';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=7' : '/assets/phone-v2/phone-v2.js?v=20';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);
@@ -578,7 +583,7 @@
         if (q === 'mock') return;
         var narrow = window.matchMedia('(max-width: 768px)');
         var RES = [/\/v2\.js\?v=(\d+)/, /phone-v2\.js\?v=(\d+)/, /phone-v2\.css\?v=(\d+)/,
-                   /phone-r2\.js\?v=(\d+)/, /phone-r2\.css\?v=(\d+)/];
+                   /phone-r2\.js\?v=(\d+)/, /phone-r2\.css\?v=(\d+)/, /phone-r2-book\.js\?v=(\d+)/, /phone-r2-book\.css\?v=(\d+)/];
         var EVERY_MS = 5 * 60 * 1000;
         var KEY = 'pv2-reloaded-for';
         function sig(text) {
