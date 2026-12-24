@@ -80,6 +80,15 @@ def gap(implied: Optional[float], closes: Sequence[Optional[float]],
                           % (implied, days, rv))
 
 
+def average_gap(gaps: Sequence[Optional[float]]) -> Tuple[Optional[float], int, int]:
+    """(average of the gaps that exist, how many existed, how many were expected). The ONE
+    computation the headline and the phone's Home read both use (R-IV.1635(d)2)."""
+    have = [g for g in gaps if g is not None]
+    if not have:
+        return None, 0, len(gaps)
+    return sum(have) / len(have), len(have), len(gaps)
+
+
 def headline(gaps: Sequence[Optional[float]]) -> Tuple[Optional[str], Optional[str], str]:
     """(word, lean, basis) from the available gaps. Describes; does not advise.
 
@@ -87,11 +96,10 @@ def headline(gaps: Sequence[Optional[float]]) -> Tuple[Optional[str], Optional[s
     from one index when three were expected is a different claim from the same words drawn
     from three.
     """
-    have = [g for g in gaps if g is not None]
-    if not have:
+    avg, n_have, n_all = average_gap(gaps)
+    if avg is None:
         return None, None, "no implied-minus-realized gap is available"
-    avg = sum(have) / len(have)
-    n = "%d of %d indices" % (len(have), len(gaps))
+    n = "%d of %d indices" % (n_have, n_all)
     if avg >= RICH_AT:
         return "PREMIUM RICH", "bear", "implied over realized by %.1f points, %s" % (avg, n)
     if avg <= CHEAP_AT:

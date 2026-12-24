@@ -1,0 +1,300 @@
+"""Build 30 (R-IV.1635(d)) -- the phone's one Home read -- and the two defects of (g).
+
+The REAL builder and section functions; the sources are fakes standing in for the route handlers
+(made-up payloads in the handlers' own shapes). Every clock is fixed.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import date, datetime, timezone
+
+import pytest
+
+from stable_engine import phone_home as ph
+
+UTC = timezone.utc
+NOW = datetime(2026, 12, 23, 18, 0, tzinfo=UTC)          # Wed, regular session
+NIGHT = datetime(2026, 12, 24, 3, 0, tzinfo=UTC)         # Wed evening ET, closed
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    ph.reset_for_tests()
+    yield
+    ph.reset_for_tests()
+
+
+def _series(vals):
+    return [{"ts": "2026-12-23T15:%02d:00+00:00" % i, "value": v} for i, v in enumerate(vals)]
+
+
+def _payloads(session="regular"):
+    strip_rows = [{"symbol": s, "value": v, "extra": px, "as_of": "2026-12-23T17:59:00+00:00",
+                   "prior_close": pc, "reason": None}
+                  for s, v, px, pc in (("SPY", 0.5, 734.2, 730.5), ("QQQ", 1.1, 677.0, 669.6),
+                                       ("IWM", -0.2, 266.7, 267.2))]
+    fut = [{"symbol": s, "last": l, "pct": p, "base_session": "2026-12-22", "bar_ts": "2026-12-23T17:50:00+00:00",
+            "spark": list(range(40)), "reason": None}
+           for s, l, p in (("ES=F", 6900.0, 0.4), ("NQ=F", 25000.0, 0.9), ("RTY=F", 2600.0, -0.1),
+                           ("CL=F", 61.2, -1.0))]
+    return {
+        "index_strip": {"indices": strip_rows, "as_of": "2026-12-23T17:59:00+00:00",
+                        "market_session": session, "incoherent": []},
+        "futures": {"futures": fut, "etfs": [], "session": "open", "data_delay_minutes": 10},
+        "overnight": {"session": session, "lines": [{"ticker": "SPY", "state": "ok", "last": 735.0,
+                                                     "pct": 0.1, "session": "overnight"}]},
+        "fx": {"fx": [{"symbol": "DXY", "level": 106.3, "day_change_pct": 0.07,
+                       "as_of": "2026-12-23T17:58:00+00:00", "series": _series([106.4, 106.3])}],
+               "market_session": session},
+        "breadth": {"breadth": {"pct_above_50dma": 45.8}, "metrics_date": "2026-12-21",
+                    "regime_scope": "themed watchlist (249 names)", "flatline": False},
+        "regime_strategy": {"available": True, "regime_key": "breakdown", "regime_label": "BREAKDOWN",
+                            "held_sessions": 2, "settled_close": "2026-12-22", "as_of": "2026-12-22",
+                            "data_freshness": {"stale": False},
+                            "ribbon": {"sessions": [{"label": "correction"}] * 38
+                                       + [{"label": "breakdown"}] * 2}},
+        "sectors": {"sectors": [{"symbol": "XL%d" % i, "series": _series([0.0, 0.5 + i * 0.01])}
+                                for i in range(11)],
+                    "as_of": "2026-12-23T17:59:00+00:00", "market_session": session},
+        "tide": {"tide": {"net_call_premium": 150e6, "net_put_premium": -40e6},
+                 "as_of": "2026-12-23T17:55:00+00:00", "market_session": session},
+        "kill": {"kill_switch": {"active": False, "display_state": "CLEAR"},
+                 "as_of": "2026-12-23T17:00:00+00:00"},
+        "premium": {"headline": "PREMIUM CHEAP", "headline_lean": "bull",
+                    "gaps": [{"pts": -5.1}, {"pts": -9.2}, {"pts": None}],
+                    "curve": {"tenors": ["9D", "1M", "3M", "6M"], "values": [12.7, 16.2, 18.4, 20.6]},
+                    "settled_close": "2026-12-22", "as_of": "2026-12-23T17:00:00+00:00"},
+        "crowd": {"headline": "CROWD BULLS CROWDED", "headline_lean": "notable",
+                  "headline_basis": "1 at an extreme",
+                  "rows": [{"key": "PUT/CALL", "pct": 3, "extreme": True},
+                           {"key": "FUTURES", "pct": 60, "extreme": False}]},
+        "yields": {"tenors": [{"tenor": "10Y", "series": "DGS10", "level_pct": 4.12,
+                               "change_bp": -2.0, "as_of": "2026-12-22"}],
+                   "intraday": {"tenors": {"10Y": {"bars": [{"t": i, "pct": 4.1 + i / 1000} for i in range(30)]}}}},
+        "bias": {"bias_level": "TORO_MINOR", "composite_score": 0.257,
+                 "timestamp": "2026-12-23T17:30:00"},
+        "macro": [{"date": date(2026, 12, 23), "name": "old"},
+                  {"date": date(2027, 1, 8), "name": "Nonfarm Payrolls"},
+                  {"date": date(2027, 1, 27), "name": "FOMC Rate Decision"}],
+    }
+
+
+def _sources(p, calls=None, fail=()):
+    def mk(name):
+        async def f():
+            if calls is not None:
+                calls.append(name)
+            if name in fail:
+                raise RuntimeError("boom")
+            return p[name]
+        return f
+    return {n: mk(n) for n in p}
+
+
+def _build(now=NOW, session="regular", **kw):
+    return asyncio.run(ph.build(now=now, sources=_sources(_payloads(session), **kw)))
+
+
+# ── the read itself ──────────────────────────────────────────────────────────────────────────
+
+def test_before_the_first_build_it_answers_warming_never_a_figure():
+    out = ph.current()
+    assert out["state"] == "warming" and "calls" not in out and "tiles" not in out
+
+
+def test_the_request_returns_the_held_copy_and_reads_nothing(monkeypatch):
+    ph._snapshot = {"state": "ok", "built_at": NOW.isoformat(), "calls": {}}
+    monkeypatch.setattr(ph, "_sources", lambda: (_ for _ in ()).throw(AssertionError("read")))
+    from api.phone_home import get_phone_home
+    out = asyncio.run(get_phone_home())
+    assert out["state"] == "ok" and out["age_s"] is not None
+
+
+def test_the_payload_is_small_and_has_every_section():
+    out = _build()
+    assert set(out) >= {"calls", "tiles", "tape", "next", "kill_switch", "built_at"}
+    assert set(out["calls"]) == {"market_mix", "regime", "crowd", "premium"}
+    assert len(out["tiles"]) == 9
+    assert len(json.dumps(out).encode()) < 12 * 1024
+
+
+def test_every_value_carries_a_state():
+    out = _build()
+    for c in out["calls"].values():
+        assert c["state"] in (ph.OK, ph.STALE, ph.CLOSED, ph.NO_READING)
+    for t in out["tiles"]:
+        assert t["state"] in (ph.OK, ph.STALE, ph.CLOSED, ph.NO_READING)
+        if t["state"] == ph.NO_READING:
+            assert t["reason"]
+
+
+def test_no_book_figure_and_no_book_source():
+    assert not ({"positions", "balances", "book", "event_strip_full"} & set(ph._sources()))
+    text = json.dumps(_build()).lower()
+    for word in ("account", "unified_positions", "cost_basis", "pnl"):
+        assert word not in text
+
+
+# ── the four calls ───────────────────────────────────────────────────────────────────────────
+
+def test_market_mix_is_the_desktop_dial():
+    mm = _build()["calls"]["market_mix"]
+    assert mm["word"] == "TORO MINOR" and mm["lean"] == "bull"
+    assert mm["position"] == round((0.257 + 1) * 50)
+
+
+def test_regime_has_word_run_settled_and_a_30_ribbon():
+    rg = _build()["calls"]["regime"]
+    assert rg["word"] == "BREAKDOWN" and rg["number"] == 2 and rg["settled"] == "2026-12-22"
+    assert len(rg["ribbon"]) == 30 and rg["ribbon"][-1] == "breakdown"
+    assert rg["position"] == 20 and rg["lean"] == "bear"
+
+
+def test_crowd_drops_the_prefix_and_uses_the_desktop_axis():
+    cr = _build()["calls"]["crowd"]
+    assert cr["word"] == "BULLS CROWDED"
+    assert cr["positions"] == {"PUT/CALL": 97, "FUTURES": 60}
+    assert cr["position"] == 97                        # the extreme row leads
+
+
+def test_premium_uses_the_headlines_own_average():
+    from models.fear_price_b5 import average_gap, headline
+    pr = _build()["calls"]["premium"]
+    avg, n, of = average_gap([-5.1, -9.2, None])
+    assert pr["number"] == round(avg, 1) and (n, of) == (2, 3)
+    assert ("%.1f points, 2 of 3" % -avg) in headline([-5.1, -9.2, None])[2]   # the same number
+    assert pr["position"] == round(50 + 50 * avg / 10)
+
+
+# ── tiles ────────────────────────────────────────────────────────────────────────────────────
+
+def test_in_session_the_index_tiles_are_the_etfs():
+    t = {x["name"]: x for x in _build()["tiles"]}
+    assert t["S&P"]["symbol"] == "SPY" and t["S&P"]["pct"] == 0.5 and t["S&P"]["last"] == 734.2
+
+
+def test_outside_the_session_they_are_the_futures_plus_the_etf_overnight():
+    t = {x["name"]: x for x in _build(now=NIGHT, session="closed")["tiles"]}
+    assert t["S&P"]["symbol"] == "ES=F" and t["S&P"]["etf_overnight"]["last"] == 735.0
+    assert len(t["S&P"]["spark"]) == ph.SPARK_POINTS
+
+
+def test_gold_and_bitcoin_say_why_until_build_31():
+    t = {x["name"]: x for x in _build()["tiles"]}
+    assert t["Gold"]["state"] == ph.NO_READING and "build 31" in t["Gold"]["reason"]
+    assert t["Bitcoin"]["state"] == ph.NO_READING
+
+
+def test_vix_10y_and_dollar():
+    t = {x["name"]: x for x in _build()["tiles"]}
+    assert t["VIX"]["last"] == 16.2
+    assert t["10-year yield"]["last"] == 4.12 and t["10-year yield"]["change_bp"] == -2.0
+    assert len(t["10-year yield"]["spark"]) == ph.SPARK_POINTS
+    assert t["Dollar index"]["last"] == 106.3
+
+
+# ── the tape ─────────────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("nc, np_, want", [
+    (10e6, -10e6, "TWO-WAY"), (150e6, -40e6, "BULL FLOW"), (-40e6, 150e6, "BEAR FLOW"),
+    (-40e6, -40e6, "PREMIUM SELLING"), (150e6, 10e6, "BULL FLOW"), (60e6, 10e6, "TWO-WAY"),
+])
+def test_the_tide_word_is_the_desktop_rule(nc, np_, want):
+    assert ph.tide_word(nc, np_) == want
+
+
+def test_the_tape():
+    tp = _build()["tape"]
+    assert tp["tide"]["word"] == "BULL FLOW" and tp["tide"]["net"] == 190000000
+    assert tp["above_50dma"]["pct"] == 45.8 and tp["above_50dma"]["date"] == "2026-12-21"
+    assert tp["sectors"]["of"] == 11
+
+
+def test_sectors_beating_counts_strictly_above_spy():
+    p = _payloads()
+    got = ph.sectors_beating(p["sectors"], p["index_strip"])
+    assert got["beating"] == 10 and got["of"] == 11     # XL0 ends at exactly SPY's 0.5
+
+
+# ── next ─────────────────────────────────────────────────────────────────────────────────────
+
+def test_next_macro_fed_and_opex():
+    nx = _build()["next"]
+    assert nx["macro"]["date"] == "2027-01-08" and nx["fed"]["date"] == "2027-01-27"
+    assert nx["opex"]["date"] == "2027-01-15"
+
+
+def test_the_half_day_and_the_holiday_in_words():
+    early = ph.next_block([], None, datetime(2026, 12, 24, 14, 0, tzinfo=UTC))
+    assert early["today"]["words"] == "closes 1:00 PM ET today"
+    hol = ph.next_block([], None, datetime(2026, 12, 25, 14, 0, tzinfo=UTC))
+    assert "holiday" in hol["today"]["words"]
+    plain = ph.next_block([], None, NOW)
+    assert plain["today"]["words"] is None
+
+
+def test_the_kill_switch():
+    assert _build()["kill_switch"]["display_state"] == "CLEAR"
+
+
+# ── failure and load ─────────────────────────────────────────────────────────────────────────
+
+def test_a_failed_source_says_so_and_the_rest_still_draw():
+    out = _build(fail=("bias",))
+    assert out["calls"]["market_mix"]["state"] == ph.NO_READING
+    assert "bias" in out["calls"]["market_mix"]["reason"]
+    assert out["calls"]["regime"]["state"] == ph.OK
+    assert "bias" in out["source_errors"]
+
+
+def test_slow_sources_are_not_re_read_inside_their_ttl():
+    calls = []
+    p = _payloads()
+    asyncio.run(ph.build(now=NOW, sources=_sources(p, calls=calls)))
+    first = list(calls)
+    calls.clear()
+    asyncio.run(ph.build(now=NOW, sources=_sources(p, calls=calls)))
+    assert "macro" in first and "macro" not in calls and "regime_strategy" not in calls
+    assert "index_strip" in calls and "futures" in calls      # the fast tiles every cycle
+
+
+def test_the_route_is_registered_without_sign_in():
+    from tests._srcscan import code_of_file
+    import main
+    code = code_of_file(main.__file__)
+    assert "phone_home_router" in code and "_phone_home.loop()" in code
+    from api import phone_home as route
+    assert "Depends" not in code_of_file(route.__file__)
+
+
+# ── (g)1: the weekly expiry from the calendar ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("d, want", [
+    (date(2026, 12, 14), date(2026, 12, 18)),   # an ordinary week: its Friday
+    (date(2026, 12, 21), date(2026, 12, 24)),   # Fri 12-25 is a holiday: Thu 12-24
+    (date(2026, 12, 24), date(2026, 12, 24)),
+    (date(2026, 12, 25), date(2026, 12, 31)),   # past this week's expiry; next week's Fri 01-01 is too
+    (date(2026, 12, 28), date(2026, 12, 31)),
+    (date(2027, 1, 4), date(2027, 1, 8)),
+])
+def test_the_weekly_expiry_skips_a_holiday_friday(d, want):
+    from api.fear_price import _next_friday_on_or_after
+    assert _next_friday_on_or_after(d) == want
+
+
+# ── (g)2: the kill lamp reads the kill switch's own handler ─────────────────────────────────
+
+def test_the_kill_lamp_is_read_through_the_kill_switch_handler():
+    from tests._srcscan import code_of_file
+    from api import regime_sections
+    code = code_of_file(regime_sections.__file__)
+    assert "from api.board_state import get_kill_switch" in code
+    assert "lamps_block(kill_state=kill_state)" in code
+    assert "lamps_block(kill_state=None)" not in code
+
+
+def test_the_lamp_lights_with_a_state():
+    from models import regime_sections_b8 as rs
+    lamp = rs.lamps_block(kill_state="CLEAR")["kill"]
+    assert lamp["available"] is True and lamp["state"] == "CLEAR"

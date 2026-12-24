@@ -1276,6 +1276,9 @@ async def lifespan(app: FastAPI):
     sell_the_rip_task = asyncio.create_task(sell_the_rip_scan_loop())
     staleness_task = asyncio.create_task(factor_staleness_loop())
     signals_freshness_task = asyncio.create_task(signals_freshness_watchdog_loop())
+    # Build 30 (R-IV.1635(d)): the phone's Home read, rebuilt every 15 s into process memory.
+    from stable_engine import phone_home as _phone_home
+    phone_home_task = asyncio.create_task(_phone_home.loop())
     vwap_task = asyncio.create_task(vwap_validation_loop())
     crypto_scan_task = asyncio.create_task(crypto_scan_loop())
     # RE-ENABLED 2026-06-18 (L1.0 Chunk 4): trimmed to the L0.2 liquid universe
@@ -1788,6 +1791,7 @@ async def lifespan(app: FastAPI):
     sell_the_rip_task.cancel()
     staleness_task.cancel()
     signals_freshness_task.cancel()  # DEF-SIGNAL-PERSISTENCE-COLLAPSE watchdog
+    phone_home_task.cancel()  # build 30
     strike_ib_task.cancel()  # STRIKE-SPEC-01 converter
     qqq_sma_task.cancel()  # R-IV.193 QQQ 200-SMA watch
     vwap_task.cancel()
@@ -2727,6 +2731,8 @@ from api.fear_price import router as fear_price_router  # B5
 app.include_router(fear_price_router, prefix="/api", tags=["fear-price"])
 from api.crowd import router as crowd_router  # B6
 app.include_router(crowd_router, prefix="/api", tags=["crowd"])
+from api.phone_home import router as phone_home_router  # build 30, R-IV.1635(d)
+app.include_router(phone_home_router, prefix="/api", tags=["phone"])
 from api.book_reality import router as book_reality_router  # B7 — flag OFF, R-IV.1239(e)4
 app.include_router(book_reality_router, prefix="/api", tags=["book-reality"])
 from api.regime_sections import router as regime_sections_router  # B8 §§2-5, R-IV.1246(b)
