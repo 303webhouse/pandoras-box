@@ -110,7 +110,7 @@ def load(b, **state):
     pg = ctx.new_page()
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.goto(BASE + 'v2.html', wait_until='domcontentloaded')
+    pg.goto(BASE + 'v2.html?phone=old', wait_until='domcontentloaded')      # the look before R-IV.1641(b)'s default
     pg.wait_for_timeout(2500)
     return ctx, pg, errs
 

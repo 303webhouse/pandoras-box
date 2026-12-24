@@ -143,7 +143,7 @@ with sync_playwright() as p:
     h = pg.evaluate(HEALS)
     check('failing: the three were tried', len(h) == 3 and len(st['heal_reqs']) == 3, [h, st])
     check('failing: no page error and nothing unhandled', not errs, errs)
-    check('failing: the phone view still drew', pg.evaluate("() => !!document.getElementById('pv2')"))
+    check('failing: the phone view still drew', pg.evaluate("() => !!document.getElementById('r2')"))
     ctx.close()
 
     b.close()

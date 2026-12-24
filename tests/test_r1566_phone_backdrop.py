@@ -129,7 +129,7 @@ def load(b, **state):
     pg = ctx.new_page()
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.goto(BASE + 'v2.html', wait_until='domcontentloaded')
+    pg.goto(BASE + 'v2.html?phone=old', wait_until='domcontentloaded')      # the look before R-IV.1641(b)'s default
     pg.wait_for_timeout(2500)
     return ctx, pg, errs
 
@@ -224,7 +224,7 @@ with sync_playwright() as p:
     check('peek (R-IV.1607(b)4): the "New phone view" bar is at the top too, 44px+', bar == [True, True, '/app?phone=v2'], bar)
     pg.goto(BASE + 'app', wait_until='domcontentloaded')
     pg.wait_for_timeout(2000)
-    check('after a peek, a plain load is the phone view again', pg.evaluate("() => !!document.getElementById('pv2')"))
+    check('after a peek, a plain load is the phone view again', pg.evaluate("() => !!document.getElementById('r2')"))
     ctx.close()
 
     b.close()

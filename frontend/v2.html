@@ -20,17 +20,18 @@
       /* R-IV.1635(f)4: the phone's own two files are fetched at once, so they do not queue behind the
          desktop's -- but ONLY when the phone view will open: at 768px or narrower, and not on
          ?phone=classic or ?phone=peek, which show the old page and must fetch no phone file
-         (R-IV.1607(b)). ?phone=next fetches the new look's two files instead. These pins MUST equal
-         the loader's below (a test checks). */
+         (R-IV.1607(b)). The new look is the default (R-IV.1641(b)); ?phone=old fetches the look before
+         it. These pins MUST equal the loader's below (a test checks). */
       (function () {
         if (!window.pv2PhoneHeld()) return;
-        var next = new URLSearchParams(location.search).get('phone') === 'next';
+        var ask = new URLSearchParams(location.search).get('phone');
+        var next = ask !== 'old' && ask !== 'mock';
         function pre(href, as) {
           var l = document.createElement('link'); l.rel = 'preload'; l.as = as; l.href = href;
           document.head.appendChild(l);
         }
-        pre(next ? '/assets/phone-r2/phone-r2.css?v=1' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
-        pre(next ? '/assets/phone-r2/phone-r2.js?v=2' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
+        pre(next ? '/assets/phone-r2/phone-r2.css?v=2' : '/assets/phone-v2/phone-v2.css?v=11', 'style');
+        pre(next ? '/assets/phone-r2/phone-r2.js?v=3' : '/assets/phone-v2/phone-v2.js?v=20', 'script');
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -490,13 +491,15 @@
             return;
           }
           if (got() === 'classic') drop();
-          /* R-IV.1638(c), R-IV.1640(e): ?phone=next is the new look, for THIS visit only; stored nowhere. */
-          var next = q === 'next';
+          /* R-IV.1641(b): the new look (phone-r2) is the default: at plain /app, at ?phone=v2 (Nick's saved
+             links, R-IV.1640(e)) and at ?phone=next. ?phone=old is the look before it, for THIS visit only
+             and stored nowhere, kept for two weeks; ?phone=mock is that look's own test page. */
+          var next = q !== 'old' && q !== 'mock';
           var l = document.createElement('link'); l.rel = 'stylesheet';
-          l.href = next ? '/assets/phone-r2/phone-r2.css?v=1' : '/assets/phone-v2/phone-v2.css?v=11';
+          l.href = next ? '/assets/phone-r2/phone-r2.css?v=2' : '/assets/phone-v2/phone-v2.css?v=11';
           l.onload = function () {
             var s = document.createElement('script');
-            s.src = next ? '/assets/phone-r2/phone-r2.js?v=2' : '/assets/phone-v2/phone-v2.js?v=20';
+            s.src = next ? '/assets/phone-r2/phone-r2.js?v=3' : '/assets/phone-v2/phone-v2.js?v=20';
             document.body.appendChild(s);
           };
           document.head.appendChild(l);

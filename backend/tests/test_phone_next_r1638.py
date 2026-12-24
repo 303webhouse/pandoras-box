@@ -1,8 +1,8 @@
-"""R-IV.1638 (build 33) and R-IV.1640(e): the phone's new look behind /app?phone=next.
+"""R-IV.1638 (build 33), R-IV.1640(e) and R-IV.1641(b): the phone's look at /app.
 
 Source scans of the files as shipped -- no browser, no server:
-  1. the loader sends ?phone=next to phone-r2 instead of phone-v2, for that visit only: it stores
-     nothing, and ?phone=v2 still opens the default look (phone-v2 today);
+  1. the loader sends the phone to phone-r2, the default, at plain /app, ?phone=v2 and ?phone=next;
+     ?phone=old is the look before it (phone-v2), for that visit only: it stores nothing;
   2. the two new pins are consistent: one pin each in v2.html, the files exist, and the page's pin
      check watches them so a phone=next page reloads on a new version;
   3. (d)1: no sentence outside the ? key -- every string in phone-r2.js outside the KEY table that
@@ -36,38 +36,41 @@ def _strip_js_comments(src: str) -> str:
 
 # ── 1. the loader ────────────────────────────────────────────────────────────────────────────
 
-def test_next_loads_phone_r2_instead_of_phone_v2():
+def test_the_new_look_is_the_default_and_old_is_the_look_before_it():
     ld = _loader()
-    assert "var next = q === 'next';" in ld
+    assert "var next = q !== 'old' && q !== 'mock';" in ld             # plain, v2 and next alike
+    head = HTML[:HTML.index("<link")]
+    assert "var next = ask !== 'old' && ask !== 'mock';" in head        # the head fetches the same one
     assert re.search(r"next \? '/assets/phone-r2/phone-r2\.css\?v=\d+' : '/assets/phone-v2/phone-v2\.css\?v=\d+'", ld)
     assert re.search(r"next \? '/assets/phone-r2/phone-r2\.js\?v=\d+' : '/assets/phone-v2/phone-v2\.js\?v=\d+'", ld)
     # the script still waits for its stylesheet, so the new screens are never shown unstyled
     assert ld.index("l.onload") < ld.index("phone-r2.js")
 
 
-def test_next_is_never_stored():
+def test_old_is_never_stored():
     ld = _loader()
     puts = re.findall(r"put\(([^)]*)\)", ld)
-    # the helper's own definition, and the one existing call for v2 / mock -- nothing for next
+    # the helper's own definition, and the one existing call for v2 / mock -- nothing for old
     assert [p for p in puts if p != "v"] == ["'new'"], puts
     assert re.search(r"if \(q === 'v2' \|\| q === 'mock'\) put\('new'\);", ld)
-    assert "'next'" not in re.sub(r"var next = q === 'next';", "", ld)
+    assert "'old'" not in ld.replace("var next = q !== 'old' && q !== 'mock';", "")
     assert "localStorage" not in JS and "sessionStorage" not in JS
 
 
-def test_v2_still_opens_the_default_look():
+def test_the_look_before_it_is_loaded_in_one_place_only():
     ld = _loader()
-    # without ?phone=next the expression falls through to phone-v2: the default look
     assert ld.count("/assets/phone-v2/phone-v2.css") == 1 and ld.count("/assets/phone-v2/phone-v2.js") == 1
 
 
-def test_every_link_keeps_the_preview_address():
-    assert "var PREVIEW = '?phone=next';" in JS
-    starts = [m.end() for m in re.finditer(r'href="/app', JS)]
+def test_every_link_is_the_plain_address():
+    assert "PREVIEW" not in JS and "phone=next" not in JS
+    # the way to the classic page (R-IV.1641(b)3) is the only link with a word after the address
+    assert JS.count('href="/app?phone=classic"') == 1 and JS.count('href="/app?') == 1
+    starts = [m.end() for m in re.finditer(r'href="/app(?!\?)', JS)]
     assert len(starts) == 3, starts                                   # AGORA, STATER, ABACUS
     for i in starts:
         tail = JS[i:i + 60]
-        assert re.match(r"[\w/]*' \+ PREVIEW \+ '\"", tail), tail
+        assert re.match(r'[\w/]*"', tail), tail
 
 
 # ── 2. pins ──────────────────────────────────────────────────────────────────────────────────

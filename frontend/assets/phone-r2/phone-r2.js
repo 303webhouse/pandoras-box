@@ -1,5 +1,5 @@
-/* Phone, the new look (R-IV.1638, build 33). Shown ONLY at /app?phone=next: the loader in v2.html
- * loads this file and phone-r2.css instead of phone-v2 for that visit, and stores nothing.
+/* Phone, the look at /app (R-IV.1638, build 33; the default since R-IV.1641(b)). The loader in v2.html
+ * loads this file and phone-r2.css at 768 px or narrower; ?phone=old loads phone-v2, the look before it.
  *
  * Home draws only from GET /api/phone/home. Each of the seven swipe screens reads ONE route,
  * GET /api/phone/screen/<name>, when it is first swiped to. The fields read are listed in the
@@ -20,7 +20,6 @@
   'use strict';
 
   var NARROW = window.matchMedia('(max-width: 768px)');
-  var PREVIEW = '?phone=next';
 
   var LIME = '#7CFF6B', RED = '#ff5c33', TEAL = '#14b8a6', AMBER = '#f5a524', WHITE = '#e2e8f0';
   var GREY = '#8b98ad', DIM = '#7f90aa', CARD = '#0b1122', LINE = '#1b2745', TRACK = '#22314F';
@@ -1080,7 +1079,9 @@
       + '<section class="r2-card">' + hd('COLOURS', '') + '<span class="r2-kcols">' + COLOURS.map(function (c) {
         return '<span><i style="background:' + c[0] + '"></i>' + c[1] + '</span>';
       }).join('') + '</span></section>'
-      + '<button type="button" class="r2-close m" data-r2-close>CLOSE</button>';
+      /* R-IV.1641(b)3: the classic page opens from here too. Beside CLOSE, so the sheet is no taller. */
+      + '<div class="r2-foot"><a class="r2-classic m" href="/app?phone=classic">CLASSIC</a>'
+      + '<button type="button" class="r2-close m" data-r2-close>CLOSE</button></div>';
   }
 
   /* ── State, reads and painting ─────────────────────────────────────────────────────────── */
@@ -1206,9 +1207,9 @@
       + '</header>'
       + '<div class="r2-main"><div class="r2-track">' + screens + '</div><div class="r2-keybox" hidden></div></div>'
       + '<nav class="r2-nav" aria-label="AGORA STATER ABACUS BOOK">'
-      + '<a class="r2-deck m" href="/app' + PREVIEW + '" aria-current="page">AGORA</a>'
-      + '<a class="r2-deck m" href="/app/stater' + PREVIEW + '">STATER</a>'
-      + '<a class="r2-deck m" href="/app/analytics' + PREVIEW + '">ABACUS</a>'
+      + '<a class="r2-deck m" href="/app" aria-current="page">AGORA</a>'
+      + '<a class="r2-deck m" href="/app/stater">STATER</a>'
+      + '<a class="r2-deck m" href="/app/analytics">ABACUS</a>'
       + '<button type="button" class="r2-book m" data-r2-book><svg aria-hidden="true" width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 3h10M2 7h10M2 11h6"/></svg>BOOK</button>'
       + '</nav>';
   }

@@ -218,8 +218,8 @@ with sync_playwright() as p:
     check('mock: no check, no navigation', st['pin_checks'] == 0 and not st['navs'] and len(loads) == 1, [st, loads])
     ctx.close()
 
-    # 8. Home's foot: which copy, and Reload.
-    ctx, pg, st, loads, errs = load(b)
+    # 8. Home's foot: which copy, and Reload -- on the look before R-IV.1641(b)'s default, which has one.
+    ctx, pg, st, loads, errs = load(b, query='?phone=old')
     ver = pg.evaluate("() => { const v = document.querySelector('#pv2 .pv2-ver'); return v && v.textContent; }")
     want = pg.evaluate("""() => { const d = new Date(window.pv2LoadedAt), h = d.getHours(), m = d.getMinutes();
       return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()] + ' ' + ((h % 12) || 12) + ':'
