@@ -126,13 +126,84 @@ NIGHT_CEILING_FRACTION = 0.96
 _last_result: dict = {}
 _fired: set = set()
 _preflight_logged = False
+#: R-IV.1640(c): attempts tonight that the governor refused whole, by vendor day. For /health.
+_refused: dict = {}
 
 
 def reset_for_tests() -> None:
-    global _last_result, _fired, _preflight_logged
+    global _last_result, _fired, _preflight_logged, _refused
     _last_result = {}
     _fired = set()
     _preflight_logged = False
+    _refused = {}
+
+
+# ---------------------------------------------------------------------------
+# a night the governor refused whole is not a walk (R-IV.1640(c))
+# ---------------------------------------------------------------------------
+
+#: What `fetch_page` writes when the call was never served: a governor block, or the vendor's own
+#: 429 (which `_uw_request` hands back as the same typed refusal and which starts a back-off).
+REFUSAL_MARK = "governor blocked:"
+
+
+def refused_every_name(rows: List[dict], status: str) -> bool:
+    """True when every name this attempt asked for was refused at its FIRST ask, so nothing was
+    stored tonight.
+
+    Measured on 2026-12-24 01:30Z: the governor was backing off for ten minutes after a 429, all
+    eight names were asked and refused inside thirty seconds, the night was marked as fired, and
+    the session waited for the next night's backlog. `calls <= 1` is the first ask: a row's
+    `pages` counts what the table already holds, so it cannot say what THIS attempt stored.
+    A night whose own session is complete (`ok`) has nothing to try again, whatever the backlog met.
+    """
+    from jobs.job_runs import STATUS_OK
+    if status == STATUS_OK or not rows:
+        return False
+    return all(REFUSAL_MARK in str(r.get("stop") or "") and int(r.get("calls") or 0) <= 1
+               for r in rows)
+
+
+def night_words(last: dict, attempts: int = 0, still_trying: bool = False) -> Optional[str]:
+    """/health's sentence for a night that collected nothing; None when it collected something."""
+    if not last or last.get("status") == "ok" or last.get("already_done"):
+        return None
+    asked = int(last.get("collected") or 0) + int(last.get("catchup_collected") or 0)
+    finished = int(last.get("exhausted") or 0) + int(last.get("catchup_exhausted") or 0)
+    if last.get("pages") or finished or not asked:
+        return None
+    night = last.get("session") or last.get("night")
+    why = ("the governor refused every name it asked for"
+           if last.get("refused") or REFUSAL_MARK in str(last.get("status_reason") or "")
+           else "see status_reason")
+    tail = ("; asked %d time%s so far, trying again each minute until 23:59 ET"
+            % (attempts, "" if attempts == 1 else "s")) if still_trying else (
+            "; the session waits in the backlog for the next night's walk")
+    return "%s: NOTHING COLLECTED, no page was stored: %s%s" % (night, why, tail)
+
+
+LAST_RUN_SQL = """
+    SELECT summary FROM darkpool_backfill_runs
+     WHERE ended_at IS NOT NULL AND summary ? 'catchup_sessions'
+     ORDER BY id DESC LIMIT 1
+"""
+
+
+async def load_last_night() -> None:
+    """After a restart, /health's `last_night` comes from the stored run, so a night that
+    collected nothing is not forgotten by the next deploy. One SELECT, once. Never raises."""
+    if _last_result:
+        return
+    try:
+        from database.postgres_client import get_postgres_client
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            raw = await conn.fetchval(LAST_RUN_SQL)
+        stored = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(stored, dict) and stored and not _last_result:
+            _last_result.update(stored, read_from="the stored run, after a restart")
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[dp-forward] last night's stored run unreadable: %s", type(exc).__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -450,6 +521,9 @@ async def walk_night(now: Optional[datetime] = None,
                      skip_reason=why)
     if why:
         logger.warning("[dp-forward] run %s session %s PARTIAL: %s", run_id, session, why)
+    # Set AFTER the run row is written: R-IV.1640(c) changes when the walk is tried, never what
+    # it stores.
+    summary["refused"] = refused_every_name(both, status)
     _last_result.clear()
     _last_result.update(summary)
     logger.info("[dp-forward] run %s session %s: %d walked, %d already done, %d pages, "
@@ -550,6 +624,7 @@ async def _catchup_night(now: datetime) -> dict:
     await finish_run(job_run_id, status, rows_touched=len(catchup), skip_reason=note)
     if why:
         logger.warning("[dp-forward] run %s catch-up night %s PARTIAL: %s", run_id, night, why)
+    summary["refused"] = refused_every_name(catchup, status)        # after the store, as above
     _last_result.clear()
     _last_result.update(summary)
     logger.info("[dp-forward] run %s catch-up night %s: %d ticker-sessions over %s, %d pages, "
@@ -597,6 +672,7 @@ async def run_forever() -> None:
     from integrations.uw_spend_ledger import uw_day
 
     await asyncio.sleep(120)
+    await load_last_night()
     while True:
         try:
             now = datetime.now(timezone.utc)
@@ -611,7 +687,13 @@ async def run_forever() -> None:
                 # transient failure gets another attempt, and a gate that is opened at 21:00
                 # must still be able to collect at 21:30.
                 # A catch-up-only night (R-IV.1493(b)2) has no session but did run.
-                if not out.get("blocked") and (out.get("session") or out.get("fired")):
+                # A night the governor refused whole is not a walk either (R-IV.1640(c)): the
+                # next minute asks again, until the window closes. A refused ask costs no call.
+                if out.get("refused"):
+                    _refused[key] = _refused.get(key, 0) + 1
+                    logger.warning("[dp-forward] %s: every name was refused (attempt %d); "
+                                   "trying again in a minute", key, _refused[key])
+                elif not out.get("blocked") and (out.get("session") or out.get("fired")):
                     _fired.add(key)
         except Exception:                                           # noqa: BLE001
             logger.error("[dp-forward] nightly error", exc_info=True)
@@ -621,7 +703,8 @@ async def run_forever() -> None:
 async def status() -> dict:
     """For /health. Names the gate, so a refusal by ruling is not mistaken for a breakage."""
     block = preflight()
-    now_et = datetime.now(timezone.utc).astimezone(_et())
+    now = datetime.now(timezone.utc)
+    now_et = now.astimezone(_et())
     return {
         "job": JOB_NAME,
         "caller_tag": CALLER_TAG,
@@ -635,4 +718,16 @@ async def status() -> dict:
         "nights_fired_this_process": sorted(_fired),
         "ceiling": night_ceiling(),
         "last_night": dict(_last_result) if _last_result else None,
+        #: R-IV.1640(c): in words, when a night collected nothing. None otherwise.
+        "words": _words_now(now),
     }
+
+
+def _words_now(now: datetime) -> Optional[str]:
+    from jobs.darkpool_backfill import NIGHTLY_RETRY_UNTIL_HOUR_ET, NIGHTLY_START_ET
+    from integrations.uw_spend_ledger import uw_day
+    et, key = now.astimezone(_et()), uw_day(now).isoformat()
+    in_window = ((et.hour, et.minute) >= NIGHTLY_START_ET
+                 and et.hour <= NIGHTLY_RETRY_UNTIL_HOUR_ET)
+    return night_words(_last_result, _refused.get(key, 0),
+                       still_trying=bool(in_window and key not in _fired and _refused.get(key)))
