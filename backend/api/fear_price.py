@@ -209,10 +209,16 @@ async def get_fear_price() -> Dict[str, Any]:
         for under, idx in fp.PAIRS:
             implied = _last(series.get(idx))
             g, basis = fp.gap(implied, series.get(under, []))
+            rv = fp.realized_vol(series.get(under, []))
             gap_vals.append(g)
+            # R-IV.1637(c): the two figures the basis words already carry, as numbers, so the
+            # phone's Home read copies them instead of parsing text (additive keys).
             gaps.append({"ticker": under, "index": idx,
-                         "pts": None if g is None else round(g, 1), "basis": basis})
+                         "pts": None if g is None else round(g, 1), "basis": basis,
+                         "implied": None if implied is None else round(implied, 1),
+                         "realized": None if rv is None else round(rv, 1)})
         word, lean, hbasis = fp.headline(gap_vals)
+        avg_gap, _n_have, _n_all = fp.average_gap(gap_vals)
         curve_vals = [_last(series.get(s)) for _, s in fp.CURVE]
         clabel, cbasis = fp.curve_label(curve_vals)
         skew_hist = (series.get("^SKEW") or [])[-fp.SKEW_WINDOW:]
@@ -225,6 +231,9 @@ async def get_fear_price() -> Dict[str, Any]:
             "headline": word,
             "headline_lean": lean,
             "headline_basis": hbasis,
+            # The headline's own average, unrounded inside, so a reader never re-averages
+            # the one-decimal pts and lands 0.1 away from the words (R-IV.1635(d)2).
+            "average_gap_pts": None if avg_gap is None else round(avg_gap, 1),
             "gaps": gaps,
             "curve": {"label": clabel, "basis": cbasis,
                       "tenors": [t for t, _ in fp.CURVE],

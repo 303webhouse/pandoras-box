@@ -47,7 +47,7 @@ OK, STALE, CLOSED, NO_READING = "ok", "stale", "closed", "no_reading"
 TTL: Dict[str, float] = {
     "index_strip": 0, "futures": 0, "overnight": 0, "fx": 0, "kill": 0, "tide": 0,
     "bias": 60, "regime_strategy": 60, "breadth": 60, "sectors": 60, "crowd": 60,
-    "premium": 60, "yields": 60, "macro": 900,
+    "premium": 60, "yields": 60, "macro": 900, "trend": 300,
 }
 
 _snapshot: Optional[Dict[str, Any]] = None
@@ -129,7 +129,16 @@ def market_mix(bias: Optional[dict], err: Optional[str], now: datetime) -> Dict[
             "number": None if score is None else round(score, 2),
             "position": clamp100(None if score is None else (score + 1.0) * 50.0),
             "scale": "composite score -1..+1 on 0..100, the desktop dial's own mapping",
+            "fact": _factor_fact(bias),
             "as_of": _iso(as_of)}
+
+
+def _factor_fact(bias: dict) -> Optional[Dict[str, Any]]:
+    """R-IV.1637(c): how many of its factors are live -- the composite's own lists."""
+    fs, act = bias.get("factors"), bias.get("active_factors")
+    if not isinstance(fs, dict) or not isinstance(act, list):
+        return None
+    return {"live": len(act), "of": len(fs), "words": "%d of %d factors live" % (len(act), len(fs))}
 
 
 #: The regime ladder, worst to best, for the small scale. Display only.
@@ -139,7 +148,28 @@ _REGIME_LEAN = {"crash_liquidation": "bear", "breakdown": "bear", "correction": 
                 "range_chop": "neutral", "narrow_uptrend": "bull", "uptrend": "bull"}
 
 
-def regime(rs: Optional[dict], err: Optional[str], now: datetime) -> Dict[str, Any]:
+def _ma200_fact(rs: dict, ix: Optional[dict]) -> Optional[Dict[str, Any]]:
+    """R-IV.1637(c): SPY's distance from the 200-day line RIGHT NOW -- the index strip's live SPY
+    price against the regime card's own settled 200-day average (ma200_row.ma). With no live
+    price, the card's own settled-close figure, named as such."""
+    row = rs.get("ma200_row") or {}
+    ma = _f(row.get("ma"))
+    if ma is None or ma <= 0:
+        return None
+    r = _strip_row(ix, "SPY")
+    last = _f((r or {}).get("extra"))
+    if last is not None:
+        pct = (last / ma - 1.0) * 100.0
+        return {"pct": round(pct, 2), "basis": "SPY now vs the settled 200-day average",
+                "words": "SPY %s%.1f%% from its 200-day" % ("+" if pct >= 0 else "\u2212", abs(pct))}
+    pct = _f(row.get("pct"))
+    if pct is None:
+        return None
+    return {"pct": pct, "basis": "SPY's settled close vs its 200-day (no live price)",
+            "words": "SPY %s%.1f%% from its 200-day at the close" % ("+" if pct >= 0 else "\u2212", abs(pct))}
+
+
+def regime(rs: Optional[dict], err: Optional[str], now: datetime, ix: Optional[dict] = None) -> Dict[str, Any]:
     if not isinstance(rs, dict) or not rs.get("available") or not rs.get("regime_label"):
         return no_reading(err or (rs or {}).get("reason") or "the regime card has no label")
     key = rs.get("regime_key")
@@ -153,6 +183,7 @@ def regime(rs: Optional[dict], err: Optional[str], now: datetime) -> Dict[str, A
            "settled": rs.get("settled_close"), "ribbon": ribbon,
            "position": clamp100(pos),
            "scale": "the regime ladder, crash_liquidation (0) to uptrend (100)",
+           "fact": _ma200_fact(rs, ix),
            "as_of": rs.get("as_of")}
     if state == STALE:
         out["reason"] = fresh.get("reason")
@@ -179,12 +210,16 @@ def crowd(c: Optional[dict], err: Optional[str], now: datetime) -> Dict[str, Any
             if r.get("extreme") and lead is None:
                 lead = r["key"]
     lead = lead or ("FUTURES" if "FUTURES" in positions else next(iter(positions), None))
+    gauges = [r for r in c.get("rows") or [] if _f((r or {}).get("pct")) is not None]
+    n_ext = sum(1 for r in gauges if r.get("extreme"))
+    fact = ({"extreme": n_ext, "of": len(gauges),
+             "words": "%d of %d gauges at the extreme" % (n_ext, len(gauges))} if gauges else None)
     return {"state": OK, "word": word, "lean": c.get("headline_lean"),
             "number": positions.get(lead) if lead else None,
             "number_means": ("%s, on the bears-to-bulls axis" % lead) if lead else None,
             "position": positions.get(lead) if lead else None, "positions": positions,
             "scale": "bears crowded (0) to bulls crowded (100), the desktop's axis",
-            "basis": c.get("headline_basis"), "as_of": c.get("as_of")}
+            "basis": c.get("headline_basis"), "fact": fact, "as_of": c.get("as_of")}
 
 
 #: The premium scale: the average gap from -10 to +10 points onto 0..100 (cheap left).
@@ -196,12 +231,18 @@ def premium(fp: Optional[dict], err: Optional[str], now: datetime) -> Dict[str, 
     if not isinstance(fp, dict) or not fp.get("headline"):
         return no_reading(err or "the fear-price read has no headline")
     avg, n_have, n_all = average_gap([(g or {}).get("pts") for g in (fp.get("gaps") or [])])
+    if _f(fp.get("average_gap_pts")) is not None:       # the headline's own figure, when served
+        avg = _f(fp["average_gap_pts"])
+    spy = next((g for g in fp.get("gaps") or [] if (g or {}).get("ticker") == "SPY"), None) or {}
+    fact = ({"implied": _f(spy.get("implied")), "realized": _f(spy.get("realized")),
+             "words": "SPY implied %.1f, realized %.1f" % (_f(spy["implied"]), _f(spy["realized"]))}
+            if _f(spy.get("implied")) is not None and _f(spy.get("realized")) is not None else None)
     return {"state": OK, "word": fp["headline"], "lean": fp.get("headline_lean"),
             "number": None if avg is None else round(avg, 1),
             "number_means": "average implied-minus-realized gap, points (%d of %d indices)" % (n_have, n_all),
             "position": clamp100(None if avg is None else 50.0 + 50.0 * avg / PREMIUM_SPAN_PTS),
             "scale": "average gap -%g (cheap, 0) to +%g points (rich, 100)" % (PREMIUM_SPAN_PTS, PREMIUM_SPAN_PTS),
-            "settled": fp.get("settled_close"), "as_of": fp.get("as_of")}
+            "settled": fp.get("settled_close"), "fact": fact, "as_of": fp.get("as_of")}
 
 
 # ── the nine tiles ────────────────────────────────────────────────────────────────────────────
@@ -357,14 +398,18 @@ def sectors_beating(div: Optional[dict], ix: Optional[dict]) -> Dict[str, Any]:
     spy = _f((spy_row or {}).get("value"))
     if spy is None or "SPY" in ((ix or {}).get("incoherent") or []):
         return no_reading("there is no trustworthy SPY reading to compare the sectors with")
-    rows = []
+    rows, own = [], []
     for s in div["sectors"]:
         last = next((p for p in reversed(s.get("series") or []) if _f((p or {}).get("value")) is not None), None)
         if last:
             rows.append(_f(last["value"]) - spy)
+            own.append({"symbol": s.get("symbol"), "pct": round(_f(last["value"]), 2)})
     if not rows:
         return no_reading("no sector readings yet")
+    # R-IV.1637(b)5: each sector's own percent today and SPY's, so the phone draws the twelve
+    # numbers without fetching the 119 KB series.
     return {"state": OK, "beating": sum(1 for v in rows if v > 0), "of": len(rows),
+            "rows": sorted(own, key=lambda r: -r["pct"]), "spy": round(spy, 2),
             "as_of": div.get("as_of"), "close_date": div.get("last_close_date")}
 
 
@@ -387,6 +432,43 @@ def tape(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) -> 
              if pct50 is not None else no_reading(errs.get("breadth") or "no breadth reading"))
     return {"tide": tide, "above_50dma": above,
             "sectors": sectors_beating(src.get("sectors"), src.get("index_strip"))}
+
+
+# ── trend squares (R-IV.1637(b)3) ────────────────────────────────────────────────────────────
+
+TREND_TICKERS = ("SPY", "QQQ", "IWM")
+TREND_LENGTHS = ("20", "50", "200")
+
+
+def trend_squares(series: Optional[Dict[str, list]], err: Optional[str]) -> Dict[str, Any]:
+    """Above or below the 20, 50 and 200-day average at the last settled close, and whether that
+    changed from the close before. regime_daily_bars, through the regime card's OWN moving-
+    average function (models.regime_inputs.latest_moving_averages), so the 200-day here can
+    never disagree with the card's."""
+    from models.regime_inputs import _closes, latest_moving_averages
+
+    if not isinstance(series, dict):
+        return no_reading(err or "regime_daily_bars could not be read")
+    out: Dict[str, Any] = {"state": OK, "basis": "close vs its simple average including that day, "
+                           "regime_daily_bars, the regime card's own function", "rows": {}}
+    for t in TREND_TICKERS:
+        bars = series.get(t) or []
+        cs = _closes(bars)
+        if len(cs) < 201:
+            out["rows"][t] = no_reading("%d settled closes; the 200-day needs 201 for a change" % len(cs))
+            continue
+        now_ma = latest_moving_averages(cs)["sma"]
+        prev_ma = latest_moving_averages(cs[:-1])["sma"]
+        row = {"date": str(getattr(bars[-1], "date", ""))[:10], "close": cs[-1]}
+        for n in TREND_LENGTHS:
+            a, b = _f(now_ma.get(n)), _f(prev_ma.get(n))
+            if a is None or b is None:
+                row[n] = None
+                continue
+            above, was = cs[-1] > a, cs[-2] > b
+            row[n] = {"above": above, "changed": above != was, "ma": round(a, 2)}
+        out["rows"][t] = row
+    return out
 
 
 # ── next ──────────────────────────────────────────────────────────────────────────────────────
@@ -452,6 +534,13 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
     from api import stable, board_state, fear_price, crowd as crowd_api, yield_curve, bias
     from api import event_strip
 
+    async def _trend():
+        from database.postgres_client import get_postgres_client
+        from stable_engine.bars_polygon import load_series
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            return await load_series(conn, TREND_TICKERS, limit=260)
+
     async def _macro():
         rows, err = await event_strip._macro()
         if err:
@@ -473,6 +562,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "yields": yield_curve.get_yield_curve,
         "bias": bias.get_composite_bias,
         "macro": _macro,
+        "trend": _trend,
     }
 
 
@@ -509,12 +599,14 @@ async def build(now: Optional[datetime] = None, sources=None) -> Dict[str, Any]:
         "session": _session_state(src.get("index_strip")),
         "calls": {
             "market_mix": market_mix(src.get("bias"), errs.get("bias"), now),
-            "regime": regime(src.get("regime_strategy"), errs.get("regime_strategy"), now),
+            "regime": regime(src.get("regime_strategy"), errs.get("regime_strategy"), now,
+                             src.get("index_strip")),
             "crowd": crowd(src.get("crowd"), errs.get("crowd"), now),
             "premium": premium(src.get("premium"), errs.get("premium"), now),
         },
         "tiles": tiles(src, errs, now),
         "tape": tape(src, errs, now),
+        "trend": trend_squares(src.get("trend"), errs.get("trend")),
         "next": next_block(src.get("macro"), errs.get("macro"), now),
         "kill_switch": kill_block(src.get("kill"), errs.get("kill")),
         "source_errors": {k: v for k, v in errs.items() if v},

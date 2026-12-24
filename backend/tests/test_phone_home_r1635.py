@@ -52,6 +52,7 @@ def _payloads(session="regular"):
         "regime_strategy": {"available": True, "regime_key": "breakdown", "regime_label": "BREAKDOWN",
                             "held_sessions": 2, "settled_close": "2026-12-22", "as_of": "2026-12-22",
                             "data_freshness": {"stale": False},
+                            "ma200_row": {"ma": 730.0, "pct": -1.0},
                             "ribbon": {"sessions": [{"label": "correction"}] * 38
                                        + [{"label": "breakdown"}] * 2}},
         "sectors": {"sectors": [{"symbol": "XL%d" % i, "series": _series([0.0, 0.5 + i * 0.01])}
@@ -62,7 +63,8 @@ def _payloads(session="regular"):
         "kill": {"kill_switch": {"active": False, "display_state": "CLEAR"},
                  "as_of": "2026-12-23T17:00:00+00:00"},
         "premium": {"headline": "PREMIUM CHEAP", "headline_lean": "notable",
-                    "gaps": [{"pts": -5.1}, {"pts": -9.2}, {"pts": None}],
+                    "gaps": [{"ticker": "SPY", "pts": -5.1, "implied": 16.2, "realized": 21.3},
+                             {"ticker": "QQQ", "pts": -9.2}, {"ticker": "IWM", "pts": None}],
                     "curve": {"tenors": ["9D", "1M", "3M", "6M"], "values": [12.7, 16.2, 18.4, 20.6]},
                     "settled_close": "2026-12-22", "as_of": "2026-12-23T17:00:00+00:00"},
         "crowd": {"headline": "CROWD BULLS CROWDED", "headline_lean": "notable",
@@ -73,11 +75,22 @@ def _payloads(session="regular"):
                                "change_bp": -2.0, "as_of": "2026-12-22"}],
                    "intraday": {"tenors": {"10Y": {"bars": [{"t": i, "pct": 4.1 + i / 1000} for i in range(30)]}}}},
         "bias": {"bias_level": "TORO_MINOR", "composite_score": 0.257,
+                 "factors": {"f%d" % i: {} for i in range(20)}, "active_factors": ["f%d" % i for i in range(16)],
                  "timestamp": "2026-12-23T17:30:00"},
+        "trend": _trend_series(),
         "macro": [{"date": date(2026, 12, 23), "name": "old"},
                   {"date": date(2027, 1, 8), "name": "Nonfarm Payrolls"},
                   {"date": date(2027, 1, 27), "name": "FOMC Rate Decision"}],
     }
+
+
+def _trend_series():
+    from models.regime_inputs import Bar
+    out = {}
+    for t, prev, last in (("SPY", 100.0, 120.0), ("QQQ", 101.0, 80.0), ("IWM", 100.0, 100.5)):
+        cs = [100.0] * 238 + [prev, last]     # flat at 100, then two closes away from it
+        out[t] = [Bar(date(2026, 1, 1), c, c, c, c, 1) for c in cs]
+    return out
 
 
 def _sources(p, calls=None, fail=()):
@@ -307,3 +320,59 @@ def test_premium_cheap_is_tagged_notable():
     word, lean, _ = headline([-6.0, -4.0])
     assert word == "PREMIUM CHEAP" and lean == "notable"
     assert headline([6.0, 4.0])[1] == "bear"            # RICH unchanged
+
+
+# ── R-IV.1637(c): the small facts ──────────────────────────────────────────────────────────
+
+def test_the_four_small_facts():
+    c = _build()["calls"]
+    assert c["market_mix"]["fact"]["words"] == "16 of 20 factors live"
+    assert c["regime"]["fact"]["pct"] == round((734.2 / 730.0 - 1) * 100, 2)
+    assert c["regime"]["fact"]["basis"].startswith("SPY now")
+    assert c["crowd"]["fact"]["words"] == "1 of 2 gauges at the extreme"
+    assert c["premium"]["fact"] == {"implied": 16.2, "realized": 21.3, "words": "SPY implied 16.2, realized 21.3"}
+
+
+def test_premium_copies_the_served_headline_average():
+    p = _payloads()
+    p["premium"]["average_gap_pts"] = -7.2
+    out = asyncio.run(ph.build(now=NOW, sources=_sources(p)))
+    assert out["calls"]["premium"]["number"] == -7.2
+
+
+def test_the_200_day_fact_without_a_live_price_names_the_close():
+    p = _payloads()
+    got = ph._ma200_fact(p["regime_strategy"], {"indices": []})
+    assert got["pct"] == -1.0 and "settled close" in got["basis"]
+
+
+# ── R-IV.1637(b)5 and (b)3 ─────────────────────────────────────────────────────────────────
+
+def test_sector_rows_are_each_sectors_own_percent_and_spys():
+    sec = _build()["tape"]["sectors"]
+    assert sec["spy"] == 0.5 and len(sec["rows"]) == 11
+    assert sec["rows"][0] == {"symbol": "XL10", "pct": 0.6}
+
+
+def test_trend_squares_from_the_regime_cards_own_function():
+    tr = _build()["trend"]
+    spy, qqq = tr["rows"]["SPY"], tr["rows"]["QQQ"]
+    assert spy["200"]["above"] is True and spy["200"]["changed"] is True
+    assert qqq["20"]["above"] is False and qqq["20"]["changed"] is True
+    from indicators.moving_averages import latest_moving_averages
+    cs = [b.c for b in _trend_series()["SPY"]]
+    assert spy["200"]["ma"] == round(latest_moving_averages(cs)["sma"]["200"], 2)
+
+
+def test_trend_squares_say_why_when_short():
+    from models.regime_inputs import Bar
+    got = ph.trend_squares({"SPY": [Bar(date(2026, 1, 1), 1, 1, 1, 1, 1)] * 50}, None)
+    assert got["rows"]["SPY"]["state"] == ph.NO_READING
+    assert ph.trend_squares(None, "boom")["state"] == ph.NO_READING
+
+
+def test_fear_price_serves_implied_realized_and_its_average():
+    from tests._srcscan import code_of_file
+    from api import fear_price
+    code = code_of_file(fear_price.__file__)
+    assert "'implied'" in code and "'realized'" in code and "'average_gap_pts'" in code
