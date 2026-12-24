@@ -361,7 +361,8 @@ def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> d
 
       overnight_high  the highest bar HIGH in night_window(now), up to the newest bar Yahoo
                       has delivered (~10 min late; `overnight_complete` is False while the
-                      night is still running)
+                      night is still running). Yahoo leaves hours out: futures_quote.night_ranges
+                      serves no range for a night that is not whole
       overnight_low   the lowest bar LOW in that window
       overnight_mid   (overnight_high + overnight_low) / 2 -- the halfway point
       prior_rth_high  the highest bar HIGH in prior_rth_window(now)
@@ -390,6 +391,7 @@ def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> d
         hi, lo = float(night["high"].max()), float(night["low"].min())
         out.update(overnight_high=round(hi, 4), overnight_low=round(lo, 4),
                    overnight_mid=round((hi + lo) / 2.0, 4), overnight_bars=int(len(night)))
+    out[futures_quote.NIGHT_AT] = [t.to_pydatetime() for t in night.index]
     rth = hl[(hl.index >= r_start) & (hl.index < r_end)] if not hl.empty else hl
     if rth.empty:
         out["prior_rth_reason"] = "no bars in the %s regular session" % session
@@ -723,6 +725,7 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
         single = len(plan["intraday"]) == 1
         for sym in ETFS:
             lv = compute_levels(intra, sym, now, single)
+            lv.pop(futures_quote.NIGHT_AT)
             lv["prior_rth_close"] = next((r["base"] for r in out.get("rows") or []
                                           if r["symbol"] == sym), None)
             _etf_levels[sym] = lv

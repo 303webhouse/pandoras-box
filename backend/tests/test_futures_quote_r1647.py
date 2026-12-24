@@ -85,8 +85,8 @@ def test_while_the_bars_are_fresh_nothing_is_asked(monkeypatch):
 
 
 def test_when_they_stop_the_header_brings_every_future_up_to_date(monkeypatch):
-    now, head = _et(24, 3, 20), Header(101.0)
-    out, rows = _read(now, YF(_et(23, 23, 55), btc_end=_et(24, 3, 10)), head, monkeypatch)
+    now, head = _et(24, 0, 40), Header(101.0)
+    out, rows = _read(now, YF(_et(23, 23, 55), btc_end=_et(24, 0, 30)), head, monkeypatch)
     assert "BTC-USD" not in head.asked and len(head.asked) == len(FUTS) - 1 == out["quoted"]
     es = rows["ES=F"]
     assert (es["last"], es["pct"], es["spark"][-1]) == (101.0, 1.0, 1.0)
@@ -96,11 +96,11 @@ def test_when_they_stop_the_header_brings_every_future_up_to_date(monkeypatch):
 
 
 def test_between_half_hours_the_bars_are_not_asked_for_and_the_load_stays_the_same(monkeypatch):
-    yf, head = YF(_et(23, 23, 55), btc_end=_et(24, 3, 10)), Header(101.0)
-    _read(_et(24, 3, 20), yf, head, monkeypatch)
+    yf, head = YF(_et(23, 23, 55), btc_end=_et(24, 0, 30)), Header(101.0)
+    _read(_et(24, 0, 40), yf, head, monkeypatch)
     yf.calls.clear(), head.asked.clear()
     head.price = 98.0
-    out, rows = _read(_et(24, 3, 26), yf, head, monkeypatch)
+    out, rows = _read(_et(24, 0, 46), yf, head, monkeypatch)
     intraday = [c for c in yf.calls if len(c) > 1 or c[0] not in eh.ETFS][0]
     assert intraday == eh.ETFS and head.asked == FUTS                            # 4 + 11, the usual 15
     assert rows["ES=F"]["last"] == 98.0 and rows["BTC-USD"]["last"] == 98.0
@@ -110,7 +110,7 @@ def test_between_half_hours_the_bars_are_not_asked_for_and_the_load_stays_the_sa
     # half an hour after the bars were last asked for, they are asked for again
     yf.calls.clear()
     head.price = 99.0
-    out, rows = _read(_et(24, 3, 51), yf, head, monkeypatch)
+    out, rows = _read(_et(24, 1, 11), yf, head, monkeypatch)
     assert any("ES=F" in c for c in yf.calls)
     assert (rows["ES=F"]["last"], out["levels"]["ES=F"]["overnight_low"]) == (99.0, 98.0)
     assert out["levels"]["ES=F"]["overnight_high"] == 101.0                      # what was seen is kept

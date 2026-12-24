@@ -239,8 +239,10 @@ def test_no_bars_is_a_reason_never_a_zero():
 
 
 def test_fetch_holds_the_levels_for_the_route():
-    es = {_et(2026, 9, 28, 15, 55): (101.0, 99.0, 100.0), _et(2026, 9, 28, 18, 0): (102.0, 98.0, 100.0),
-          _et(2026, 9, 29, 10, 50): (104.0, 103.0, 104.0)}
+    es = {_et(2026, 9, 28, 15, 55): (101.0, 99.0, 100.0), _et(2026, 9, 29, 10, 50): (104.0, 103.0, 104.0)}
+    # a whole night: a range is served for no other (R-IV.1653(d))
+    es.update({_et(2026, 9, 28, 18, 0) + timedelta(minutes=30 * i): (100.5, 99.5, 100.0) for i in range(31)})
+    es[_et(2026, 9, 28, 18, 0)] = (102.0, 98.0, 100.0)
     yf = FakeYF(intra=_ohlc({"ES=F": es}))
     now = _et(2026, 9, 29, 11, 0).astimezone(timezone.utc)
     assert eh.levels_for("ES=F") is None
