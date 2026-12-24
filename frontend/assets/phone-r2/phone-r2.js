@@ -674,13 +674,14 @@
       + '<span class="r2-fmid">' + (bad ? '' : mid) + '</span><span class="r2-fval">' + right + '</span></div>';
   }
   function nightBar(r) {
-    var ks = ['night_low', 'night_high', 'y_low', 'y_high', 'close', 'last'];
-    var v = ks.map(function (k) { return num(r[k]); }).filter(function (x) { return x != null; });
-    if (v.length < 2) return '';
+    var yl = num(r.y_low), yh = num(r.y_high), nl = num(r.night_low), nh = num(r.night_high), c = num(r.close), n = num(r.last);
+    /* R-IV.1650(d): with neither yesterday's range nor the night's there is nothing to place a price
+       in, and a lone tick and dot at the two ends would read as a range. */
+    if ((yl == null || yh == null) && (nl == null || nh == null)) return '';
+    var v = [nl, nh, yl, yh, c, n].filter(function (x) { return x != null; });
     var lo = Math.min.apply(null, v), hi = Math.max.apply(null, v);
     if (hi <= lo) hi = lo + 1;
     var x = function (p) { return (p - lo) / (hi - lo) * 100; };
-    var yl = num(r.y_low), yh = num(r.y_high), nl = num(r.night_low), nh = num(r.night_high), c = num(r.close), n = num(r.last);
     return '<span class="r2-nbar" role="img" aria-label="range">'
       + (yl != null && yh != null ? abs('left:' + x(yl).toFixed(1) + '%;width:' + (x(yh) - x(yl)).toFixed(1) + '%;top:6px;height:4px;border-radius:2px;background:' + NAVY) : '')
       + (nl != null && nh != null ? abs('left:' + x(nl).toFixed(1) + '%;width:' + Math.max(x(nh) - x(nl), 1).toFixed(1) + '%;top:4px;height:8px;border-radius:2px;background:' + tone(r, TEAL) + '80') : '')

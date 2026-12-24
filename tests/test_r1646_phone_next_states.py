@@ -315,6 +315,20 @@ with sync_playwright() as p:
     check('(b)10 without dots there is no legend for them', '20 days vs SPY' not in ' '.join(text(pg, el('sectors') + ' .r2-hr')))
     ctx.close()
 
+    # R-IV.1650(d) an index row with neither range draws no bar; one range is enough for it
+    a = answers()
+    rows = a['screens']['futures']['indexes']['rows']
+    rows[1].update(night_low=None, night_high=None, y_low=None, y_high=None)
+    rows[2].update(night_low=None, night_high=None)
+    pg, ctx, errs = open_page(b, a)
+    swipe(pg, 'futures')
+    got = pg.evaluate("(s) => [...document.querySelectorAll(s)].slice(0, 4).map(n => [n.querySelectorAll('.r2-nbar').length, n.innerText.replace(/\\s+/g, ' ')])", el('futures') + ' .r2-frow')
+    check('R-IV.1650(d) with neither range an index row has no bar and keeps its name, change and price',
+          len(got) == 4 and got[1][0] == 0 and 'NQ' in got[1][1] and '0.70%' in got[1][1] and '99.30' in got[1][1], got)
+    check('R-IV.1650(d) one range is enough for the bar', [x[0] for x in got] == [1, 0, 1, 1], got)
+    check('R-IV.1650(d) no page error', not errs, errs)
+    ctx.close()
+
     # two reports on one day are one label; two dates that do not both fit are one, never cut
     a = answers()
     a['home']['next']['dates'] = [{'date': '2027-01-28', 'kind': 'report', 'label': 'GDP, PCE'}, {'date': '2026-12-24', 'kind': 'half_day', 'close_at': '2026-12-24T18:00:00+00:00'}]
