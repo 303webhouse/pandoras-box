@@ -118,7 +118,8 @@ with sync_playwright() as p:
         seen, errs = [], []
         pg = visit(ctx, q, seen, errs)
         check(name + ': the new look is shown, and no file of the look before it is fetched',
-              pg.evaluate(SHOWN) and not pg.evaluate(OLD_SHOWN) and len(set(phone_files(seen))) == 2 and not old_files(seen),
+              pg.evaluate(SHOWN) and not pg.evaluate(OLD_SHOWN) and not old_files(seen)
+              and {u.split('?')[0].rsplit('/', 1)[1] for u in phone_files(seen)} == {'phone-r2.css', 'phone-r2.js', 'orbit-latin.woff2'},
               [phone_files(seen), old_files(seen)])
         text = pg.evaluate(NEW_TEXT)
         check(name + ', every read failing: no figure anywhere on it (no digit at all)', not re.search(r'\d', text),

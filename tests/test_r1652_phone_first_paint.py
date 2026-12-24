@@ -158,7 +158,12 @@ with sync_playwright() as p:
         ctx, pg = open_page(b, q, silent=False, seen=seen)
         check(q + ': not held after the page has loaded', wait(pg, "() => document.readyState === 'complete' && !document.documentElement.classList.contains('pv2-wait')", 5000))
         check(q + ': the desktop styles apply', set(pg.evaluate(MEDIA)) == {'all'}, pg.evaluate(MEDIA))
-        check(q + ': nothing of the new look is asked for', not [u for _, u in seen if '/phone-r2/' in u or '/api/phone/home' in u])
+        # The look before this one reads Home itself, once, from its own script: never the head's early ask.
+        homes = [i for i, (_, u) in enumerate(seen) if '/api/phone/home' in u]
+        own = [i for i, (_, u) in enumerate(seen) if '/phone-v2/phone-v2.js' in u]
+        check(q + ': nothing of the new look is asked for', not [u for _, u in seen if '/phone-r2/' in u]
+              and (homes == [] if 'classic' in q else len(homes) <= 1 and all(i > own[0] for i in homes)), [homes, own])
+        check(q + ': the head asked for no first answer', pg.evaluate("() => window.pv2FirstHome === undefined"))
         close(ctx, pg)
 
     # 6. A wide window: as before.
