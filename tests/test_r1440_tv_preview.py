@@ -102,7 +102,7 @@ def page(b, w, h, q, mobile=False):
     ctx.route('**/stable_digest.md', lambda r: r.fulfill(status=404, body=''))
     ctx.route('https://www.youtube-nocookie.com/**', lambda r: r.fulfill(status=200, content_type='text/html', body=STUB))
     ctx.route('https://tv.youtube.com/**', lambda r: r.fulfill(status=200, content_type='text/html', body=STUB))
-    pg.goto(BASE + 'v2.html' + q, wait_until='domcontentloaded')
+    pg.goto(BASE + 'v2.html' + q + ('&' if q else '?') + 'wide=old', wait_until='domcontentloaded')
     pg.wait_for_timeout(3000)
     return pg, ctx, seen, errs
 

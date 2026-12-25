@@ -176,7 +176,7 @@ def page(b, old=False, w=1440, motion='no-preference'):
         def swap(name, ctype): return lambda r: r.fulfill(status=200, content_type=ctype, body=OLD[name])
         for n, ct in (('v2.js', 'application/javascript'), ('v2.css', 'text/css')):
             pg.route('**/%s*' % n, swap(n, ct))
-    pg.goto(BASE, wait_until='domcontentloaded'); pg.wait_for_timeout(2400)
+    pg.goto(BASE + '?wide=old', wait_until='domcontentloaded'); pg.wait_for_timeout(2400)
     return pg, ctx, errs
 
 CARD = """(tkr) => {

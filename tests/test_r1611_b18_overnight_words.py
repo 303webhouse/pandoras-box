@@ -108,7 +108,7 @@ def load(b, w, h, at, **state):
     pg = ctx.new_page()
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.goto(BASE + 'v2.html' + ('?phone=old' if w < 769 else ''), wait_until='domcontentloaded')      # the look before R-IV.1641(b)'s default
+    pg.goto(BASE + 'v2.html' + ('?phone=old' if w < 769 else '?wide=old'), wait_until='domcontentloaded')      # the look before R-IV.1641(b)'s default
     pg.wait_for_timeout(3000)
     return ctx, pg, errs
 

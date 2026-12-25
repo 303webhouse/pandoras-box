@@ -228,16 +228,16 @@ with sync_playwright() as p:
     check('?phone=old is for that visit only: the next plain visit is the new look', pg2.evaluate(SHOWN) and not pg2.evaluate(OLD_SHOWN))
     ctx.close()
 
-    # 2. Wider than 768px: nothing of the view loads.
+    # 2. Wider than 768px, the older desktop: nothing of the view loads. (The new look there: test_r1664_wide_page.py.)
     ctx = ctx_for(b, 1440, 900)
     seen = []
-    pg = visit(ctx, '', seen)
+    pg = visit(ctx, '?wide=old', seen)
     check('desktop: no phone file is fetched and no phone view', not phone_files(seen) and not old_files(seen)
           and not pg.evaluate(SHOWN) and not pg.evaluate(OLD_SHOWN), [phone_files(seen), old_files(seen)])
     ctx.close()
     ctx = ctx_for(b, 769, 900)
     seen = []
-    pg = visit(ctx, '', seen)
+    pg = visit(ctx, '?wide=old', seen)
     check('769px: nothing of the view loads', not phone_files(seen) and not old_files(seen), [phone_files(seen), old_files(seen)])
     ctx.close()
 
@@ -311,7 +311,7 @@ with sync_playwright() as p:
     # 1280px: nothing of the view, and no bar, even with ?phone=classic or a stored classic.
     ctx = ctx_for(b, 1280, 900)
     ctx.add_init_script("localStorage.setItem('pv2-view', 'classic');")
-    for q in ('', '?phone=classic', '?phone=peek', '?phone=old'):
+    for q in ('?wide=old', '?phone=classic', '?phone=peek', '?phone=old'):
         seen = []
         pg = visit(ctx, q, seen)
         check('1280px %r: no phone file, no phone view, no bar at the top or foot' % (q or 'plain'),

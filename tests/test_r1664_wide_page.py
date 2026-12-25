@@ -1,4 +1,4 @@
-"""R-IV.1664: the wide page (/app?wide=next), everything the phone shows on one screen.
+"""R-IV.1664, R-IV.1667: the wide page (/app on a wide window), everything the phone shows on one screen.
 
 Run:  python tests/test_r1664_wide_page.py
 
@@ -61,7 +61,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         pass
 
     def translate_path(self, p):
-        return os.path.join(ROOT, p.split('?')[0].lstrip('/') or 'v2.html')
+        path = p.split('?')[0].lstrip('/')
+        return os.path.join(ROOT, 'v2.html' if path in ('', 'app') else path)      # as production serves /app
 
 
 srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
@@ -98,13 +99,15 @@ def words(pg, sel):
     return pg.evaluate("(s) => [...document.querySelectorAll(s)].map(n => n.innerText).join(' ').replace(/\\s+/g, ' ').trim()", sel)
 
 
-def open_page(b, q='?wide=next', width=1920, height=1100, wait='.r2b-row'):
-    ctx = b.new_context(viewport={'width': width, 'height': height}, timezone_id='America/Denver')
+def open_page(b, q='', width=1920, height=1100, wait='.r2b-row', block=None, **more):
+    ctx = b.new_context(viewport={'width': width, 'height': height}, timezone_id='America/Denver', **more)
     pg = ctx.new_page()
     errs, files = [], []
     pg.on('pageerror', lambda e: errs.append(str(e)) if 'GridStack' not in str(e) else None)
     pg.on('request', lambda r: files.append(r.url.split('/')[-1].split('?')[0]) if '/assets/phone-r2/' in r.url else None)
     pg.route('**/api/**', route)
+    if block:
+        pg.route(block, lambda r: r.abort())
     SERVED['asked'] = []
     pg.goto(BASE + q, wait_until='domcontentloaded')
     if wait:
@@ -165,7 +168,7 @@ with sync_playwright() as p:
     ctx.close()
 
     # ── the phone says the same ──
-    pg, ctx, errs, files = open_page(b, q='', width=360, height=740, wait='#r2 .r2-screen')
+    pg, ctx, errs, files = open_page(b, width=360, height=740, wait='#r2 .r2-screen')
     said = {}
     for i, s in enumerate(SCREENS, 1):
         pg.evaluate('(i) => { const t = document.querySelector(".r2-track"); t.scrollTo({left: i * t.clientWidth, behavior: "instant"}); }', i)
@@ -193,16 +196,62 @@ with sync_playwright() as p:
     ctx.close()
     SERVED['book'] = 200
 
-    # ── every other address is as it was ──
-    pg, ctx, errs, files = open_page(b, q='', wait='.v2-page')
-    pg.wait_for_timeout(1200)
-    check('a plain wide window is the desktop as before, and fetches nothing of this look',
-          not files and pg.evaluate("() => [!!document.querySelector('#r2'), !!window.r2draw, getComputedStyle(document.querySelector('.v2-page')).display !== 'none']") == [False, False, True], files)
+    # ── the older desktop is one click away, and its own addresses still open it ──
+    OLDER = "() => [!!document.querySelector('#r2'), !!window.r2draw, getComputedStyle(document.querySelector('.v2-page')).display !== 'none', getComputedStyle(document.querySelector('.v2-topbar')).display !== 'none']"
+    for q in ('?wide=old', '?phone=classic', '?phone=old', '#positions'):
+        pg, ctx, errs, files = open_page(b, q=q, wait='.v2-page')
+        pg.wait_for_timeout(1200)
+        check('%s is the older desktop, and fetches nothing of this look' % q, not files and pg.evaluate(OLDER) == [False, False, True, True], (files, pg.evaluate(OLDER)))
+        if q == '?wide=old':
+            check('it leads back to the new look', pg.evaluate("() => [...document.querySelectorAll('.v2-topbar a')].map(a => a.getAttribute('href') + ' ' + a.textContent)")[0] == '/app New look \u2192')
+        ctx.close()
+    pg, ctx, errs, files = open_page(b)
+    check('CLASSIC is in the header', pg.evaluate("() => [...document.querySelectorAll('.r2w-decks a')].map(a => a.textContent + ' ' + a.getAttribute('href'))")
+          == ['AGORA /app', 'STATER /app/stater', 'ABACUS /app/analytics', 'CLASSIC /app?wide=old'])
+
+    # ── the window's width decides which page it is ──
+    pg.set_viewport_size({'width': 600, 'height': 900})
+    pg.wait_for_selector('#r2 .r2-track', timeout=15000)
+    check('made narrow, it is the phone', pg.evaluate("() => [!!document.querySelector('.r2-desk'), document.documentElement.classList.contains('r2w-on')]") == [False, False])
+    pg.set_viewport_size({'width': 1920, 'height': 1100})
+    pg.wait_for_selector('.r2-desk .r2b-row', timeout=15000)
+    check('made wide again, it is the wide page', pg.evaluate("() => [!!document.querySelector('.r2-track'), document.documentElement.classList.contains('r2w-on')]") == [False, True])
+    check('no page error on the way', not errs, errs)
     ctx.close()
-    pg, ctx, errs, files = open_page(b, width=360, height=740, wait='#r2 .r2-screen')
-    check('on a phone the word changes nothing', pg.evaluate("() => [!!document.querySelector('.r2-desk'), document.documentElement.classList.contains('r2w-on'), !!document.querySelector('.r2-track')]") == [False, False, True]
-          and not [f for f in files if f.startswith('desk-')], files)
+
+    # ── a phone on its side is still a phone ──
+    pg, ctx, errs, files = open_page(b, width=360, height=780, wait='#r2 .r2-screen', is_mobile=True, has_touch=True, screen={'width': 360, 'height': 780})
+    pg.evaluate("() => { window.__same = 1; }")
+    pg.set_viewport_size({'width': 780, 'height': 360})
+    pg.wait_for_timeout(1500)
+    check('a phone turned on its side keeps its page', pg.evaluate("() => [window.__same, window.pv2New, document.documentElement.classList.contains('r2w-on')]") == [1, False, False], pg.evaluate("() => [window.__same, window.pv2New]"))
+    pg.set_viewport_size({'width': 360, 'height': 780})
+    pg.wait_for_timeout(600)
+    check('and upright again it is where it was', pg.evaluate("() => [window.__same, getComputedStyle(document.querySelector('#r2')).display]") == [1, 'flex'] and not [f for f in files if f.startswith('desk-')], files)
     ctx.close()
+    pg, ctx, errs, files = open_page(b, width=1100, height=820, is_mobile=True, has_touch=True, screen={'width': 1100, 'height': 820})
+    check('a tablet on its side gets the wide page', pg.evaluate("() => document.documentElement.classList.contains('r2w-on')"))
+    ctx.close()
+
+    # ── without BOOK's file its column says so, and leads to the older panel ──
+    pg, ctx, errs, files = open_page(b, wait='.r2w-strip .r2-tile', block='**/phone-r2-book.js*')
+    pg.wait_for_selector('[data-w-old]', timeout=14000)
+    check('no BOOK file: "no reading" and a way to the older panel', words(pg, '[data-w="book"] .r2w-body') == 'BOOK no reading POSITIONS', words(pg, '[data-w="book"] .r2w-body'))
+    pg.click('[data-w-old]')
+    pg.wait_for_function("() => !!document.querySelector('.pp-panel.open')", timeout=12000)
+    check('and that way opens it', pg.evaluate('() => location.hash') == '#positions')
+    ctx.close()
+
+    # ── when it cannot load, the older desktop comes by itself ──
+    for f in ('phone-r2.css', 'phone-r2.js', 'desk-r2.js'):
+        pg, ctx, errs, files = open_page(b, wait=None, block='**/' + f + '*')
+        try:
+            pg.wait_for_url('**wide=old', timeout=14000)
+            pg.wait_for_selector('.v2-page', timeout=8000)
+        except Exception as e:
+            say(str(e)[:200])
+        check('without %s: the older desktop' % f, 'wide=old' in pg.url and pg.evaluate(OLDER)[2:] == [True, True], pg.url)
+        ctx.close()
     b.close()
 
 srv.shutdown()

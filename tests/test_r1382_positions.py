@@ -163,7 +163,7 @@ def page(b, w, h, q='', hashpart=''):
     pg.on('pageerror', own)
     pg.route('**/api/**', route)
     pg.route('**/stable_digest.md', lambda r: r.fulfill(status=404, body=''))
-    pg.goto(BASE + 'v2.html' + q + hashpart, wait_until='domcontentloaded')
+    pg.goto(BASE + 'v2.html' + q + ('&' if q else '?') + 'wide=old' + hashpart, wait_until='domcontentloaded')
     pg.wait_for_timeout(2600)
     return pg, ctx, errs
 

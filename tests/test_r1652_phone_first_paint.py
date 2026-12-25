@@ -166,9 +166,9 @@ with sync_playwright() as p:
         check(q + ': the head asked for no first answer', pg.evaluate("() => window.pv2FirstHome === undefined"))
         close(ctx, pg)
 
-    # 6. A wide window: as before.
+    # 6. A wide window, the older desktop: as before.
     seen = []
-    ctx, pg = open_page(b, '', w=1440, h=900, silent=False, seen=seen)
+    ctx, pg = open_page(b, '?wide=old', w=1440, h=900, silent=False, seen=seen)
     pg.wait_for_load_state('domcontentloaded')
     check('wide: the desktop styles apply and nothing is held', set(pg.evaluate(MEDIA)) == {'all'} and not pg.evaluate(UNDER))
     pg.wait_for_timeout(1500)

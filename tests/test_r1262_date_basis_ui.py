@@ -222,7 +222,7 @@ with sync_playwright() as p:
     # layouts live on only under ?clean=off / ?pos=v1 until 2026-11-06. The RULES are unchanged, so
     # each check now reads the screen Nick actually sees. They went red when #78 and #80 shipped
     # and nobody here ran this file; R-IV.1437(c)1 now requires all five root scripts before a push.
-    pg, ctx, errs, assets = open_page(b, 'v2.html')
+    pg, ctx, errs, assets = open_page(b, 'v2.html?wide=old')
     rows = pg.evaluate("""() => [...document.querySelectorAll('#bookStrip .bk-acct:not(.bk-cash)')].map((r) => ({
         name: ((r.querySelector('.bk-an b') || {}).textContent || '').trim(),
         val: ((r.querySelector('.bk-av') || {}).textContent || '').trim(),

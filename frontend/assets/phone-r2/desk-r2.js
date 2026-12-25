@@ -4,7 +4,7 @@
  * the same answers (/api/phone/home, /api/phone/screen/<name>, /api/phone/book), so the phone and the desktop
  * cannot say two different things. This file only puts the cards in columns and asks for the answers.
  *
- * Only at /app?wide=next until Nick has approved the drawing. The older desktop underneath is held back
+ * /app on a window wider than 768px; /app?wide=old is the older desktop. That one, underneath, is held back
  * (v2.html's pv2PhoneHeld), as it is under the phone, and starts when BOOK's older panel is opened.
  */
 (function () {
@@ -29,8 +29,8 @@
 
   function shell() {
     return '<header class="r2-top"><button type="button" class="r2-brand" data-w-top aria-label="PANDORA">PANDORA</button>'
-      + '<nav class="r2w-decks" aria-label="AGORA STATER ABACUS"><a class="r2-deck m" href="/app?wide=next" aria-current="page">AGORA</a><a class="r2-deck m" href="/app/stater">STATER</a>'
-      + '<a class="r2-deck m" href="/app/analytics">ABACUS</a></nav><span class="r2-grow"></span>'
+      + '<nav class="r2w-decks" aria-label="AGORA STATER ABACUS CLASSIC"><a class="r2-deck m" href="/app" aria-current="page">AGORA</a><a class="r2-deck m" href="/app/stater">STATER</a>'
+      + '<a class="r2-deck m" href="/app/analytics">ABACUS</a><a class="r2-deck m" href="/app?wide=old">CLASSIC</a></nav><span class="r2-grow"></span>'
       + '<span class="r2-pill-s m" hidden></span><span class="r2-breaker m" hidden>BREAKER</span><span class="r2-age"><i class="r2-dot"></i><span class="r2-agew m"></span></span>'
       + '<button type="button" class="r2-q" data-r2-key aria-label="?"><span class="m">?</span></button></header>'
       + '<div class="r2w-alarm" hidden></div><div class="r2w-strip"></div><main class="r2w-cols"></main><div class="r2w-key" hidden></div>';
@@ -130,12 +130,17 @@
       if (e.target.closest('[data-w-top]')) window.scrollTo(0, 0);
       else if (e.target.closest('[data-r2-key]')) { if (key.hidden) openKey(); else closeKey(); }
       else if (e.target.closest('[data-r2-close]')) closeKey();
+      else if (e.target.closest('[data-w-old]')) location.hash = '#positions';
     });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !key.hidden) closeKey(); });
     window.addEventListener('resize', function () { arrange(); D.fitWords(strip); });
     if (document.fonts && document.fonts.load) document.fonts.load("20px 'Orbit'").then(function () { D.fitWords(strip); }, function () {});
     D.book({ root: function () { return root; }, column: function () { return section('book').querySelector('.r2w-body'); }, closeKey: closeKey });
-    if (!window.r2BookFiles) put('book', []);
+    /* BOOK's file did not come: the column says so and leads to the older panel. A late one still draws over it. */
+    setTimeout(function () {
+      if (!window.r2Book) put('book', cardsOf('<section class="r2-card"><span class="r2-hd"><span class="r2-lb">BOOK</span><span class="r2-hr" style="color:#f5a524">no reading</span></span></section>'
+        + '<button type="button" class="r2b-more m" data-w-old>POSITIONS</button>'));
+    }, 9000);
     setInterval(readHome, D.HOME_MS);
     setInterval(function () { NAMES.forEach(readScreen); }, 15000);
     setInterval(function () { if (!asleep()) D.header(root, D.live.home, true); }, 5000);
