@@ -3,7 +3,8 @@
 Every position here is made up. The database is a small stand-in that keeps what the job writes.
 """
 import asyncio
-from datetime import date, datetime, timedelta, timezone
+import re
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -46,9 +47,16 @@ class DB:
         return [dict(r) for r in self.rows.values()]
 
     async def fetchrow(self, sql, *a):
-        assert sql == rec.INSERT
         if self.broken:
             raise OSError("no database")
+        if sql == rec.REPLACE:
+            assert "WHERE position_id = $1 AND replaced_by IS NULL AND verdict <> 'CLOSED_BEFORE_CUT'" in sql
+            row = self.verdicts.get(a[0])
+            if row is None or row.get("replaced_by") or row["verdict"] == "CLOSED_BEFORE_CUT":
+                return None
+            row.update(replaced_by="CLOSED_BEFORE_CUT", replaced_at=datetime.now(timezone.utc), replaced_reason=a[1])
+            return row
+        assert sql == rec.INSERT
         row = dict(zip(rec.COLS, a), decided_at=datetime.now(timezone.utc))
         if row["position_id"] in self.verdicts:
             return None
@@ -67,7 +75,7 @@ def position(pid="P1", **over):
     r = {"position_id": pid, "ticker": "AAA", "bucket": "B2", "status": "OPEN", "entry_date": ENTRY, "expiry": date(2027, 3, 19),
          "unrealized_pnl": None, "entry_price": 1.00, "quantity": 2, "structure": "long_put", "orientation_at_entry": None,
          "long_strike": 50, "short_strike": None, "b2_cut_alerted_at": None, "cut_status": None, "created_at": ENTRY,
-         "last_sold": None, "realized_pnl": 0}
+         "last_sold": None, "sold_per_broker": None, "realized_pnl": 0}
     r.update(over)
     return r
 
@@ -209,6 +217,100 @@ def test_nothing_else_is_called_closed_before_its_cut(why, over):
     assert b2.closed_before_cut(r) is True                                  # on the cut day itself, before the close
 
 
+# ── the one replacement (R-IV.1666(c)) ───────────────────────────────────────────────────────
+
+def imported(db, sold=date(2027, 1, 6), broker=True, held=0, **over):
+    """What the job sees after an import: the lots are there, and with them the day of the last sale."""
+    db.held["P1"] = held
+    db.rows["P1"].update(status="CLOSED" if held == 0 else "OPEN", last_sold=sold, sold_per_broker=broker, **over)
+
+
+def test_the_brokers_sale_from_before_the_day_of_the_cut_takes_the_verdicts_place(world):
+    db = DB(position())
+    world["run"](db, 7, mark=0.9)
+    imported(db)                                                            # weeks later: sold on Wednesday
+    world["run"](db, 25)
+    got = asyncio.run(rec.stored(db, ["P1"]))["P1"]
+    assert got["verdict"] == "CLOSED_BEFORE_CUT" and "sold out on 2027-01-06" in got["reason"]
+
+
+@pytest.mark.parametrize("why, over", [
+    ("on the day of the cut", {"sold": CUT}), ("after it", {"sold": date(2027, 1, 8)}), ("no trade date", {"sold": None}),
+    ("typed in, not the broker's", {"broker": False}), ("nobody can say whose sale it is", {"broker": None}),
+    ("something is still held", {"held": 1}), ("what is held is unknown", {"held": None}),
+    ("the import moved the entry back, and with it the cut", {"entry_date": datetime(2026, 12, 30, 10, tzinfo=ET)}),
+    ("the entry is unreadable now", {"entry_date": None})])
+def test_nothing_else_takes_a_verdicts_place(world, why, over):
+    db = DB(position())
+    world["run"](db, 7, mark=0.9)
+    imported(db, **over)
+    world["run"](db, 25)
+    assert asyncio.run(rec.stored(db, ["P1"]))["P1"]["verdict"] == "NOT_PROFITABLE" and db.verdicts["P1"].get("replaced_by") is None, why
+
+
+def test_a_row_gives_way_once_and_for_good(world):
+    db = DB(position())
+    world["run"](db, 7, mark=0.9)
+    imported(db)
+    world["run"](db, 25)
+    once = dict(db.verdicts["P1"])
+    imported(db, sold=date(2027, 1, 5))                                     # another import, another day
+    world["run"](db, 26)
+    imported(db, held=2, broker=None, sold=None)                            # even if the row should open again
+    assert world["run"](db, 27, mark=0.1)["by_verdict"] == {"CLOSED_BEFORE_CUT": 1}
+    assert db.verdicts["P1"] == once and world["reads"] == 1
+    db = DB(position(held=0, status="CLOSED", last_sold=date(2027, 1, 5), sold_per_broker=True))
+    world["run"](db, 25)
+    world["run"](db, 26)                                                    # decided as closed at first sight: nothing to replace
+    assert db.verdicts["P1"].get("replaced_by") is None and db.verdicts["P1"]["verdict"] == "CLOSED_BEFORE_CUT"
+
+
+def test_the_first_verdict_stays_whole_beside_it_and_the_replacement_is_served(world):
+    db = DB(position())
+    world["run"](db, 7, mark=0.9)
+    first = {k: v for k, v in db.verdicts["P1"].items()}
+    imported(db)
+    world["run"](db, 25)
+    row = db.verdicts["P1"]
+    assert {k: row[k] for k in first} == first and row["verdict"] == "NOT_PROFITABLE" and str(row["mark"]) == "0.9"
+    got = asyncio.run(rec.stored(db, ["P1"]))["P1"]
+    assert got["decided_at"] == row["replaced_at"] and got.get("mark") is None
+    assert got["first"]["verdict"] == "NOT_PROFITABLE" and got["first"]["decided_at"] == first["decided_at"] and got["first"]["mark_as_of"] == at(7)
+    assert rec.words(got, None) == {"cut_status": "CLOSED_BEFORE_CUT", "cut_verdict": "CLOSED_BEFORE_CUT",
+                                    "cut_decided_at": row["replaced_at"].isoformat()}
+
+
+@pytest.mark.parametrize("push_works", [True, False])
+def test_the_replacement_sends_nothing_and_recalls_nothing(world, push_works):
+    db = DB(position())
+    world["push_works"] = push_works
+    world["run"](db, 7, mark=0.9)
+    alerted = db.rows["P1"]["b2_cut_alerted_at"]
+    assert len(world["pushes"]) == 1 and bool(alerted) is push_works
+    world["push_works"] = True
+    imported(db)
+    for day in (25, 26):
+        assert world["run"](db, day)["fired"] == 0
+    assert len(world["pushes"]) == 1 and db.rows["P1"]["b2_cut_alerted_at"] == alerted
+
+
+def test_a_replacement_that_could_not_be_written_is_tried_again(world):
+    db = DB(position())
+    world["run"](db, 7, mark=0.9)
+    imported(db)
+    db.broken = True
+    assert world["run"](db, 25)["fired"] == 0 and db.verdicts["P1"].get("replaced_by") is None
+    db.broken = False
+    world["run"](db, 26)
+    assert db.verdicts["P1"]["replaced_by"] == "CLOSED_BEFORE_CUT"
+
+
+def test_a_broker_lot_is_one_with_the_brokers_reference_and_not_a_typed_one():
+    sql = " ".join(job.SELECT_SQL.split())
+    assert ("(SELECT BOOL_AND(l.broker_ref IS NOT NULL AND l.provenance IN ('IMPORTED', 'BROKER_VERIFIED')) "
+            "FROM position_lot_closures c LEFT JOIN position_lots l ON l.id = c.disposal_lot_id") in sql
+
+
 # ── what is served ───────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("verdict, word", [("PROFITABLE", "PASSED"), ("NOT_PROFITABLE", "TRIGGERED"),
@@ -243,7 +345,7 @@ def test_the_positions_carry_it_and_do_not_fail_for_it():
     assert rows[0]["cut_status"] == "PASSED" and rows[0]["cut_verdict"] is None
 
 
-def test_only_a_final_verdict_can_be_stored_and_nothing_can_change_one():
+def test_only_a_final_verdict_can_be_stored_and_nothing_can_write_over_one():
     for word in ("NOT_YET", "UNDETERMINED", "NOT_EVALUABLE", "CUT_SESSION_PRECEDES_DEPLOY"):
         with pytest.raises(ValueError):
             asyncio.run(rec.store(None, {"position_id": "P1", "verdict": word}))
@@ -253,8 +355,11 @@ def test_only_a_final_verdict_can_be_stored_and_nothing_can_change_one():
         for name in os.listdir(os.path.join(here, folder)):
             if name.endswith(".py"):
                 src = open(os.path.join(here, folder, name), encoding="utf-8").read()
-                assert "UPDATE b2_cut_verdicts" not in src and "DELETE FROM b2_cut_verdicts" not in src, name
+                allowed = 1 if name == "b2_cut_record.py" else 0
+                assert src.count("UPDATE b2_cut_verdicts") == allowed and "DELETE FROM b2_cut_verdicts" not in src, name
     assert "DO NOTHING" in rec.INSERT
+    changed = re.findall(r"(\w+) = ", rec.REPLACE.split(" SET ")[1].split(" WHERE ")[0])
+    assert changed == ["replaced_by", "replaced_at", "replaced_reason"]       # and no column of the first verdict
 
 
 def test_the_record_route_serves_the_mark_the_verdict_was_taken_on(client, monkeypatch):
@@ -266,7 +371,7 @@ def test_the_record_route_serves_the_mark_the_verdict_was_taken_on(client, monke
     db.verdicts["P1"] = dict(zip(rec.COLS, ("P1", "PROFITABLE", CUT, 100, 100, 1.5, at(7), "ok", None, "above zero")), decided_at=at(7))
 
     async def fetch(sql, *a):
-        return [db.verdicts["P1"]] if sql == rec.SELECT else [dict(db.rows["P1"])]
+        return [dict(db.verdicts["P1"])] if sql == rec.SELECT else [dict(db.rows["P1"])]
     db.fetch = fetch
 
     async def pool():
@@ -279,6 +384,14 @@ def test_the_record_route_serves_the_mark_the_verdict_was_taken_on(client, monke
     monkeypatch.setattr(route, "get_postgres_client", pool)
     monkeypatch.setattr(open_quantity, "stamp_open_quantity", stamp)
     assert client.get("/api/b2-cut/record").status_code == 401
-    got = client.get("/api/b2-cut/record", headers={"X-API-Key": os.getenv("PIVOT_API_KEY") or ""}).json()["rows"][0]
+    key = {"X-API-Key": os.getenv("PIVOT_API_KEY") or ""}
+    got = client.get("/api/b2-cut/record", headers=key).json()["rows"][0]
     assert got["mark"] == "1.5" and got["mark_as_of"]["exchange_session"] == "2027-01-07"
     assert got["cut_status"] == "PASSED" and got["cut_verdict"] == "PROFITABLE" and got["verdict"]["cut_pnl"] == "100"
+    assert got["first_verdict"] is None
+    db.verdicts["P1"].update(replaced_by="CLOSED_BEFORE_CUT", replaced_at=at(25), replaced_reason="sold out on Wednesday")
+    got = client.get("/api/b2-cut/record", headers=key).json()["rows"][0]
+    assert got["cut_status"] == got["cut_verdict"] == got["verdict"]["verdict"] == "CLOSED_BEFORE_CUT" and got["verdict"]["cut_pnl"] is None
+    assert got["verdict"]["decided_at"]["exchange_session"] == "2027-01-25" and got["mark"] == "1.5"
+    assert got["first_verdict"]["verdict"] == "PROFITABLE" and got["first_verdict"]["mark"] == "1.5"
+    assert got["first_verdict"]["decided_at"]["exchange_session"] == "2027-01-07" and got["first_verdict"]["cut_pnl"] == "100"

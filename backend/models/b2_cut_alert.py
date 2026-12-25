@@ -648,6 +648,22 @@ def closed_before_cut(row: Dict[str, Any]) -> bool:
     return last <= cut
 
 
+def broker_sold_before_cut(row: Dict[str, Any], decided_for: Any) -> bool:
+    """May CLOSED_BEFORE_CUT take the place of a verdict that was already given (R-IV.1666(c)1)?
+
+    Only on the broker's word: nothing is held any more, EVERY sale is a lot of the broker's own
+    (`sold_per_broker`), and the last one was traded on a day BEFORE the day of the cut. Not on it: on the
+    day itself the first verdict may be right. The day of the cut is the one the verdict was given for and the
+    one the row's entry date gives today, because an import can correct the entry; before both, or not at all."""
+    held, last = _decimal(row.get("open_quantity")), _as_date(row.get("last_sold"))
+    cuts = (_as_date(decided_for), cut_session(row.get("entry_date")))
+    if (row.get("bucket") or "").strip().upper() != BUCKET or row.get("sold_per_broker") is not True:
+        return False
+    if held is None or held != 0 or last is None or None in cuts:
+        return False
+    return last < min(cuts)
+
+
 def session_date_et(now: Optional[datetime] = None) -> date:
     """Today's session date in Eastern time. The expiry guard needs a DAY, not an instant.
 

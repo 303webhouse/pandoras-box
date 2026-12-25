@@ -90,6 +90,15 @@ def _stamp(ts: Any) -> Optional[Dict[str, Any]]:
             "exchange_session": et.date().isoformat()}
 
 
+def _verdict(rec: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not rec:
+        return None
+    text = lambda v: None if v is None else str(v)                                   # noqa: E731
+    return {"verdict": rec["verdict"], "reason": rec.get("reason"), "decided_at": _stamp(rec.get("decided_at")),
+            "cut_pnl": text(rec.get("cut_pnl")), "total_pnl": text(rec.get("total_pnl")), "mark": text(rec.get("mark")),
+            "mark_as_of": _stamp(rec.get("mark_as_of"))}
+
+
 @router.get("/record")
 async def record(
     ticker: Optional[str] = Query(None, description="one ticker, or all B2 rows"),
@@ -115,7 +124,8 @@ async def record(
     for r in rows:
         cut = cut_session(r.get("entry_date"))
         rec = records.get(r["position_id"])
-        gated = r if rec is None or rec.get("mark_as_of") is None else rec
+        first = (rec or {}).get("first")                    # R-IV.1666(c)3: the one that was replaced
+        gated = next((x for x in (first, rec) if x and x.get("mark_as_of") is not None), r)
         out.append({
             "position_id": r["position_id"],
             "ticker": r["ticker"],
@@ -134,10 +144,8 @@ async def record(
             "b2_cut_alerted_at": _stamp(r.get("b2_cut_alerted_at")),
             # The verdict, once: the readers' word, the job's own, and what it was taken on.
             **words(rec, r.get("cut_status")),
-            "verdict": None if rec is None else {
-                "verdict": rec["verdict"], "reason": rec.get("reason"), "decided_at": _stamp(rec.get("decided_at")),
-                "cut_pnl": str(rec["cut_pnl"]) if rec.get("cut_pnl") is not None else None,
-                "total_pnl": str(rec["total_pnl"]) if rec.get("total_pnl") is not None else None},
+            "verdict": _verdict(rec),
+            "first_verdict": _verdict(first),
             # Reported beside the mark and consulted for no verdict (TA-161).
             "unrealized_pnl": (str(r["unrealized_pnl"])
                                if r.get("unrealized_pnl") is not None else None),

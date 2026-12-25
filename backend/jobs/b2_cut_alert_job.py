@@ -23,7 +23,8 @@ any execution path, and this file only ever writes the flag column.
 **IT DECIDES ONCE (R-IV.1665(e)2).** The first final verdict of a row is stored with its gated mark
 (services/b2_cut_record.py) and the row is not judged again: no new mark is read for it and nothing is
 written over the old one. The alert follows the STORED verdict, so a failed push is sent again without
-a new judgement, and a verdict that could not be stored is not alerted on.
+a new judgement, and a verdict that could not be stored is not alerted on. One thing may take a verdict's
+place, once: the broker's own sale from a day before the cut (R-IV.1666(c)). It alerts nobody.
 """
 from __future__ import annotations
 
@@ -105,6 +106,11 @@ SELECT p.position_id,
        p.created_at,
        (SELECT MAX(c.trade_date) FROM position_lot_closures c
          WHERE c.position_id = p.position_id)                       AS last_sold,
+       -- R-IV.1666(c)1: is every sale a lot out of the broker's own record? A sale that was typed in
+       -- carries no reference, or keeps PRINCIPAL_REPORTED when the import finds it.
+       (SELECT BOOL_AND(l.broker_ref IS NOT NULL AND l.provenance IN ('IMPORTED', 'BROKER_VERIFIED'))
+          FROM position_lot_closures c LEFT JOIN position_lots l ON l.id = c.disposal_lot_id
+         WHERE c.position_id = p.position_id)                       AS sold_per_broker,
        COALESCE((SELECT SUM(c.realized) FROM position_lot_closures c
                   WHERE c.position_id = p.position_id), 0)          AS realized_pnl
   FROM unified_positions p
@@ -272,10 +278,24 @@ async def _keep(pool, verdict: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
 
+async def _replace(pool, row: Dict[str, Any], record: Dict[str, Any]) -> None:
+    """The broker sold it before the cut: say so in the first verdict's place. A failed write is tried again
+    by the next pass."""
+    from services.b2_cut_record import replace_closed_before_cut
+    reason = "the broker's record has it sold out on %s, before the day of the cut (%s)" % (row.get("last_sold"), record.get("cut_session"))
+    try:
+        async with pool.acquire() as conn:
+            if await replace_closed_before_cut(conn, row["position_id"], reason):
+                logger.info("[b2.cut_alert] %s: %s gives way to CLOSED_BEFORE_CUT", row["position_id"], record["verdict"])
+    except Exception as exc:                                        # noqa: BLE001
+        logger.error("[b2.cut_alert] the verdict of %s could not be replaced: %s", row["position_id"], type(exc).__name__)
+
+
 async def evaluate(now: Optional[datetime] = None, *, pool=None) -> List[Dict[str, Any]]:
     """Every open B2 row's verdict: the stored one where there is one, else today's judgement. NEVER
     RAISES. Writes the mark it reads and each final verdict, once."""
-    from models.b2_cut_alert import CLOSED_BEFORE_CUT, closed_before_cut, cut_session, decide, is_in_scope
+    from models.b2_cut_alert import (CLOSED_BEFORE_CUT, broker_sold_before_cut, closed_before_cut, cut_session, decide,
+                                     is_in_scope)
     from services import b2_cut_record
 
     now = now or datetime.now(ET)
@@ -303,6 +323,9 @@ async def evaluate(now: Optional[datetime] = None, *, pool=None) -> List[Dict[st
             cut = cut_session(row.get("entry_date"))
             await _keep(pool, {"position_id": row["position_id"], "verdict": CLOSED_BEFORE_CUT, "cut_session": cut,
                                "reason": "sold out on %s, before the cut at the close of %s" % (row.get("last_sold"), cut)})
+            continue
+        if record is not None and record["verdict"] != CLOSED_BEFORE_CUT and broker_sold_before_cut(row, record.get("cut_session")):
+            await _replace(pool, row, record)
             continue
         if not is_in_scope(row):
             continue
