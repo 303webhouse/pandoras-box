@@ -60,6 +60,10 @@ STARTUP_FILES = (
     os.path.join("jobs", "iv_snapshot.py"),
     os.path.join("stable_engine", "phone_calls_daily.py"),
     os.path.join("jobs", "book_daily_job.py"),              # R-IV.1662: BOOK's nightly closes
+    # R-IV.1674: the usual move after a report, his plan, the rare alarms. Their DDL runs in main.py's boot block.
+    os.path.join("jobs", "report_moves_job.py"),
+    os.path.join("models", "phone_plan.py"),
+    os.path.join("stable_engine", "rare_moves.py"),
 )
 
 #: Read paths: the surfaces a consumer reaches. `api` is included because R-IV.1052(b) names

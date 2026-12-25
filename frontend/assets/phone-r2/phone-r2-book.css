@@ -88,3 +88,9 @@
 #r2 .r2b-line { height: 47px; }
 #r2 .r2b-line u { position: absolute; left: 4%; right: 4%; top: 22px; height: 2px; background: #223258; }
 #r2 .r2b-line i { position: absolute; top: 18px; width: 10px; height: 10px; border-radius: 50%; }
+/* His plan: a ruler of SPY from the lowest buying level to now. */
+#r2 .r2b-plan { gap: 9px; }
+#r2 .r2b-ruler { position: relative; height: 50px; display: block; }
+#r2 .r2b-ruler > .m { position: absolute; top: 22px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 11px; color: #8b98ad; white-space: nowrap; }
+#r2 .r2b-ruler > .m b { font-weight: 400; font-size: 12px; color: #e2e8f0; }
+#r2 .r2b-plan .r2b-small { background: #0e1730; }

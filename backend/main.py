@@ -425,7 +425,11 @@ async def lifespan(app: FastAPI):
                 from stable_engine.phone_calls_daily import ADD_MARKUP as _PCD_MARKUP
                 from stable_engine.phone_calls_daily import DDL as _PCD_DDL
                 from jobs.book_daily_job import DDL as _BD_DDL     # R-IV.1662: BOOK reads it
-                for _ph_sql in (_IV_DDL, _PCD_DDL, _PCD_MARKUP, _BD_DDL):
+                # R-IV.1674: NEXT and BOOK read the first, BOOK the second, the alarm the third.
+                from jobs.report_moves_job import DDL as _RM_DDL
+                from models.phone_plan import DDL as _PP_DDL
+                from stable_engine.rare_moves import DDL as _RA_DDL
+                for _ph_sql in (_IV_DDL, _PCD_DDL, _PCD_MARKUP, _BD_DDL, _RM_DDL, _PP_DDL, _RA_DDL):
                     await conn.execute(_ph_sql)
             except Exception as _ph_ddl_err:
                 logger.warning("phone VOL tables migration failed: %s: %s",
@@ -1638,6 +1642,7 @@ async def lifespan(app: FastAPI):
         import pytz
         from datetime import datetime as dt_cls
         from jobs.chronos_ingest import run_chronos_earnings_ingest, nightly_due
+        from jobs.report_moves_job import run as run_report_moves    # R-IV.1674, after each ingest
 
         tz = pytz.timezone("America/New_York")
         await asyncio.sleep(60)  # 1 min startup delay
@@ -1649,6 +1654,7 @@ async def lifespan(app: FastAPI):
             et = dt_cls.now(tz)
             if nightly_due(et, None):
                 last_nightly = et.date()                 # a deploy after 20:15 is tonight's run
+            await run_report_moves()
         except Exception as e:
             logger.warning("Chronos earnings startup run error: %s", e)
 
@@ -1658,6 +1664,7 @@ async def lifespan(app: FastAPI):
                 if nightly_due(et, last_nightly):
                     last_nightly = et.date()
                     await run_chronos_earnings_ingest()
+                    await run_report_moves()
                 # Weekly ETF component refresh (Mondays, 5-6 AM ET), unchanged
                 if et.weekday() == 0 and 5 <= et.hour <= 6 and etf_refreshed != et.date():
                     etf_refreshed = et.date()

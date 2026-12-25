@@ -410,6 +410,13 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
             st = _fut_state(fr, now)
             if st != OK:
                 row.update(state=st, as_of=(fr or {}).get("bar_ts"))
+        # R-IV.1674: how busy today is for this hour, and where the last five days settled.
+        vol = ((src.get("volume") or {}).get("volume") or {}).get(sym)
+        if in_session and vol:
+            row["volume_x"] = vol["x"]
+        days = pl.value_days((li.get("pythia") or {}).get(sym) or [], session)
+        if days:
+            row["value_days"] = days
         rows.append(row)
     return rows
 
@@ -469,6 +476,8 @@ def next_screen(src, home_next: Dict[str, Any], now: datetime) -> Dict[str, Any]
         d = own.get(r["date"])
         if d and d.get("size_pct") is not None:
             r["size_pct"], r["notable"] = d["size_pct"], d["notable"]
+    if (src.get("reports") or {}).get("rows"):              # R-IV.1674; a fortnight without a large one has no card
+        out["reports"] = src["reports"]
     return out
 
 

@@ -7,7 +7,9 @@ already holds. NO VENDOR CALL HAPPENS HERE and nothing is written.
                            outside the session, or after a restart, last night's close (book_daily);
   * betas, the rate ...... book_daily, one Yahoo request a night (jobs.book_daily_job);
   * volatility ........... iv_snapshots, last night's, each expiry's own;
-  * reports .............. the hub's calendar files; earnings from earnings_calendar.
+  * reports .............. the hub's calendar files; earnings from earnings_calendar, with the move
+                           the options charge for and the stock's usual one (R-IV.1674, report_moves);
+  * the plan ............. phone_plan, one private row an account (R-IV.1674), with SPY as LEVELS has it.
 
 The answer names what he holds. It is built on a signed-in request, kept in this process for the
 next one, and never logged. It is not part of the open phone reads (stable_engine.phone_home).
@@ -108,8 +110,9 @@ VOL_SQL = """SELECT DISTINCT ON (ticker) ticker, session_date, iv_30d, term_stru
              WHERE ticker = ANY($1::text[]) AND session_date >= $2 ORDER BY ticker, session_date DESC"""
 DAILY_SQL = """SELECT DISTINCT ON (ticker) ticker, session_date, close, prev_close, beta, rate FROM book_daily
                WHERE ticker = ANY($1::text[]) AND session_date >= $2 ORDER BY ticker, session_date DESC"""
-EARN_SQL = """SELECT ticker, MIN(report_date) AS report_date FROM earnings_calendar
-              WHERE ticker = ANY($1::text[]) AND report_date >= $2 GROUP BY ticker"""
+EARN_SQL = """SELECT DISTINCT ON (e.ticker) e.ticker, e.report_date, e.expected_move_perc, m.usual_pct
+              FROM earnings_calendar e LEFT JOIN report_moves m ON m.ticker = e.ticker
+              WHERE e.ticker = ANY($1::text[]) AND e.report_date >= $2 ORDER BY e.ticker, e.report_date"""
 SNAP_SQL = """SELECT account_name, snapshot_date, balance, partial FROM balance_snapshots
               WHERE basis = 'derived' AND account_name = ANY($1::text[]) AND snapshot_date >= $2"""
 FLOW_SQL = """SELECT account_name, flow_type, amount, activity_date FROM cash_flows
@@ -142,6 +145,42 @@ def reports() -> List[Dict[str, Any]]:
             for e in pd_.merge_events(pd_.own_calendar(), []) if e["label"] in REPORT_WORDS]
 
 
+def report_moves(rows) -> Dict[str, Dict[str, Any]]:
+    """{ticker: {priced_pct, usual_pct}} of the next reports that have at least one of the two."""
+    from services.read_only.earnings import pct
+    out = {}
+    for r in map(dict, rows):
+        usual = pb._f(r.get("usual_pct"))
+        both = {"priced_pct": pct(r.get("expected_move_perc")), "usual_pct": None if usual is None else round(usual, 1)}
+        if any(v is not None for v in both.values()):
+            out[r["ticker"]] = both
+    return out
+
+
+def spy_now(stored: Optional[Dict[str, Any]] = None) -> Optional[float]:
+    """SPY as the phone's LEVELS shows it at this moment, else its last stored close."""
+    from stable_engine import phone_home
+    for r in phone_home.screen("levels").get("rows") or []:
+        if r.get("symbol") == "SPY" and pb._f(r.get("now")):
+            return pb._f(r["now"])
+    return pb._f((stored or {}).get("close"))
+
+
+def add_plans(payload: Dict[str, Any], rows, price: Optional[float], today: date) -> None:
+    """Each account's plan into its own scope. A row that cannot be read costs its own card only."""
+    from models import phone_plan as pp
+    for r in rows:
+        scope = payload["scopes"].get(r["account"])
+        try:
+            body = json.loads(r["plan"]) if isinstance(r["plan"], str) else r["plan"]
+            card = pp.served(body, price, today) if scope is not None else None
+        except Exception as exc:                                    # noqa: BLE001
+            logger.warning("[phone_book] a plan could not be read: %s", type(exc).__name__)
+            card = None
+        if card:
+            scope["plan"] = card
+
+
 async def build(now: Optional[datetime] = None) -> Dict[str, Any]:
     """One whole answer. Raises when the positions or the balances cannot be read: a book that is
     half there must not look like the book."""
@@ -151,6 +190,7 @@ async def build(now: Optional[datetime] = None) -> Dict[str, Any]:
     from database.postgres_client import get_postgres_client
     from models.accounts import CANONICAL_ACCOUNTS
     from models.book_reality_b7 import ACCOUNT_MAP
+    from models.phone_plan import READ as PLAN_SQL
     from services.cash_ledger import moves_balance_without_performing
     from services.read_only.balances import get_account_balances
     from services.read_only.positions import list_positions
@@ -174,10 +214,11 @@ async def build(now: Optional[datetime] = None) -> Dict[str, Any]:
     async with pool.acquire() as conn:
         legs = await _optional(conn, LEGS_SQL, [r.get("position_id") for r in rows])
         vols = await _optional(conn, VOL_SQL, tickers, today - timedelta(days=9))
-        daily = await _optional(conn, DAILY_SQL, tickers, today - timedelta(days=9))
+        daily = await _optional(conn, DAILY_SQL, sorted(set(tickers) | {"SPY"}), today - timedelta(days=9))
         earn = await _optional(conn, EARN_SQL, tickers, today)
         snaps = await _optional(conn, SNAP_SQL, keys, start)
         flows = await _optional(conn, FLOW_SQL, keys, start)
+        plans = await _optional(conn, PLAN_SQL)
     themes = await enrich_tickers_with_theme(tickers)
     events = await asyncio.to_thread(reports)
 
@@ -210,11 +251,14 @@ async def build(now: Optional[datetime] = None) -> Dict[str, Any]:
     span = [start + timedelta(days=i) for i in range((prior - start).days + 1)]
     days = pb.days_from(accounts, values, moved, prior=prior, sessions=[d for d in span if is_trading_day(d)],
                         label=session_label(day, finished), finished=finished)
-    return pb.assemble(rows, legs=by_leg, accounts=accounts, days=days, ceiling=ceiling, quotes=quotes,
-                       vols={r["ticker"]: {"day": pb._f(r["iv_30d"]), "term": _term(r["term_structure"])} for r in vols},
-                       betas={t: r["beta"] for t, r in stored.items()}, rate=rate, events=events,
-                       earnings={r["ticker"]: r["report_date"] for r in earn}, themes=themes or {},
-                       now=now, now_et=now_et, session=session, before=_before)
+    out = pb.assemble(rows, legs=by_leg, accounts=accounts, days=days, ceiling=ceiling, quotes=quotes,
+                      vols={r["ticker"]: {"day": pb._f(r["iv_30d"]), "term": _term(r["term_structure"])} for r in vols},
+                      betas={t: r["beta"] for t, r in stored.items()}, rate=rate, events=events,
+                      earnings={r["ticker"]: r["report_date"] for r in earn}, moves=report_moves(earn), themes=themes or {},
+                      now=now, now_et=now_et, session=session, before=_before)
+    if plans:
+        add_plans(out, plans, spy_now(stored.get("SPY")), today)
+    return out
 
 
 # ── the held copy ───────────────────────────────────────────────────────────────────────────
@@ -246,6 +290,11 @@ async def current(fresh: bool = False) -> Dict[str, Any]:
     return dict(await asyncio.shield(task), age_s=0.0)
 
 
-def reset_for_tests() -> None:
+def forget() -> None:
+    """The next read waits for a new answer: something in the book was just written."""
     _held.update(payload=None, mono=None, task=None)
+
+
+def reset_for_tests() -> None:
+    forget()
     _prices.clear()

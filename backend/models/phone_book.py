@@ -393,7 +393,7 @@ def reach(pay: Dict[str, Any], spot: float, usual: float) -> Optional[float]:
 def build_line(key: Tuple, rows: List[Dict[str, Any]], legs: Optional[List[Dict[str, Any]]], *,
                now: _dt.datetime, now_et: _dt.datetime, session: str, quote: Optional[Dict[str, Any]],
                vols: Dict[str, Any], beta: Optional[float], rate: Optional[float],
-               events: Sequence[Dict[str, Any]], earnings: Optional[_dt.date],
+               events: Sequence[Dict[str, Any]], earnings: Optional[_dt.date], report: Optional[Dict[str, Any]] = None,
                before: Callable[[_dt.date], _dt.date] = _weekday_before) -> Dict[str, Any]:
     """One line of the list, with everything its own page needs. Rows are pieces of one instrument.
 
@@ -428,6 +428,8 @@ def build_line(key: Tuple, rows: List[Dict[str, Any]], legs: Optional[List[Dict[
         ev = [{"label": e["label"], "date": e["date"].isoformat()} for e in events if today <= e["date"] <= exp]
         if earnings and today <= earnings <= exp:
             ev.append({"label": "EARN", "date": earnings.isoformat()})
+            if report:                                      # R-IV.1674: what the options charge for it, and the usual move
+                out["report"] = dict(report, date=earnings.isoformat())
         out["events"] = sorted(ev, key=lambda e: (e["date"], e["label"]))
     seen, q = marked_in(rows, now_et, before), quote or {}
     if shares and held and value is not None:
@@ -769,7 +771,7 @@ def assemble(rows: Sequence[Dict[str, Any]], *, legs: Dict[str, List[Dict[str, A
              days: Dict[str, Dict[str, Any]], ceiling: Dict[str, Any], quotes: Dict[str, Dict[str, Any]],
              vols: Dict[str, Dict[str, Any]], betas: Dict[str, Optional[float]], rate: Optional[float],
              events: Sequence[Dict[str, Any]], earnings: Dict[str, _dt.date], themes: Dict[str, Any],
-             now: _dt.datetime, now_et: _dt.datetime, session: str,
+             now: _dt.datetime, now_et: _dt.datetime, session: str, moves: Optional[Dict[str, Dict[str, Any]]] = None,
              before: Callable[[_dt.date], _dt.date] = _weekday_before) -> Dict[str, Any]:
     """BOOK's one answer. `accounts` is [{key, label, value, cash, partial}] in the order of the buttons."""
     groups: Dict[Tuple, List[Dict[str, Any]]] = {}
@@ -781,7 +783,7 @@ def assemble(rows: Sequence[Dict[str, Any]], *, legs: Dict[str, List[Dict[str, A
         shapes.setdefault(k, lg)
     lines = [build_line(k, g, shapes[k], now=now, now_et=now_et, session=session, quote=quotes.get(k[1]),
                         vols=vols.get(k[1]) or {}, beta=betas.get(k[1]), rate=rate, events=events,
-                        earnings=earnings.get(k[1]), before=before) for k, g in groups.items()]
+                        earnings=earnings.get(k[1]), report=(moves or {}).get(k[1]), before=before) for k, g in groups.items()]
     seen: Dict[str, int] = {}
     for ln in lines:                                        # two different shapes can share a name
         seen[ln["id"]] = seen.get(ln["id"], 0) + 1

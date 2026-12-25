@@ -67,11 +67,14 @@
     ] },
     levels: { title: 'HOW TO READ LEVELS', rows: [
       { pic: 'map', text: 'Navy: the last session\u2019s range. Teal: value, where most of its trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
-      { pic: 'used', text: 'RANGE USED. Today\u2019s range as a share of a normal day. It does not say which way comes next.' },
-      { pic: 'hour', text: 'FIRST HOUR. Whether price has left the range of the first hour.' }
+      { pic: 'used', text: 'RANGE. Today\u2019s range as a share of a normal day. It does not say which way comes next.' },
+      { pic: 'busy', text: 'VOLUME. Today\u2019s trading against a normal day up to this hour. 1.0\u00d7 is normal.' },
+      { pic: 'hour', text: 'FIRST HOUR. Whether price has left the range of the first hour.' },
+      { pic: 'five', text: 'VALUE, LAST FIVE DAYS. Where each day\u2019s trade settled. Green: higher than the day before. Red: lower. Dot: now.' }
     ] },
     next: { title: 'HOW TO READ NEXT', rows: [
-      { pic: 'days', text: 'Each bar is the size of move SPY options price in for that day, up or down. About two days in three stay inside it.', card: 'days' }
+      { pic: 'days', text: 'Each bar is the size of move SPY options price in for that day, up or down. About two days in three stay inside it.', card: 'days' },
+      { pic: 'report', text: 'REPORTS. The six largest companies next up. Band: the move their options charge for. Ticks: the usual move after the last four reports.', card: 'reports' }
     ] }
   };
   var COLOURS = [[LIME, 'up, bullish'], [RED, 'down, bearish'], [TEAL, 'notable, no side'], [AMBER, 'late or missing']];
@@ -627,7 +630,7 @@
       + '<div class="r2-pair">' + times(2, box('r2-mini')) + '</div>' + box('r2-card r2-tight', 98) + box('r2-strip');
   }
   var EMPTY = { futures: [214, 316], flow: [172, 160, 190], sectors: [340, 82, 62], rates: [186, 0], vol: [156, 122, 154],
-    levels: [146, 146, 146], next: [262, 260] };
+    levels: [136, 136, 136, 97], next: [262, 260] };
   function emptyScreen(name) {
     return EMPTY[name].map(function (h) {
       return h ? box('r2-card', h) : '<div class="r2-tiles">' + times(9, box('r2-tile')) + '</div>';
@@ -983,6 +986,29 @@
     return out;
   }
 
+  /* R-IV.1674: where each day's trade settled, five sessions side by side. Lime when both edges of value moved up
+     from the day before, vermilion when both moved down, grey when one lies inside the other or the day before is
+     missing. A missing day keeps its place empty. The dot is now. */
+  function fiveSvg(d, now, W, H, dot) {
+    var all = now == null ? [] : [now], step = (W - 14) / d.length;
+    var has2 = function (x) { return x && num(x.val) != null && num(x.vah) != null; };
+    d.filter(has2).forEach(function (x) { all.push(num(x.val), num(x.vah)); });
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), y = function (v) { return 7 + (hi - v) / (hi - lo || 1) * (H - 14); };
+    return '<svg aria-hidden="true" width="100%" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '">' + d.map(function (x, i) {
+      if (!has2(x)) return '';
+      var p = has2(d[i - 1]) ? d[i - 1] : null, up = p && num(x.val) > num(p.val) && num(x.vah) > num(p.vah), down = p && num(x.val) < num(p.val) && num(x.vah) < num(p.vah);
+      return '<rect x="' + (i * step + 1.5).toFixed(1) + '" y="' + y(num(x.vah)).toFixed(1) + '" width="' + (step - 3).toFixed(1) + '" height="' + Math.max(2, y(num(x.val)) - y(num(x.vah))).toFixed(1)
+        + '" rx="2" fill="' + (up ? LIME : down ? RED : SLATE) + '" opacity="' + (up || down ? 0.55 : 0.6) + '"/>';
+    }).join('') + (now == null ? '' : '<line x1="0" x2="' + (W - 12) + '" y1="' + y(now).toFixed(1) + '" y2="' + y(now).toFixed(1) + '" stroke="' + DIM + '" stroke-dasharray="2 3"/><circle cx="' + (W - 6) + '" cy="' + y(now).toFixed(1) + '" r="4.5" fill="' + dot + '"/>') + '</svg>';
+  }
+  function fiveDays(rows) {
+    var got = rows.filter(function (r) { return Array.isArray(r.value_days) && r.value_days.length > 1; });
+    if (!got.length) return '';
+    return '<section class="r2-card r2-five">' + hd('VALUE, LAST FIVE DAYS', '') + '<span class="r2-fivec" style="grid-template-columns:repeat(' + got.length + ',minmax(0,1fr))">' + got.map(function (r) {
+      return '<span class="' + asleep(r).trim() + '">' + fiveSvg(r.value_days.slice(-5), num(r.now), 96, 50, tone(r, WHITE)) + '<span class="r2-hr">' + esc(r.symbol) + '</span></span>';
+    }).join('') + '</span></section>';
+  }
+
   var HOUR_TONE = { 'BROKE UP': LIME, 'BROKE DOWN': RED, 'BOTH': TEAL, 'INSIDE': WHITE, 'FORMING': GREY };
   function levelsHtml(d) {
     var rows = rowsOf(d).slice(0, 3);
@@ -991,15 +1017,16 @@
     return rows.map(function (r) {
       var word = stateRight(r) || (VALUE_WORDS[r.word] ? '<span style="color:' + VALUE_WORDS[r.word] + '">' + r.word + '</span>' : '');
       if (r.state === 'no_reading') return '<section class="r2-card r2-lv">' + hd(esc(r.symbol), word) + '</section>';
-      var used = num(r.range_used_pct), fh = HOUR_TONE[r.first_hour] ? r.first_hour : null;
-      return '<section class="r2-card r2-lv' + asleep(r) + '">' + hd(esc(r.symbol), word, 'font-size:12px;font-weight:600') + rangeMap(r)
-        + '<span class="r2-lvl"><span>now <b' + (late(r) ? ' style="color:' + GREY + '"' : '') + '>' + f(r.now) + '</b></span>'
-        + (used != null ? '<span>range used <b style="color:' + tone(r, used >= 80 ? TEAL : WHITE) + '">' + Math.round(used) + '%</b></span>' : '')
+      var used = num(r.range_used_pct), vol = num(r.volume_x), fh = HOUR_TONE[r.first_hour] ? r.first_hour : null;
+      return '<section class="r2-card r2-lv' + asleep(r) + '">' + hd(esc(r.symbol) + ' <span style="color:' + (late(r) ? GREY : WHITE) + ';font-size:13px;letter-spacing:0">' + f(r.now) + '</span>', word, 'font-size:12px;font-weight:600') + rangeMap(r)
+        + '<span class="r2-lvl">'
+        + (used != null ? '<span>range <b style="color:' + tone(r, used >= 80 ? TEAL : WHITE) + '">' + Math.round(used) + '%</b></span>' : '')
+        + (vol != null ? '<span>volume <b style="color:' + tone(r, vol >= 1.3 || vol <= 0.7 ? TEAL : WHITE) + '">' + vol.toFixed(1) + '\u00d7</b></span>' : '')
         + (fh ? '<span>first hour <b style="color:' + tone(r, HOUR_TONE[fh]) + '">' + fh + '</b></span>' : '') + '</span>'
         + '<span class="r2-lvg">' + [['LOW', r.y_low], ['VALUE', r.val], ['TO', r.vah], ['HIGH', r.y_high]].map(function (x) {
           return '<span><span class="r2-hr">' + x[0] + '</span><span class="m" style="font-size:13px">' + f(x[1]) + '</span></span>';
         }).join('') + '</span></section>';
-    }).join('') + '<span class="r2-legend"><span class="r2-leg"><i style="width:14px;height:3px;background:' + NAVY + ';border-radius:0"></i>last session</span>'
+    }).join('') + fiveDays(rows) + '<span class="r2-legend"><span class="r2-leg"><i style="width:14px;height:3px;background:' + NAVY + ';border-radius:0"></i>last session</span>'
       + '<span class="r2-leg"><i style="width:14px;height:9px;background:' + TEAL + '4d"></i>value</span>'
       + '<span class="r2-leg"><i style="width:14px;height:4px;box-sizing:border-box;border:1px solid ' + GREY + ';border-top:0;border-radius:0"></i>overnight</span></span>';
   }
@@ -1037,7 +1064,25 @@
           + '<span class="m r2-dv">' + (v == null ? '' : '\u00b1' + v.toFixed(1) + '%') + '</span></div>';
       }).join('') + '</div></section>';
     }
-    return out;
+    return out + reportsHtml(d.reports);
+  }
+  /* R-IV.1674: who reports. The band is the move the options charge for, the two ticks the usual move after the
+     last four reports; teal where the first is a quarter above the second, or a fifth below it. */
+  function reportBar(p, u, top, dear) {
+    return '<span class="r2-rbar">' + abs('left:0;right:0;top:9px;height:1px;background:' + LINE) + abs('left:50%;top:5px;width:1px;height:9px;background:' + LINE)
+      + (p == null ? '' : abs('left:' + (50 - p / top * 48).toFixed(1) + '%;width:' + (p / top * 96).toFixed(1) + '%;top:5px;height:9px;border-radius:2px;background:' + TEAL + (dear ? '99' : '59')))
+      + (u == null ? '' : abs('left:' + (50 - u / top * 48).toFixed(1) + '%;top:3px;width:1px;height:13px;background:' + GREY) + abs('left:' + (50 + u / top * 48).toFixed(1) + '%;top:3px;width:1px;height:13px;background:' + GREY)) + '</span>';
+  }
+  function reportsHtml(o) {
+    var rows = rowsOf(o).slice(0, 6);
+    if (!rows.length) return '';
+    var top = Math.max.apply(null, rows.map(function (r) { return Math.max(num(r.priced_pct) || 0, num(r.usual_pct) || 0); }).concat([1]));
+    var leg = '<span class="r2-leg" style="gap:10px"><span class="r2-leg"><i style="width:12px;height:9px;background:' + TEAL + '59"></i>priced</span><span class="r2-leg"><i style="width:1px;height:11px;border-radius:0;background:' + GREY + '"></i>usual</span></span>';
+    return '<section class="r2-card r2-list">' + hd('REPORTS', leg) + '<div>' + rows.map(function (r) {
+      var p = num(r.priced_pct), u = num(r.usual_pct), dear = p != null && u != null && (p >= u * 1.25 || p <= u * 0.8);
+      return '<div class="r2-drow"><span class="m r2-dd">' + wd(r.date) + ' ' + dayNum(r.date) + '</span><span class="m r2-rsym">' + esc(r.symbol) + '<span class="r2-hr">' + (r.when === 'AM' ? 'before' : r.when === 'PM' ? 'after' : '') + '</span></span>'
+        + reportBar(p, u, top, dear) + '<span class="m r2-dv r2-rv" style="color:' + (dear ? TEAL : WHITE) + '">' + (p == null ? '\u2014' : '\u00b1' + p.toFixed(1) + '%') + '</span></div>';
+    }).join('') + '</div></section>';
   }
 
   var PAINT = { futures: futuresHtml, flow: flowHtml, sectors: sectorsHtml, rates: ratesHtml, vol: volHtml, levels: levelsHtml, next: nextHtml };
@@ -1073,6 +1118,9 @@
       case 'map': return rangeMap({ y_low: 10, y_high: 20, val: 12, vah: 17, poc: 14, close: 15, now: 18, on_low: 15, on_high: 18.5 });
       case 'used': return '<span class="m" style="font-size:12px;color:' + TEAL + '">80%</span>';
       case 'hour': return '<span class="m" style="font-size:11px;color:' + LIME + '">BROKE UP</span>';
+      case 'busy': return '<span class="m" style="font-size:12px;color:' + TEAL + '">1.4\u00d7</span>';
+      case 'five': return fiveSvg([[10, 14], [12, 17], [16, 21], [15, 20], [19, 24]].map(function (v) { return { val: v[0], vah: v[1] }; }), 23, 88, 30, WHITE);
+      case 'report': return reportBar(6, 4, 7);
       case 'days': return '<span style="display:flex;gap:4px;align-items:flex-end;height:24px">' + [8, 14, 12, 22, 10].map(function (h, i) {
         return '<span style="width:12px;height:' + h + 'px;border-radius:2px;background:' + (i === 3 ? TEAL : '#26365a') + '"></span>'; }).join('') + '</span>';
     }

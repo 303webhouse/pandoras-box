@@ -99,7 +99,7 @@ def test_one_answer_from_the_tables(monkeypatch):
     a = asyncio.run(b.build(NOW))
     json.dumps(a, allow_nan=False)
     s, ln = a["scopes"]["ALL"], a["lines"][0]
-    assert conn.seen == ["position_legs", "iv_snapshots", "book_daily", "earnings_calendar", "balance_snapshots", "cash_flows"]
+    assert conn.seen == ["position_legs", "iv_snapshots", "book_daily", "earnings_calendar", "balance_snapshots", "cash_flows", "phone_plan"]
     assert (ln["ticker"], ln["what"], ln["held"], ln["pnl"], ln["beta"], ln["days"]) == ("AAA", "50/45 P", 2.0, -38.0, 1.6, 23)
     assert ln["one"]["now"] == 49.0 and ln["one"]["day_pct"] == -2.0 and [e["label"] for e in ln["events"]] == ["JOBS", "EARN"]
     assert ln["one"]["range"][1] == pytest.approx(49 + 49 * 0.45 * (23 / 365) ** 0.5, abs=0.01)       # that expiry's own volatility
@@ -131,7 +131,7 @@ def test_the_day_is_the_figure_the_desktop_shows(monkeypatch):
     assert conn.seen
 
 
-@pytest.mark.parametrize("table", ["position_legs", "iv_snapshots", "book_daily", "earnings_calendar", "balance_snapshots", "cash_flows"])
+@pytest.mark.parametrize("table", ["position_legs", "iv_snapshots", "book_daily", "earnings_calendar", "balance_snapshots", "cash_flows", "phone_plan"])
 def test_a_missing_table_costs_its_own_tile_only(monkeypatch, table):
     wire(monkeypatch, conn=Conn(broken=(table,)))
     a = asyncio.run(b.build(NOW))
@@ -163,15 +163,18 @@ def test_it_asks_no_vendor_and_writes_nothing():
 def test_every_column_it_asks_for_exists():
     ddl = (BACK / "database/postgres_client.py").read_text(encoding="utf-8")
     from jobs.iv_snapshot import DDL as IV
-    tables = {"iv_snapshots": IV, "book_daily": job.DDL}
+    from jobs.report_moves_job import DDL as MOVES
+    tables = {"iv_snapshots": IV, "book_daily": job.DDL, "report_moves": MOVES}
     for t in ("position_legs", "earnings_calendar", "cash_flows"):
         tables[t] = re.search(r"CREATE TABLE IF NOT EXISTS %s \((.*?)\n\s*\)\s*\"\"\"" % t, ddl, re.S).group(1)
+    added = re.findall(r"ALTER TABLE earnings_calendar ADD COLUMN IF NOT EXISTS (\w+)", (BACK / "main.py").read_text(encoding="utf-8"))
+    tables["earnings_calendar"] += " ".join(added)
     for name in ("LEGS_SQL", "VOL_SQL", "DAILY_SQL", "EARN_SQL", "FLOW_SQL"):
         sql = getattr(b, name)
-        table = re.search(r"FROM (\w+)", sql).group(1)
-        cols = re.sub(r"DISTINCT ON \(\w+\)|MIN\((\w+)\) AS \w+", r"\1", re.search(r"SELECT (.*?) FROM", sql, re.S).group(1))
-        for c in re.findall(r"\w+", cols):
-            assert re.search(r"\b%s\b" % c, tables[table]), (table, c)
+        by = dict((alias or "", t) for t, alias in re.findall(r"(?:FROM|JOIN) (\w+)(?: ([a-z])\b)?", sql))      # R-IV.1674: two tables, e and m
+        cols = re.sub(r"DISTINCT ON \([\w.]+\)|MIN\((\w+)\) AS \w+", r"\1", re.search(r"SELECT (.*?)\s+FROM", sql, re.S).group(1))
+        for alias, c in re.findall(r"(?:([a-z])\.)?(\w+)", cols):
+            assert re.search(r"\b%s\b" % c, tables[by[alias]]), (name, by[alias], c)
 
 
 # ── prices the hub already has ──────────────────────────────────────────────────────────────
@@ -434,7 +437,7 @@ def test_a_good_run_is_ok(monkeypatch):
 
 def test_it_is_made_at_startup_and_scheduled_after_the_close():
     main = (BACK / "main.py").read_text(encoding="utf-8")
-    assert "from jobs.book_daily_job import DDL as _BD_DDL" in main and "_PCD_MARKUP, _BD_DDL)" in main
+    assert "from jobs.book_daily_job import DDL as _BD_DDL" in main and "_PCD_MARKUP, _BD_DDL" in main
     sched = (BACK / "scheduler/bias_scheduler.py").read_text(encoding="utf-8")
     block = sched[sched.index("run_book_daily_job,\n"):][:260]
     assert "hour='8-21', minute=50" in block and "id='book_daily'" in block

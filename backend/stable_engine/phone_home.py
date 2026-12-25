@@ -55,6 +55,9 @@ TTL: Dict[str, float] = {
     "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,      # vol_exit: see ttl_for (hourly outside the session)
     # R-IV.1646(d): the once-a-day closes (held in memory, fetched when due) and the stored tide.
     "daily": 300, "tide_last": 900, "market": 0,
+    # R-IV.1674: phone_volume keeps its own clock (ten minutes); this only asks it. The reports are
+    # one small read of two stored tables, written in the evening and a minute after a start.
+    "volume": 60, "reports": 300,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -821,7 +824,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
                    ORDER BY ticker, date""", tick)
             ev = await conn.fetch(
                 """SELECT ticker, alert_type, timestamp, vah, val, poc FROM pythia_events
-                   WHERE ticker = ANY($1::text[]) AND timestamp >= NOW() - INTERVAL '6 days'
+                   WHERE ticker = ANY($1::text[]) AND timestamp >= NOW() - INTERVAL '12 days'
                      AND alert_type IN ('eod_snapshot', 'ib_break_up', 'ib_break_down',
                                         'vah_cross_above', 'val_cross_below')""", tick)
             term = await conn.fetchrow(
@@ -886,6 +889,22 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         pm.kick(now, regular)
         return pm.current(now, regular)
 
+    async def _volume():
+        """R-IV.1674: the day's volume for its hour, and the yen all day."""
+        from stable_engine import phone_volume as pv
+        now = _now()
+        if pv.history_due(now) or pv.live_due(now):
+            await asyncio.to_thread(pv.refresh, now)
+        return pv.current(now)
+
+    async def _reports():
+        """R-IV.1674: the largest companies that report within the next ten sessions."""
+        from database.postgres_client import get_postgres_client
+        from services.read_only import report_moves
+        pool = await get_postgres_client()
+        async with pool.acquire() as conn:
+            return await report_moves.largest(conn, _now())
+
     async def _macro():
         """R-IV.1646(d): the hub's own calendar files first, then whatever the vendor's calendar
         adds. The vendor alone left NEXT with no reports at all on 2026-12-24."""
@@ -928,6 +947,8 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "daily": _daily,
         "tide_last": _tide_last,
         "market": _market,
+        "volume": _volume,
+        "reports": _reports,
     }
 
 
@@ -1093,6 +1114,14 @@ async def run_once() -> None:
         await phone_calls_daily.maybe_write(_now(), _snapshot)
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[phone_home] daily calls row failed: %s", type(exc).__name__)
+    try:                                    # R-IV.1674: the four rare alarms, once a minute, off the loop's path
+        from stable_engine import rare_moves
+        if rare_moves.due(_now()):
+            task = asyncio.ensure_future(rare_moves.tick(_snapshot, _now()))
+            _bg.add(task)
+            task.add_done_callback(_bg.discard)
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[phone_home] rare moves task failed: %s", type(exc).__name__)
     try:                                    # build 35: PUT MARKUP, once a day, off the loop's path
         from stable_engine import phone_calls_daily
         if phone_calls_daily.markup_window(_now()) and not phone_calls_daily._mk["running"]:

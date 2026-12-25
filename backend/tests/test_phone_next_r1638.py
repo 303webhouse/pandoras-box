@@ -117,6 +117,7 @@ LABELS = {
     "Half day, closes", "- - month ago", "SLOW READS", "AGORA STATER ABACUS BOOK", "FALLING TOO",
     "INSIDE YESTERDAY", "ABOVE YESTERDAY", "BELOW YESTERDAY", "PREMIUM SELLING",
     "last session",                                         # R-IV.1661: the navy bar's name, it was "yesterday"
+    "VALUE, LAST FIVE DAYS",                                # R-IV.1674, as drawn
 }
 
 

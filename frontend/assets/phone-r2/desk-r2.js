@@ -20,9 +20,9 @@
   var PLACES = { levels: ['levels'], next: ['next', 'calendar'], sectors: ['sectors', 'breadth'], futures: ['futures'], rates: ['rates'], flow: ['flow'], vol: ['vol'] };
   var NAMES = Object.keys(PLACES);
   var SHAPES = {
-    5: [['levels', 'next', 'breadth'], ['futures', 'rates'], ['flow', 'sectors'], ['vol', 'calendar', 'world'], ['book']],
-    4: [['levels', 'vol', 'breadth'], ['futures', 'rates', 'world'], ['flow', 'sectors', 'next'], ['book', 'calendar']],
-    3: [['levels', 'vol', 'sectors', 'breadth'], ['futures', 'flow', 'rates'], ['book', 'next', 'calendar', 'world']],
+    5: [['levels', 'next'], ['futures', 'rates'], ['flow', 'sectors', 'breadth', 'world'], ['vol', 'calendar'], ['book']],
+    4: [['levels', 'vol'], ['futures', 'rates', 'world'], ['flow', 'sectors', 'breadth', 'next'], ['book', 'calendar']],
+    3: [['levels', 'vol', 'sectors'], ['futures', 'flow', 'rates', 'breadth', 'world'], ['book', 'next', 'calendar']],
     2: [['levels', 'vol', 'flow', 'sectors', 'breadth', 'world'], ['book', 'futures', 'rates', 'next', 'calendar']]
   };
   function count() { var w = window.innerWidth; return w >= 1640 ? 5 : w >= 1300 ? 4 : w >= 980 ? 3 : 2; }

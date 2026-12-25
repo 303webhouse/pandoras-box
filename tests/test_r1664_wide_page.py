@@ -124,7 +124,7 @@ with sync_playwright() as p:
     # ── one screen, five columns ──
     pg, ctx, errs, files = open_page(b)
     check('five columns, every part of the phone in one of them', pg.evaluate(COLUMNS) == [
-        ['levels', 'next', 'breadth'], ['futures', 'rates'], ['flow', 'sectors'], ['vol', 'calendar', 'world'], ['book']], pg.evaluate(COLUMNS))
+        ['levels', 'next'], ['futures', 'rates'], ['flow', 'sectors', 'breadth', 'world'], ['vol', 'calendar'], ['book']], pg.evaluate(COLUMNS))
     strip = words(pg, '.r2w-strip')
     check('the four calls and the nine tiles on top', all(x in strip for x in ('BIAS 63 TORO MINOR', 'REGIME DAY 4 UPTREND', 'CROWD 1 OF 2 BULLS CROWDED', 'PREMIUM 17.7 / 12.9 RICH', 'SPY +2.31%', 'GOLD 2,511'))
           and pg.evaluate("() => document.querySelectorAll('.r2w-strip .r2-call').length + '/' + document.querySelectorAll('.r2w-strip .r2-tile').length") == '4/9', strip)

@@ -21,7 +21,7 @@ DEPTH = 4
 
 TABLES = re.compile(
     r"\b(?:FROM|JOIN|UPDATE|INTO)\s+(unified_positions|open_positions|positions|options_positions|"
-    r"closed_positions|position_\w+|account_balances|cash_flows|trades|portfolio_\w+|stop_events|"
+    r"closed_positions|position_\w+|account_balances|cash_flows|trades|portfolio_\w+|stop_events|phone_plan|"
     r"close_attempts)\b", re.I)
 FIELDS = re.compile(r"\b(in_position_book|position_overlap_details|in_watchlist|book_impact)\b")
 RAW_CALENDAR = re.compile(r"SELECT\s+\*\s+FROM\s+(earnings_calendar)\b", re.I)
@@ -36,6 +36,7 @@ EXCEPTIONS: dict = {}
 BUILT_IN_THE_BACKGROUND = (
     "stable_engine.phone_home", "stable_engine.phone_screens", "stable_engine.phone_daily",
     "stable_engine.phone_market", "stable_engine.phone_calls_daily", "services.read_only.phone_vol",
+    "stable_engine.phone_volume", "stable_engine.rare_moves", "services.read_only.report_moves",
 )
 
 

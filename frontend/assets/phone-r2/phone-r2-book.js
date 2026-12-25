@@ -129,6 +129,32 @@
       }).join('') + '</span></section>';
   }
 
+  /* R-IV.1674: his plan. The levels of SPY he buys at, how far each is from here, and the dated buys. The next one
+     is teal, one that is done lime. A figure that would touch another is left out; its dot stays. */
+  function planCard(p) {
+    if (!p || !((p.levels || []).length || (p.buys || []).length)) return '';
+    var now = num(p.now), lv = p.levels || [], buys = p.buys || [], all = lv.map(function (v) { return v.price; }).concat(now == null ? [] : [now]);
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), x = function (v) { return 9 + (v - lo) / (hi - lo || 1) * 86; };
+    var next = lv.filter(function (v) { return !v.done; })[0], taken = [], out = '';
+    var dot = function (at, size, border, fill) {
+      return abs('left:calc(' + at.toFixed(1) + '% - ' + size / 2 + 'px);top:' + (10.5 - size / 2) + 'px;width:' + size + 'px;height:' + size + 'px;box-sizing:border-box;border-radius:50%;border:2px solid ' + border + ';background:' + fill);
+    };
+    var say = function (at, words) {
+      if (taken.some(function (t) { return Math.abs(t - at) < 13; })) return;
+      taken.push(at); out += '<span class="m" style="left:' + at.toFixed(1) + '%">' + words + '</span>';
+    };
+    lv.slice().sort(function (a, b) { return (b === next) - (a === next); }).forEach(function (v) {
+      var c = v.done ? C.LIME : v === next ? C.TEAL : C.DIM, far = now == null ? null : (v.price / now - 1) * 100;
+      out += dot(x(v.price), 11, c, v.done ? C.LIME : C.CARD);
+      say(x(v.price), (far == null ? '' : '<b style="color:' + (v.done ? C.LIME : v === next ? C.TEAL : C.WHITE) + '">' + K.signed(far, Math.abs(far) < 3 ? 1 : 0) + '%</b>') + Math.round(v.price));
+    });
+    if (now != null) { out += dot(x(now), 13, C.CARD, C.WHITE); say(x(now), '<b>NOW</b>'); }
+    return '<section class="r2-card r2b-plan" data-b="plan">' + hd('PLAN', now == null ? amber('no reading') : 'SPY ' + px(now))
+      + (lv.length ? '<span class="r2b-ruler" role="img" aria-label="PLAN">' + abs('left:9%;width:86%;top:9px;height:3px;border-radius:2px;background:' + C.TRACK2) + out + '</span>' : '')
+      + (buys.length ? '<div class="r2b-smalls" style="grid-template-columns:repeat(' + buys.length + ',minmax(0,1fr))">'
+        + buys.map(function (b) { return small(day(b.date), esc(b.share), b.done ? C.LIME : b.soon ? C.TEAL : C.WHITE, b.share.length > 7); }).join('') + '</div>' : '') + '</section>';
+  }
+
   /* ── The list ── */
   function pnlCell(l) {
     var under = l.pnl == null ? amber('no price') : l.late ? amber(esc(lateAt(l.mark_at))) : l.pnl_pct == null ? '' : pct(l.pnl_pct, Math.abs(l.pnl_pct) < 10 ? 1 : 0);
@@ -160,7 +186,7 @@
   function bookHtml() {
     var s = (data.scopes || {})[acct] || (data.scopes || {}).ALL || {};
     var lines = (data.lines || []).filter(function (l) { return acct === 'ALL' || l.account === acct; });
-    return scopeTiles(s, acct) + ladder(s.moves) + smalls(s) + expiries(s.expiry) + listHtml(lines)
+    return scopeTiles(s, acct) + ladder(s.moves) + smalls(s) + expiries(s.expiry) + planCard(s.plan) + listHtml(lines)
       + '<button type="button" class="r2b-more m" data-b-old>ADD' + DOTSEP + 'CLOSED' + DOTSEP + 'CASH</button>';
   }
 
@@ -217,7 +243,8 @@
     };
     say(4, 'TODAY', C.WHITE); say(96, day(l.expiry), C.WHITE);
     l.events.slice(0, 6).forEach(function (e) { say(at(e.date), esc(e.label) + ' ' + day(e.date), C.TEAL); });
-    return '<section class="r2-card r2b-tl">' + hd('BEFORE IT EXPIRES', '') + '<span class="r2b-line" role="img" aria-label="BEFORE IT EXPIRES"><u></u>'
+    var rep = l.report && num(l.report.priced_pct), usual = l.report && num(l.report.usual_pct);
+    return '<section class="r2-card r2b-tl">' + hd('BEFORE IT EXPIRES', !rep ? '' : '<span style="color:' + C.TEAL + '">report \u00b1' + rep.toFixed(1) + '%</span>' + (usual ? ' usual ' + usual.toFixed(1) + '%' : '')) + '<span class="r2b-line" role="img" aria-label="BEFORE IT EXPIRES"><u></u>'
       + l.events.slice(0, 6).map(function (e) { return dot(at(e.date), C.TEAL); }).join('') + dot(4, C.WHITE) + dot(96, C.WHITE) + text + '</span></section>';
   }
   function piecesHtml(l) {
@@ -268,7 +295,8 @@
       [b('ONE DAY'), 'What time takes from the options by tomorrow.'], [b('VOL +1'), 'What they make if options get one point dearer.'],
       [b('TOP BET'), 'The largest single bet, as a share of all the lines could lose.'],
       [reach(-0.6), 'REACH. Green dot: past break-even already.'], [reach(0.5), 'Before the tick: a usual move gets it there.'],
-      [reach(1.6), 'Past the tick: it needs more than a usual move.'], [b('7d', C.TEAL), 'Teal: seven days or less, or a report before expiry.']];
+      [reach(1.6), 'Past the tick: it needs more than a usual move.'], [b('7d', C.TEAL), 'Teal: seven days or less, or a report before expiry.'],
+      [b('\u00b16.1%', C.TEAL), 'Report: the move its options charge for, then the usual one.'], [b('\u22125%', C.TEAL), 'PLAN: how far SPY is from the next level. Green is done.']];
     return '<section class="r2-card r2-key-card">' + hd('HOW TO READ BOOK', '') + '<div>' + rows.map(function (r) {
       return '<div class="r2-krow"><span class="r2-kpic">' + r[0] + '</span><span class="r2-ktext">' + r[1] + '</span></div>';
     }).join('') + '</div></section><div class="r2-foot"><button type="button" class="r2-close m" data-r2-close>CLOSE</button></div>';

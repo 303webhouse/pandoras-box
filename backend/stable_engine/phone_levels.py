@@ -109,6 +109,28 @@ def value_area(events: Sequence[dict], session: date) -> Optional[dict]:
             "as_of": best["timestamp"].isoformat(), "late": late}
 
 
+VALUE_DAYS = 5
+
+
+def value_days(events: Sequence[dict], session: date, n: int = VALUE_DAYS) -> List[Dict[str, Any]]:
+    """R-IV.1674: PYTHIA's value area for each of the last `n` sessions up to `session`, oldest first:
+    [{"date", "val", "vah"}]. A session without one keeps its place with None on both edges, so a day
+    is never drawn as if it followed the one before the gap. Empty when fewer than two have one."""
+    from stable_engine.market_calendar import previous_trading_day
+    days, d = [session], session
+    try:
+        while len(days) < n:
+            d = previous_trading_day(d)
+            days.append(d)
+    except Exception:                                               # noqa: BLE001 -- past the calendar
+        pass
+    out = []
+    for d in reversed(days):
+        va = value_area(events, d) or {}
+        out.append({"date": d.isoformat(), "val": va.get("val"), "vah": va.get("vah")})
+    return out if sum(1 for r in out if r["val"] is not None) >= 2 else []
+
+
 def night_bracket(close: Optional[float], fut_row: Optional[dict]) -> Dict[str, Optional[float]]:
     """The future's night high and low, carried to the ETF by percent from the same base close."""
     lv = (fut_row or {}).get("levels") or {}
