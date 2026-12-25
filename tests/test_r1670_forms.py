@@ -96,6 +96,9 @@ with sync_playwright() as p:
     check('a coin closes by its fraction, with no value of the page\'s own', got and got['quantity'] == 0.0153 and 'exit_value' not in got, got)
     offered, got, said = close(row(structure='', open_quantity=4.5))
     check('a share row with no structure is still shares', offered == ['4.5', 'any'] and got and got['quantity'] == 4.5, (offered, got))
+    for word in ('stock_long', 'stock_short'):                           # R-IV.1673(f): the hub's two other words for a stock
+        offered, got, said = close(row(structure=word, asset_type=None, open_quantity=4.5))
+        check('a row the hub calls %s is shares: its fraction is offered and sent' % word, offered == ['4.5', 'any'] and got and got['quantity'] == 4.5, (offered, got, said))
     offered, got, said = close(row(), qty='13')
     check('more than are open is refused', got is None and 'more than the 12.345' in (said or ''), (got, said))
     offered, got, said = close(row(), qty='')
@@ -159,6 +162,8 @@ with sync_playwright() as p:
     held = row(open_quantity=10, cost_basis=500.0, account_display='A1')
     step, url, got, said = more(held, '2.5', when='12/18/2026', note='made up')
     check('Confirm add sends nothing, and says that nothing was saved', step == 'any' and got is None and (said[0] or '').startswith('Nothing was saved.'), (step, url, got, said))
+    step, url, got, said = more(dict(held, structure='stock_long', asset_type=None), '2.5', price='51')
+    check('adding to a row the hub calls stock_long is counted per share, not per hundred', step == 'any' and '127.50' in (said[1] or '') and '12,750' not in (said[1] or ''), (step, said))
     step, url, got, said = more(dict(spread, cost_basis=240.0), '1.5', price='1.2')
     check('half a contract cannot be confirmed', step == '1' and got is None and said[1] == 'Contracts are whole numbers.', (step, got, said))
     check('no page error in any of the forms', not errs, errs)

@@ -132,6 +132,26 @@ def test_the_credit_structures_mirror_the_backend_exactly():
     assert _js_set("ADD_POS_CREDIT_STRUCTURES", _v2()) == set(CREDIT_STRUCTURES)
 
 
+def test_every_word_the_hub_has_for_a_stock_is_one_for_the_page():
+    """R-IV.1673(f). `stock_long` and `stock_short` were missing: such a row read as contracts, so half a share
+    could not be closed and a preview was 100 times too high. The page may know more words than the hub."""
+    from api.portfolio import _STOCK_STRUCTURES
+    from models.position_shape import _FAMILY, SHARES
+
+    src, words = _v2(), set(_STOCK_STRUCTURES)
+    assert {"stock_long", "stock_short"} <= words
+    known = _js_set("ADD_POS_STOCK_STRUCTURES", src)
+    assert words <= known
+    # the Positions panel is handed the word with a space in it, and has a pattern of its own
+    i = src.index("function pqWhat(p)")
+    pattern = re.compile(re.search(r"/(\^\(stock.*?\)\$)/i\.test\(p\.structure\)", src[i:i + 400]).group(1), re.I)
+    for w in known:
+        assert pattern.match(w.replace("_", " ")), w
+    # and nothing that is not a stock is taken for one
+    for w in (k for k, family in _FAMILY.items() if family != SHARES):
+        assert w not in known and not pattern.match(w.replace("_", " ")), w
+
+
 def test_the_multiplier_is_1_for_stock_and_100_otherwise():
     src = _v2()
     i = src.index("const addPosMultiplier")

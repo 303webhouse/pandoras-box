@@ -5247,7 +5247,7 @@
   const openQtyWhy = (p) => (p && p.open_quantity_basis) || 'the hub did not say how many are open';
 
   function structureStr(p) {
-    if ((p.asset_type || '').toUpperCase() === 'EQUITY' || (p.structure || '') === 'stock') {
+    if ((p.asset_type || '').toUpperCase() === 'EQUITY' || ADD_POS_STOCK_STRUCTURES.has(addPosStructure(p))) {
       return '×' + (openQty(p) != null ? openQty(p) : '?') + ' sh';
     }
     const exp = p.expiry ? new Date(p.expiry + 'T00:00:00').toLocaleDateString('en-US', { month: '2-digit', day: '2-digit' }) : '';
@@ -5772,7 +5772,8 @@
     'call_credit_spread', 'bear_call_spread', 'iron_condor', 'iron_butterfly',
     'short_call', 'naked_call', 'short_put', 'naked_put', 'cash_secured_put', 'covered_call']);
   // Decides the multiplier. Getting this wrong makes every options preview wrong by 100x.
-  const ADD_POS_STOCK_STRUCTURES = new Set(['stock', 'shares', 'equity', 'long_stock', 'short_stock']);
+  // R-IV.1673(f): every word the hub itself has for a stock is among them (`stock_long` and `stock_short` were not).
+  const ADD_POS_STOCK_STRUCTURES = new Set(['stock', 'shares', 'equity', 'long_stock', 'short_stock', 'stock_long', 'stock_short']);
 
   // R-IV.1173(e): a closed row has nothing to add to, so the button is not drawn at all. A
   // control that appears and then refuses is worse than one that is absent.
@@ -8837,7 +8838,7 @@ const X = (function () {
     'call credit spread': 'Call spread', 'long put': 'Long put', 'long call': 'Long call', 'short put': 'Short put', 'short call': 'Short call' };
   // WHAT: the structure and strikes, then the expiry as "Mon D". Equity rows read "Shares".
   function pqWhat(p) {
-    if (p.assetType === 'EQUITY' || /^(stock|equity|shares?)$/i.test(p.structure)) return 'Shares';
+    if (p.assetType === 'EQUITY' || /^(stock( long| short)?|(long|short) stock|equity|shares?)$/i.test(p.structure)) return 'Shares';
     const s = String(p.structure || '').toLowerCase();
     const w = PQ_STRUCT[s] || (s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Position');
     return w + (p.strikes ? ' ' + p.strikes : '') + (p.expiry ? ' · ' + pqMonD(p.expiry) : '');
