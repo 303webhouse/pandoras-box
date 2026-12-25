@@ -5661,7 +5661,7 @@
         </select></div>
         <div class="fld"><label for="f_structure">Structure</label><select id="f_structure">${STRUCTURES.map((s) => `<option value="${s}">${s.replace(/_/g, ' ')}</option>`).join('')}</select></div>
         ${dateFieldHtml('f_trade_date', 'Trade date', 'the day the trade happened — today unless you say otherwise')}
-        ${fld('f_qty', 'Quantity', 'type="number" min="1" value="1"')}
+        ${fld('f_qty', 'Quantity', 'type="number" min="0" step="any" value="1"')}
         ${fld('f_entry', 'Entry price', 'type="number" step="any" placeholder="0.00"')}
         <div class="fld"><label for="f_expiry">Expiry</label>
           <div class="fld-row">
@@ -5709,9 +5709,12 @@
     const td = readDateField('f_trade_date');
     if (td.err) { $('f_msg').className = 'form-msg err'; $('f_msg').textContent = td.err; return; }
     if (!td.iso) { $('f_msg').className = 'form-msg err'; $('f_msg').textContent = 'Enter the trade date.'; return; }
+    // R-IV.1670: the quantity as typed. It was cut to a whole number, and an empty field became 1.
+    const q = readQty('f_qty', isWhole({ structure }));
+    if (q.err) { $('f_msg').className = 'form-msg err'; $('f_msg').textContent = q.err; return; }
     const body = {
       ticker, asset_type: structure === 'stock' ? 'EQUITY' : 'OPTION', structure,
-      entry_price: num('f_entry'), quantity: parseInt(val('f_qty'), 10) || 1, source: 'MANUAL', account: val('f_account'),
+      entry_price: num('f_entry'), quantity: q.n, source: 'MANUAL', account: val('f_account'),
     };
     if (num('f_long') != null) body.long_strike = num('f_long');
     if (num('f_short') != null) body.short_strike = num('f_short');
@@ -5811,6 +5814,16 @@
 
   const addPosStructure = (p) => String((p && p.structure) || '').toLowerCase();
   const addPosMultiplier = (p) => ADD_POS_STOCK_STRUCTURES.has(addPosStructure(p)) ? 1 : 100;
+  // R-IV.1670: shares and coins may be a fraction, contracts are whole. The STRUCTURE says which, as on the
+  // server; the asset type speaks only for a row with no structure.
+  const isWhole = (p) => !(ADD_POS_STOCK_STRUCTURES.has(addPosStructure(p))
+    || (!addPosStructure(p) && /^(EQUITY|CRYPTO)$/i.test(String((p && p.asset_type) || ''))));
+  function readQty(id, whole) {
+    const v = $(id).value, n = Number(v);
+    if (v === '' || !Number.isFinite(n) || n <= 0) return { err: whole ? 'Enter how many contracts.' : 'Enter how many.' };
+    if (whole && !Number.isInteger(n)) return { err: 'Contracts are whole numbers.' };
+    return { n };
+  }
   const addPosIsCredit = (p) => ADD_POS_CREDIT_STRUCTURES.has(addPosStructure(p));
 
   // Multi-leg structures can only be added in whole units: adding 3 contracts to a 2-leg
@@ -5835,7 +5848,7 @@
       </div>
       <div class="form-grid">
         <div class="fld"><label for="a_qty">Quantity to add</label>
-          <input id="a_qty" type="number" min="1" step="1"></div>
+          <input id="a_qty" type="number" min="0" step="${isWhole(p) ? 1 : 'any'}"></div>
         <div class="fld"><label for="a_price">Price per ${mult === 1 ? 'share' : 'contract'}</label>
           <input id="a_price" type="number" step="any"></div>
         <div class="fld"><label for="a_cost">Exact total <span class="add-pos-optional">(optional)</span></label>
@@ -5890,6 +5903,11 @@
     if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
       out.className = 'add-pos-preview-wait';
       out.textContent = 'Enter a quantity and a price.';
+      return;
+    }
+    if (isWhole(p) && !Number.isInteger(qty)) {
+      out.className = 'add-pos-preview-wait';
+      out.textContent = 'Contracts are whole numbers.';
       return;
     }
     const problem = addPosLegRatioProblem(p, qty);
@@ -5962,19 +5980,32 @@
   // in-flight flag as well: the flag stops a second click that arrives before the browser has
   // repainted, which `disabled` alone does not. Neither is a substitute for a server guard,
   // and the gap is reported.
+  //
+  // R-IV.1670: NOT CONNECTED, AND IT SAYS SO. From the day it was built this function threw before it sent
+  // anything (it asked for a helper of submitAdd), so the route behind it has never had a write from a person,
+  // and it is not ready for the first one: it moves no cash, although the preview above says it does; and on a
+  // row that was partly closed it stores the remainder as the size and mixes the sale into the average. ADD
+  // records the same purchase, and the book shows both on one line. True only when the route is repaired.
+  const ADD_LOT_READY = false;
   let addLotInFlight = false;
   async function submitAddToPosition(p) {
     if (addLotInFlight) return;
     const msg = $('a_msg'), btn = $('a_submit');
+    if (!ADD_LOT_READY) {
+      if (msg) { msg.className = 'form-msg err'; msg.textContent = 'Nothing was saved. This form is not connected yet: use ADD, the book shows both on one line.'; }
+      return;
+    }
     const qty = Number($('a_qty') && $('a_qty').value);
     const price = Number($('a_price') && $('a_price').value);
     const exact = $('a_cost') && $('a_cost').value !== '' ? Number($('a_cost').value) : null;
     if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) return;
-    const when = (val('a_when') || '').trim();
+    if (isWhole(p) && !Number.isInteger(qty)) return;                  // the preview says why
+    const td = readDateField('a_when');
+    if (td.err || !td.iso) { if (msg) { msg.className = 'form-msg err'; msg.textContent = td.err || 'Enter the date.'; } return; }
     const body = {
       // The route renamed these in 2026-09 and deliberately does NOT accept the old names,
       // so a stale body gets a 422 naming the field. These are the current ones.
-      fill_time: when ? when : new Date().toISOString().slice(0, 10),
+      fill_time: td.iso,
       qty: qty,
       price: price,
       source: 'MANUAL',
@@ -5989,7 +6020,7 @@
     if (exact != null && qty > 0) {
       body.price = Math.abs(exact) / (addPosMultiplier(p) * qty);
     }
-    const note = (val('a_note') || '').trim();
+    const note = String(($('a_note') && $('a_note').value) || '').trim();
     if (note) body.reason = note;
     addLotInFlight = true;
     const label = btn ? btn.textContent : '';
@@ -6027,13 +6058,13 @@
   }
 
   function openCloseForm(p) {
-    const mult = (p.asset_type || '').toUpperCase() === 'EQUITY' ? 1 : 100;
+    const whole = isWhole(p);
     openModal('Close ' + p.ticker, `
       <div class="form-grid">
         <div class="fld"><label>Position</label><input value="${esc(p.ticker + ' · ' + structureStr(p))}" disabled></div>
         <div class="fld"><label for="c_exit">Exit price</label><input id="c_exit" type="number" step="any" placeholder="${p.current_price != null ? p.current_price : '0.00'}"></div>
         <div class="fld"><label for="c_qty">Quantity</label>
-          <input id="c_qty" type="number" min="1" value="${openQty(p) != null ? openQty(p) : ''}"
+          <input id="c_qty" type="number" min="0" step="${whole ? 1 : 'any'}" value="${openQty(p) != null ? openQty(p) : ''}"
                  placeholder="${openQty(p) != null ? '' : 'how many are you closing?'}">
           <div class="fld-echo${openQty(p) != null ? '' : ' bad'}">${openQty(p) != null
             ? esc(openQty(p) + ' open · from ' + openQtyWhy(p))
@@ -6047,20 +6078,16 @@
         <div class="form-actions"><button type="button" class="btn-danger" id="c_submit">Close position</button><button type="button" class="btn-secondary" id="c_cancel">Cancel</button></div>
       </div>`);
     $('c_cancel').addEventListener('click', closeModal);
-    $('c_submit').addEventListener('click', () => submitClose(p, mult));
+    $('c_submit').addEventListener('click', () => submitClose(p, whole));
     wireDateField('c_close_date');
   }
-  async function submitClose(p, mult) {
+  async function submitClose(p, whole) {
     const exit = $('c_exit').value !== '' ? Number($('c_exit').value) : null;
     if (exit == null) { $('c_msg').className = 'form-msg err'; $('c_msg').textContent = 'Exit price required'; return; }
     // No fallback to `quantity`: closing the size it was OPENED at, when part is already sold,
     // is the write this whole field exists to prevent.
-    const qty = parseInt($('c_qty').value, 10);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      $('c_msg').className = 'form-msg err';
-      $('c_msg').textContent = 'Enter how many you are closing.';
-      return;
-    }
+    const q = readQty('c_qty', whole), qty = q.n;
+    if (q.err) { $('c_msg').className = 'form-msg err'; $('c_msg').textContent = q.err; return; }
     const oq = openQty(p);
     if (oq != null && qty > oq) {
       $('c_msg').className = 'form-msg err';
@@ -6074,8 +6101,10 @@
     if (cd.err) { $('c_msg').className = 'form-msg err'; $('c_msg').textContent = cd.err; return; }
     if (!cd.iso) { $('c_msg').className = 'form-msg err'; $('c_msg').textContent = 'Enter the close date.'; return; }
     const pnl = p.unrealized_pnl != null ? Number(p.unrealized_pnl) : null;   // null is unknown, never a $0 breakeven
+    // R-IV.1670: no exit_value. The hub works it out from the row's own structure; this form's figure was 100
+    // times too high on every share-like row whose asset type was not EQUITY, a coin among them.
     const body = {
-      exit_price: exit, quantity: qty, exit_value: exit * mult * qty,
+      exit_price: exit, quantity: qty,
       trade_outcome: pnl == null ? null : pnl > 0 ? 'WIN' : pnl < 0 ? 'LOSS' : 'BREAKEVEN',
       close_reason: reason, notes: $('c_notes').value || null, exit_date: cd.iso,
     };
@@ -9734,7 +9763,7 @@ const X = (function () {
       panel.innerHTML = '<div class="pw-head"><h3>Position Watch</h3>'
         + '<span class="x pw-x">✕</span></div>'
         + '<div class="pw-body"><div class="rs-wait">'
-        + 'the Position Watch fixture did not load</div></div>';
+        + 'Position Watch did not load. Close it and open it again.</div></div>';
       return;
     }
     const rows = (data.rows || []);
@@ -9802,13 +9831,15 @@ const X = (function () {
   }
 
   async function load() {
-    if (data) return;
+    // Read on every opening: these are the day's alerts, and the panel used to keep its first answer.
     // B2 IS LIVE, so the live route is the source and THE MOCK IS NOT A FALLBACK. If the read
     // fails, render() says so; drawing the fixture instead would show Nick fake alerts that
     // look exactly like real ones, and drawing an empty list would assert "no alerts", which
     // is a claim. The mock fixture stays on disk for the A3 layout, not as a safety net.
     try {
-      const r = await apiFetch(LIVE);
+      // R-IV.1670: through window.__v2. The bare name belongs to the main block of this file, so this read threw,
+      // the catch below swallowed it, and the panel said "did not load" on every opening.
+      const r = await window.__v2.apiFetch(LIVE);
       data = r.ok ? await r.json() : null;
     } catch (_) {
       data = null;
