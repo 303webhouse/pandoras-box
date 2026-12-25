@@ -127,7 +127,7 @@ LOOK = """() => { const b = document.querySelector('.r2-bookbox'), out = {past: 
       const q = document.createRange(); q.selectNodeContents(n); const w = q.getBoundingClientRect(), t = n.textContent.trim().slice(0, 24);
       if (w.width && w.right > R + 0.8) out.past.push(t); if (parseFloat(getComputedStyle(n).fontSize) < 11) out.tiny.push(t); }); });
   b.querySelectorAll('.r2b-id').forEach(n => n.childNodes.forEach(k => { const q = document.createRange(); q.selectNodeContents(k); if (q.getBoundingClientRect().right > n.getBoundingClientRect().right + 0.8) out.cut.push(k.textContent); }));
-  b.querySelectorAll('button').forEach(n => { const r = n.getBoundingClientRect(); if (r.height < 43.5 || r.width < 43.5) out.low.push(n.textContent.slice(0, 12)); });
+  b.querySelectorAll('button').forEach(n => { if (!n.offsetParent) return; const r = n.getBoundingClientRect(); if (r.height < 43.5 || r.width < 43.5) out.low.push(n.textContent.slice(0, 12)); });
   return out; }"""
 CLEAN = {'past': [], 'cut': [], 'tiny': [], 'low': [], 'wide': False}
 

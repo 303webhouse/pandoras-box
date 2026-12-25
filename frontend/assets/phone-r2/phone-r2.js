@@ -2,7 +2,7 @@
  * loads this file and phone-r2.css at 768 px or narrower; ?phone=old loads phone-v2, the look before it.
  *
  * Home draws only from GET /api/phone/home. Each of the seven swipe screens reads ONE route,
- * GET /api/phone/screen/<name>, when it is first swiped to. The fields read are listed in the
+ * GET /api/phone/screen/<name>: once right after Home, and again when it is swiped to. The fields read are listed in the
  * lane's contract (C:\lane-state\phone-r2\CONTRACT.md). A card whose data is absent is left
  * out; nothing says "coming soon" (R-IV.1638(h)).
  *
@@ -250,18 +250,14 @@
       return '<i style="border-color:' + c + ';background:' + (s.changed ? 'transparent' : c) + '"></i>';
     }).join('') + '</span>';
   }
-  function dots(active) {
-    var out = '<span class="r2-dots" role="img" aria-label="' + (active + 1) + ' of 8">';
-    for (var i = 0; i < 8; i++) out += '<i' + (i === active ? ' class="on"' : '') + '></i>';
-    return out + '</span>';
-  }
-  function pills(active) {
-    var out = '<div class="r2-pills">';
-    for (var i = 1; i < 8; i++) {
-      out += '<button type="button" class="r2-pill m" data-r2-go="' + i + '"'
-        + (i === active ? ' aria-current="true"' : '') + '>' + PILLS[i] + '</button>';
-    }
-    return out + '</div>';
+  /* R-IV.1673(a): ONE row of buttons and one row of dots for all the screens, and neither is part of a screen.
+     A swipe moves the data; the row stays where it is and its light runs to the next button with the finger.
+     The light is a second copy of the row, dark letters on teal, of which only one button's width shows. */
+  function pillsHtml() {
+    var names = PILLS.slice(1);
+    return '<div class="r2-pills">' + names.map(function (t, i) {
+      return '<button type="button" class="r2-pill m" data-r2-go="' + (i + 1) + '">' + t + '</button>';
+    }).join('') + '<span class="r2-lit" aria-hidden="true">' + names.map(function (t) { return '<span class="r2-pill m">' + t + '</span>'; }).join('') + '</span></div>';
   }
   /* A range map: yesterday's range (navy), value (teal), the busiest price, the last close,
      the overnight bracket and now (white dot). Prices -> 3.7%..96.3% of the width. */
@@ -638,7 +634,7 @@
     }).join('');
   }
   function homeHtml(home) {
-    if (!has(home) || home.state !== 'ok') return emptyHome() + dots(0);
+    if (!has(home) || home.state !== 'ok') return emptyHome();
     var by = tileMap(home), regular = inSession(home);
     var a = has(home.alarm) && home.alarm.on ? home.alarm : null;
     var slot6 = regular && by.credit ? 'credit' : 'btc';
@@ -647,8 +643,8 @@
     var middle = regular
       ? '<div class="r2-pair">' + flowMini(home.tape) + breadthMini(home) + '</div>' + sectorsCard(home)
       : openMapCard(home) + worldCard(home);
-    if (a) return alarmBand(a) + tiles + triad(a, a.side === 'down') + middle + slowReads(home.calls || {}) + dots(0);
-    return callsHtml(home.calls || {}) + tiles + middle + nextStrip(home) + dots(0);
+    if (a) return alarmBand(a) + tiles + triad(a, a.side === 'down') + middle + slowReads(home.calls || {});
+    return callsHtml(home.calls || {}) + tiles + middle + nextStrip(home);
   }
 
   /* ── Swipe screens ──────────────────────────────────────────────────────────────────────── */
@@ -1145,8 +1141,7 @@
     var present = {};
     if (has(d)) Object.keys(d).forEach(function (k) { if (has(d[k]) || Array.isArray(d[k])) present[k] = true; });
     live.present[name] = present;
-    screenEl(n).innerHTML = pills(n) + body + dots(n);
-    centrePills();
+    screenEl(n).innerHTML = body;
   }
 
   var PILL_WORD = { regular: 'OPEN', pre_market: 'PRE-MARKET', after_hours: 'OVERNIGHT', overnight: 'OVERNIGHT', closed: 'CLOSED' };
@@ -1204,7 +1199,7 @@
      answer, good or bad, and apply once the screen has been drawn. */
   function deskStyles() {
     if (!window.pv2DeskStyles) return;
-    requestAnimationFrame(function () { setTimeout(window.pv2DeskStyles, 0); });
+    requestAnimationFrame(function () { setTimeout(function () { whenStill('desk', window.pv2DeskStyles); }, 0); });
   }
   function readHome() {
     if (document.hidden || !document.documentElement.classList.contains('r2-on')) return;
@@ -1212,38 +1207,55 @@
     /* (b)3: "warming" or an error keeps the last good answer on the screen; its age keeps counting. */
     getJson('/api/phone/home').then(function (d) {
       deskStyles();
-      setTimeout(loadBook, 400);
+      setTimeout(function () { whenStill('book', loadBook); }, 400);
       if (!has(d) || d.state !== 'ok') { paintHeader(); return; }
-      live.home = d; paintHome();
-      if (index === 3 || index === 4) paintScreen(index);      // both compare dates with last_session
+      live.home = d;
+      whenStill('home', function () {
+        paintHome();
+        if (index === 3 || index === 4) paintScreen(index);      // both compare dates with last_session
+      });
+      setTimeout(readAhead, 700);
     }, function () { deskStyles(); paintHeader(); });
   }
   function readScreen(n, force) {
     var name = SCREENS[n];
-    if (!name || n === 0 || document.hidden) return;
+    if (!name || n === 0 || document.hidden || asking[name]) return Promise.resolve();
     var at = live.at[name] || 0;
-    if (!force && Date.now() - at < SCREEN_MS - 2000) return;
-    live.at[name] = Date.now();
-    getJson('/api/phone/screen/' + name).then(function (d) {
-      if (has(d) && d.state === 'ok') { live.screens[name] = d; paintScreen(n); }
-      else if (!live.screens[name]) paintScreen(n);
-    }, function () { if (!live.screens[name]) paintScreen(n); });
+    if (!force && Date.now() - at < SCREEN_MS - 2000) return Promise.resolve();
+    live.at[name] = Date.now(); asking[name] = true;
+    var draw = function () { asking[name] = false; whenStill(name, function () { paintScreen(n); }); };
+    return getJson('/api/phone/screen/' + name).then(function (d) {
+      if (has(d) && d.state === 'ok') { live.screens[name] = d; draw(); }
+      else if (!live.screens[name]) draw();
+      else asking[name] = false;
+    }, function () { if (!live.screens[name]) draw(); else asking[name] = false; });
+  }
+  /* R-IV.1673(a): once Home stands, each screen is asked for once, one after the other, so a swipe finds it
+     drawn and not a set of empty boxes. The hub answers these from memory. */
+  var asking = {}, asksAhead = false;
+  function readAhead() {
+    if (asksAhead || document.hidden || !live.home) return;
+    var n = SCREENS.findIndex(function (name, i) { return i > 0 && !live.at[name]; });
+    if (n < 0) return;
+    asksAhead = true;
+    readScreen(n, false).then(function () { asksAhead = false; setTimeout(readAhead, 120); });
   }
 
   /* ── Shell and behaviour ───────────────────────────────────────────────────────────────── */
   function shell() {
-    var screens = '';
-    for (var i = 0; i < 8; i++) {
-      screens += '<section class="r2-screen" data-r2-n="' + i + '" aria-label="' + (i ? PILLS[i] : 'HOME') + '">'
-        + (i ? pills(i) + emptyScreen(SCREENS[i]) : emptyHome()) + dots(i) + '</section>';
-    }
+    var screens = SCREENS.map(function (name, i) {
+      return '<section class="r2-screen" data-r2-n="' + i + '" aria-label="' + (i ? PILLS[i] : 'HOME') + '">' + (i ? emptyScreen(name) : emptyHome()) + '</section>';
+    });
     return '<header class="r2-top">'
       + '<button type="button" class="r2-brand" data-r2-go="0" aria-label="PANDORA">PANDORA</button><span class="r2-grow"></span>'
       + '<span class="r2-pill-s m" hidden></span><span class="r2-breaker m" hidden>BREAKER</span>'
       + '<span class="r2-age"><i class="r2-dot"></i><span class="r2-agew m"></span></span>'
       + '<button type="button" class="r2-q" data-r2-key aria-label="?"><span class="m">?</span></button>'
       + '</header>'
-      + '<div class="r2-main"><div class="r2-track">' + screens + '</div><div class="r2-keybox" hidden></div></div>'
+      /* Home has no buttons. The row begins at FUTURES and stays put from there on (position: sticky), so the
+         browser itself brings it in from Home, together with the screen. */
+      + '<div class="r2-main"><div class="r2-track">' + screens[0] + '<div class="r2-rest"><div class="r2-bar">' + pillsHtml() + '</div>' + screens.slice(1).join('') + '</div></div>'
+      + '<span class="r2-dots" role="img">' + times(8, '<i></i>') + '</span><div class="r2-keybox" hidden></div></div>'
       + '<nav class="r2-nav" aria-label="AGORA STATER ABACUS BOOK">'
       + '<a class="r2-deck m" href="/app" aria-current="page">AGORA</a>'
       + '<a class="r2-deck m" href="/app/stater">STATER</a>'
@@ -1254,26 +1266,90 @@
   function mark(i) {
     var was = index;
     index = clamp(i, 0, 7);
-    if (index !== was) { closeKey(); readScreen(index, false); }
+    if (index !== was) { closeKey(); say(); readScreen(index, !live.screens[SCREENS[index]]); }
+  }
+  /* Which button and which dot are on, for a screen reader; the light itself is drawn by glide(). */
+  function say() {
+    buttons.forEach(function (b, i) { if (i + 1 === index) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    dotRow.setAttribute('aria-label', (index + 1) + ' of 8');
   }
   function go(i, smooth) {
     var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     closeKey();
-    track.scrollTo({ left: i * track.clientWidth, behavior: smooth && !calm ? 'smooth' : 'auto' });
+    /* The screens it passes on the way are not read: only the one that was tapped. */
+    tapped = Math.abs(track.scrollLeft / size.page - i) > 0.01 ? i : null;
+    if (tapped != null) { touchedAt = Date.now(); busy(); }
+    track.scrollTo({ left: i * size.page, behavior: smooth && !calm ? 'smooth' : 'auto' });
     mark(i);
   }
-  function centrePills() {
-    root.querySelectorAll('.r2-pills').forEach(function (row) {
-      var on = row.querySelector('[aria-current="true"]');
-      /* offsetLeft is measured from the track (the positioned ancestor), so take the row's off. */
-      if (on) row.scrollLeft = on.offsetLeft - row.offsetLeft - (row.clientWidth - on.offsetWidth) / 2;
+
+  /* ── The light on the row (R-IV.1673(a)) ── p is where the screens stand, 0 to 7, and in between while a
+     finger moves them. The light, the dots and the row's own scroll are three drawings of that one number. */
+  var bar, row, lit, dotRow, buttons = [], spots = [], seen = 0, leg = null, tapped = null, moving = false, rest = 0, later = {}, size = null;
+  function measure() {
+    if (!row.clientWidth) return;
+    var l = lit.getBoundingClientRect();
+    spots = buttons.map(function (b) { var r = b.getBoundingClientRect(); return { x: r.left - l.left, w: r.width }; });
+    size = { page: track.getBoundingClientRect().width, row: row.clientWidth, all: row.scrollWidth, lit: l.width };
+    leg = null;
+  }
+  function spot(p) {
+    var q = clamp(p, 1, 7) - 1, i = Math.min(5, Math.floor(q)), f = q - i, a = spots[i], b = spots[i + 1];
+    return { x: a.x + (b.x - a.x) * f, w: a.w + (b.w - a.w) * f };
+  }
+  function centred(p) { var o = spot(p); return clamp(o.x + o.w / 2 - size.row / 2, 0, size.all - size.row); }
+  function glide(p) {
+    if (!size) return;
+    p = clamp(p, 0, 7);
+    var o = spot(p);
+    lit.style.setProperty('--l', o.x.toFixed(2) + 'px');
+    lit.style.setProperty('--r', (size.lit - o.x - o.w).toFixed(2) + 'px');
+    [].forEach.call(dotRow.children, function (d, i) { d.style.setProperty('--on', Math.max(0, 1 - Math.abs(p - i)).toFixed(3)); });
+    /* The row starts from wherever a thumb left it, and has the next button in its middle when the screen is there. */
+    if (p === seen) return;
+    var to = tapped != null ? tapped : Math.abs(p - seen) >= 1 ? p : p > seen ? Math.floor(seen + 0.001) + 1 : Math.ceil(seen - 0.001) - 1;
+    if (!leg || leg.to !== to) leg = { from: seen, to: to, s: row.scrollLeft };
+    row.scrollLeft = leg.s + (centred(leg.to) - leg.s) * (leg.to === leg.from ? 1 : clamp((p - leg.from) / (leg.to - leg.from), 0, 1));
+    seen = p;
+  }
+  /* NOTHING IS DRAWN INTO A SCREEN WHILE THE SCREENS MOVE OR A FINGER IS ON THEM. When what is inside them changes,
+     the browser puts the last screen back in place at once, and the swipe jumps back under the finger. So an answer
+     that comes in the middle waits until they rest: 0.14 s after the last movement, with one screen exactly in its
+     place, a tapped one reached and no finger down. (Four seconds without any movement count as rest too: a lifted
+     finger is not always reported.) */
+  var finger = 0, touchedAt = 0;
+  function whenStill(key, draw) { if (moving) later[key] = draw; else draw(); }
+  function busy() { moving = true; clearTimeout(rest); rest = setTimeout(settled, 140); }
+  function touched(e) { finger = e.touches.length; touchedAt = Date.now(); busy(); }
+  function settled() {
+    clearTimeout(rest);
+    var p = size ? track.scrollLeft / size.page : 0;
+    if ((finger || Math.abs(p - (tapped != null ? tapped : Math.round(p))) > 0.01) && Date.now() - touchedAt < 4000) { rest = setTimeout(settled, 140); return; }
+    moving = false; tapped = null;
+    var all = later; later = {};
+    Object.keys(all).forEach(function (k) { all[k](); });
+    measure();
+    readAhead();
+  }
+  function moved() {
+    touchedAt = Date.now(); busy();
+    if (frame) return;
+    frame = requestAnimationFrame(function () {
+      frame = 0;
+      if (!track.clientWidth || !size) return;
+      var p = track.scrollLeft / size.page, near = Math.round(p);
+      glide(Math.abs(p - near) < 0.004 ? near : p);
+      if (tapped == null) mark(near);
     });
   }
   function realign() {
     if (track.clientWidth && track.clientWidth !== width) {
       width = track.clientWidth;
-      track.scrollTo({ left: index * width, behavior: 'auto' });
-      centrePills();
+      measure();
+      seen = index; tapped = null;
+      track.scrollTo({ left: index * size.page, behavior: 'auto' });
+      row.scrollLeft = centred(index);
+      glide(index);
     }
   }
   function openKey() {
@@ -1323,14 +1399,15 @@
     document.body.appendChild(root);
     track = root.querySelector('.r2-track');
     keyBox = root.querySelector('.r2-keybox');
+    bar = root.querySelector('.r2-bar'); row = root.querySelector('.r2-pills'); lit = root.querySelector('.r2-lit'); dotRow = root.querySelector('.r2-dots');
+    buttons = [].slice.call(row.querySelectorAll('button'));
+    say();
 
-    track.addEventListener('scroll', function () {
-      if (frame) return;
-      frame = requestAnimationFrame(function () {
-        frame = 0;
-        if (track.clientWidth) mark(Math.round(track.scrollLeft / track.clientWidth));
-      });
-    }, { passive: true });
+    track.addEventListener('scroll', function (e) { if (e.target === track) moved(); }, { passive: true });
+    track.addEventListener('scrollend', function (e) { if (e.target === track) settled(); });
+    ['touchstart', 'touchend', 'touchcancel'].forEach(function (k) { track.addEventListener(k, touched, { passive: true }); });
+    /* A finger put down on the screens takes over from a tapped button's glide. */
+    track.addEventListener('pointerdown', function (e) { if (!bar.contains(e.target)) tapped = null; }, { passive: true });
 
     root.addEventListener('click', function (e) {
       /* From BOOK, the name and AGORA lead back to the screens without loading the page again. */
@@ -1346,13 +1423,18 @@
     window.addEventListener('resize', function () {
       if (document.documentElement.classList.contains('r2-on')) realign();
     });
+    /* Back from the older panel the screens are put in their place again. Only then: other words come and go in
+       this class too (the head's own, eight seconds after opening), and in a swipe this would pull the screen back. */
+    var covered = false;
     new MutationObserver(function () {
-      if (!document.documentElement.classList.contains('pp-open')) { width = 0; realign(); }
+      var now = document.documentElement.classList.contains('pp-open');
+      if (covered && !now) { width = 0; realign(); }
+      covered = now;
     }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
     /* The four words are fitted by width, so they are fitted again when their letters arrive. */
     if (document.fonts && document.fonts.load) {
-      document.fonts.load("20px 'Orbit'").then(function () { if (live.home) fitWords(screenEl(0)); }, function () {});
+      document.fonts.load("20px 'Orbit'").then(function () { if (live.home) whenStill('fit', function () { fitWords(screenEl(0)); }); }, function () {});
     }
     setInterval(readHome, HOME_MS);
     setInterval(function () { if (index) readScreen(index, false); }, 15000);

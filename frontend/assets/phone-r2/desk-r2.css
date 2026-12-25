@@ -29,7 +29,10 @@ html.r2w-on #r2.r2-desk {
 /* A card leads nowhere here: everything it could lead to is on the screen already. */
 #r2.r2-desk .r2w-strip button, #r2.r2-desk .r2w-sec:not([data-w="book"]) button, #r2.r2-desk .r2w-alarm button { cursor: default; }
 #r2.r2-desk .r2-bookbox { position: static; padding: 0; gap: 8px; overflow: visible; background: none; }
-#r2.r2-desk .r2b-tabs > * { min-height: 34px; }
+#r2.r2-desk .r2b-body, #r2.r2-desk .r2b-tabs[hidden] + .r2b-body { gap: 8px; padding-top: 0; }
+#r2.r2-desk .r2b-tabs { position: relative; margin: 0; padding: 0; }
+#r2.r2-desk .r2b-lit { inset: 0; }
+#r2.r2-desk .r2b-tabs > :not(.r2b-lit), #r2.r2-desk .r2b-lit > span { min-height: 34px; }
 #r2.r2-desk .r2b-tabs > :not([aria-selected="true"]):hover, #r2.r2-desk .r2b-more:hover { color: #e2e8f0; border-color: #33466e !important; }
 #r2.r2-desk .r2b-row:hover { background: #0d152b; box-shadow: 0 0 0 4px #0d152b; }
 #r2.r2-desk .r2b-x:hover, #r2.r2-desk .r2b-act:hover { border-color: #14b8a6 !important; }

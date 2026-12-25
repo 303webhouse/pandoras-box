@@ -16,7 +16,7 @@
   if (!K || window.r2Book) return;
   var esc = K.esc, num = K.num, has = K.has, clamp = K.clamp, hd = K.hd, C = K.colours;
   var DASH = '\u2014', MINUS = '\u2212', X = '\u00d7', DOTSEP = ' \u00b7 ';
-  var root = K.root(), box = null, data = null, sel = null, acct = 'ALL', timer = 0, asked = 0, failed = false;
+  var root = K.root(), box = null, tabs = null, body = null, data = null, sel = null, acct = 'ALL', timer = 0, asked = 0, failed = false;
   var MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 
   /* ── Words and numbers ── */
@@ -160,10 +160,7 @@
   function bookHtml() {
     var s = (data.scopes || {})[acct] || (data.scopes || {}).ALL || {};
     var lines = (data.lines || []).filter(function (l) { return acct === 'ALL' || l.account === acct; });
-    var tabs = [{ key: 'ALL', label: 'ALL' }].concat(data.accounts || []);
-    return '<div class="r2b-tabs" role="tablist">' + tabs.map(function (a) {
-      return '<button type="button" role="tab" class="m" data-b-acct="' + esc(a.key) + '" aria-selected="' + (a.key === acct) + '">' + esc(a.label) + '</button>';
-    }).join('') + '</div>' + scopeTiles(s, acct) + ladder(s.moves) + smalls(s) + expiries(s.expiry) + listHtml(lines)
+    return scopeTiles(s, acct) + ladder(s.moves) + smalls(s) + expiries(s.expiry) + listHtml(lines)
       + '<button type="button" class="r2b-more m" data-b-old>ADD' + DOTSEP + 'CLOSED' + DOTSEP + 'CASH</button>';
   }
 
@@ -283,15 +280,33 @@
   function isOpen() { return !!box && !box.hidden; }
   function level() { if (WIDE) return sel ? 2 : 1; var m = /^#book(\/1)?$/.exec(location.hash || ''); return !m ? 0 : m[1] && sel ? 2 : 1; }
   function lineBy(id) { return ((data && data.lines) || []).filter(function (l) { return l.id === id; })[0]; }
+  /* R-IV.1673(a): the account buttons are drawn once and stay; only what is under them is drawn again. The light
+     that runs from one to the next is a second copy of the row, dark letters on teal, cut to one button (the CSS). */
+  function drawTabs() {
+    var list = data ? [{ key: 'ALL', label: 'ALL' }].concat(data.accounts || []) : [], names = list.map(function (a) { return a.key + ' ' + a.label; }).join('|');
+    if (tabs.getAttribute('data-names') !== names) {
+      tabs.setAttribute('data-names', names);
+      tabs.style.setProperty('--n', list.length || 4);
+      tabs.innerHTML = !list.length ? new Array(5).join('<span></span>') : list.map(function (a) {
+        return '<button type="button" role="tab" class="m" data-b-acct="' + esc(a.key) + '">' + esc(a.label) + '</button>';
+      }).join('') + '<span class="r2b-lit m" aria-hidden="true">' + list.map(function (a) { return '<span>' + esc(a.label) + '</span>'; }).join('') + '</span>';
+    }
+    list.forEach(function (a, i) {
+      tabs.children[i].setAttribute('aria-selected', String(a.key === acct));
+      if (a.key === acct) tabs.style.setProperty('--k', i);
+    });
+  }
   function paint() {
     if (!isOpen()) return;
     var one = level() === 2 && lineBy(sel), keep = box.getAttribute('data-view') === (one ? sel : acct) ? box.scrollTop : 0;
-    if (data) box.innerHTML = one ? oneHtml(one) : bookHtml();
-    else box.innerHTML = failed ? '<section class="r2-card">' + hd('BOOK', amber('no reading')) + '</section>' : EMPTY;
+    tabs.hidden = !!one || (!data && failed);
+    drawTabs();
+    if (data) body.innerHTML = one ? oneHtml(one) : bookHtml();
+    else body.innerHTML = failed ? '<section class="r2-card">' + hd('BOOK', amber('no reading')) + '</section>' : EMPTY;
     box.setAttribute('data-view', one ? sel : acct);
     box.scrollTop = keep;
   }
-  var EMPTY = '<div class="r2b-tabs">' + new Array(5).join('<span></span>') + '</div><div class="r2-tiles">' + new Array(4).join('<span class="r2-tile"></span>') + '</div><span class="r2-card" style="height:128px"></span>'
+  var EMPTY = '<div class="r2-tiles">' + new Array(4).join('<span class="r2-tile"></span>') + '</div><span class="r2-card" style="height:128px"></span>'
     + '<span class="r2-card" style="height:46px"></span><span class="r2-card" style="height:104px"></span><span class="r2-card" style="height:260px"></span>';
   function read(fresh) {
     if (!isOpen() || document.hidden) return;
@@ -313,7 +328,7 @@
     root.querySelector('[data-r2-book]').setAttribute('aria-expanded', String(on));
     clearInterval(timer);
     if (on) { K.closeKey(); paint(); read(false); timer = setInterval(function () { if (Date.now() - asked > 14000) read(false); }, 15000); }
-    else { sel = null; box.innerHTML = ''; }
+    else { sel = null; body.innerHTML = ''; }
   }
   function go(hash) {
     if (WIDE) { paint(); return; }
@@ -333,6 +348,8 @@
 
   box = document.createElement('div');
   box.className = 'r2-bookbox'; box.hidden = !WIDE;
+  box.innerHTML = '<div class="r2b-tabs" role="tablist"></div><div class="r2b-body"></div>';
+  tabs = box.firstChild; body = box.lastChild;
   if (WIDE) K.column().appendChild(box);
   else root.querySelector('.r2-main').insertBefore(box, root.querySelector('.r2-keybox'));
   box.addEventListener('click', function (e) {

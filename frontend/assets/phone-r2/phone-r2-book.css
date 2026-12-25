@@ -1,19 +1,29 @@
 /* BOOK in the new look (R-IV.1662). Sizes and colours are the drawing's (rulings\phone-r2\book), at
    360 x 740: nothing under 11 px, tap targets 44 px. Every rule is scoped to #r2. */
 #r2 .r2-bookbox {
-  position: absolute; inset: 0; background: #050810; box-sizing: border-box; padding: 7px 12px 10px;
+  position: absolute; inset: 0; background: #050810; box-sizing: border-box; padding: 0 12px 10px;
   display: flex; flex-direction: column; gap: 6px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; z-index: 1;
 }
 #r2 .r2-bookbox > * { flex: none; }
 #r2.r2-in-book .r2-deck[aria-current="page"] { color: #7f90aa; border-top-color: transparent; background: none; }
 #r2.r2-in-book .r2-book { color: #14b8a6; border-color: #14b8a6 !important; background: rgba(20,184,166,0.12); }
 
-#r2 .r2b-tabs { display: flex; gap: 6px; }
-#r2 .r2b-tabs > * {
+/* R-IV.1673(a): the account buttons stay at the top while the book scrolls under them, and their light runs from
+   one to the next: a second copy of the row, dark on teal, of which one button's width shows. --n buttons, the --k-th on. */
+#r2 .r2b-tabs { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; background: #050810; padding: 7px 0 6px; margin-bottom: -6px; }
+#r2 .r2b-tabs > :not(.r2b-lit), #r2 .r2b-lit > span {
   flex: 1; min-width: 0; min-height: 44px; box-sizing: border-box; border: 1px solid #1b2745; border-radius: 999px; font-size: 12px; letter-spacing: 1px;
   color: #8b98ad; text-align: center;
 }
-#r2 .r2b-tabs > [aria-selected="true"] { color: #050810; background: #14b8a6; border-color: #14b8a6; }
+#r2 .r2b-lit {
+  position: absolute; inset: 7px 0 6px; display: flex; gap: 6px; background: #14b8a6; pointer-events: none; --w: calc((100% + 6px) / var(--n));
+  clip-path: inset(0 calc(100% + 6px - (var(--k, 0) + 1) * var(--w)) 0 calc(var(--k, 0) * var(--w)) round 22px); transition: clip-path 0.24s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+#r2 .r2b-lit > span { display: flex; align-items: center; justify-content: center; border-color: transparent; color: #050810; }
+@media (prefers-reduced-motion: reduce) { #r2 .r2b-lit { transition: none; } }
+#r2 .r2b-body { display: flex; flex-direction: column; gap: 6px; }
+#r2 .r2b-tabs[hidden] + .r2b-body { padding-top: 7px; }
+#r2 .r2b-body > * { flex: none; }
 
 #r2 .r2-card.r2b-lad { padding: 8px 12px; gap: 6px; }
 #r2 .r2b-cells { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 7px; text-align: center; }

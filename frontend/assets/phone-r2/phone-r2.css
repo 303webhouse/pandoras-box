@@ -69,32 +69,39 @@ html.r2-on .pp-panel, html.r2-on .rp-panel { top: 0; }
 /* ── Track ────────────────────────────────────────────────────────────── */
 #r2 .r2-main { flex: 1; min-height: 0; position: relative; }
 #r2 .r2-track {
-  position: absolute; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden;
+  position: absolute; inset: 0 0 19px; display: flex; overflow-x: auto; overflow-y: hidden;
   scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain;
 }
 #r2 .r2-track::-webkit-scrollbar { display: none; }
 #r2 .r2-screen {
   flex: none; width: 100%; height: 100%; box-sizing: border-box; scroll-snap-align: start; scroll-snap-stop: always;
-  padding: 7px 12px 3px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; overflow-x: hidden;
+  padding: 7px 12px 6px; display: flex; flex-direction: column; gap: 6px; overflow-y: auto; overflow-x: hidden;
 }
-#r2 .r2-screen[data-r2-n]:not([data-r2-n="0"]) { gap: 7px; }
+#r2 .r2-screen[data-r2-n]:not([data-r2-n="0"]) { gap: 7px; padding-bottom: 7px; }
 #r2 .r2-screen > * { flex: none; }
 #r2 .r2-keybox {
   position: absolute; inset: 0; background: #050810; box-sizing: border-box; padding: 7px 12px 3px;
   display: flex; flex-direction: column; gap: 7px; overflow-y: auto; z-index: 2;
 }
 
-#r2 .r2-dots { display: flex; align-items: center; justify-content: center; gap: 5px; height: 16px; }
-#r2 .r2-dots i { width: 6px; height: 6px; border-radius: 3px; background: #223258; display: inline-block; }
-#r2 .r2-dots i.on { width: 16px; background: #14b8a6; }
-
-#r2 .r2-pills { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 1px; }
+/* R-IV.1673(a): one row of buttons and one row of dots for all the screens. The seven screens share a grid whose
+   first line is the row; "sticky" holds it at the left edge while the screens pass underneath. */
+#r2 .r2-rest { flex: none; width: 700%; height: 100%; display: grid; grid-template: 52px minmax(0, 1fr) / repeat(7, minmax(0, 1fr)); }
+#r2 .r2-bar { grid-area: 1 / 1 / 2 / -1; justify-self: start; position: sticky; left: 0; z-index: 1; width: calc(100% / 7); box-sizing: border-box; padding-top: 7px; }
+#r2 .r2-pills { position: relative; display: flex; gap: 6px; padding-left: 12px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+#r2 .r2-pills::after { content: ''; flex: 0 0 6px; }
 #r2 .r2-pills::-webkit-scrollbar { display: none; }
 #r2 .r2-pill {
   display: flex; align-items: center; min-height: 44px; flex: none; padding: 0 12px; font-size: 12px; letter-spacing: 1px;
   border-radius: 999px; white-space: nowrap; color: #8b98ad; border: 1px solid #1b2745; box-sizing: border-box;
 }
-#r2 .r2-pill[aria-current="true"] { color: #050810; background: #14b8a6; border-color: #14b8a6; }
+/* The light: the same row again in dark letters on teal, cut to one button's width by phone-r2.js. */
+#r2 .r2-lit { position: absolute; left: 0; top: 0; display: flex; gap: 6px; padding-left: 12px; background: #14b8a6; clip-path: inset(0 var(--r, 100%) 0 var(--l, 0px) round 22px); pointer-events: none; }
+#r2 .r2-lit .r2-pill { color: #050810; border-color: transparent; }
+
+#r2 .r2-dots { contain: strict; position: absolute; left: 0; right: 0; bottom: 0; height: 19px; padding-bottom: 3px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 5px; }
+#r2 .r2-dots i { position: relative; width: calc(6px + 10px * var(--on, 0)); height: 6px; border-radius: 3px; background: #223258; display: inline-block; }
+#r2 .r2-dots i::after { content: ''; position: absolute; inset: 0; border-radius: 3px; background: #14b8a6; opacity: var(--on, 0); }
 
 /* ── Shared pieces ────────────────────────────────────────────────────── */
 #r2 .r2-card {
