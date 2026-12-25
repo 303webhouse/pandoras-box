@@ -9092,9 +9092,6 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
     const rhBalEl = document.getElementById('rhBalance');
     if (rhBalEl) {
         rhBalEl.textContent = '$' + rhBalance.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
-        rhBalEl.style.cursor = 'pointer';
-        rhBalEl.title = 'Click to update Robinhood balance from broker screenshot';
-        rhBalEl.onclick = () => showBalanceEditModalRH('Robinhood', rhBalance);
     }
     // Drift banner — shown only when stored balance and computed (cash+positions) diverge >$100
     const driftBannerEl = document.getElementById('rhDriftBanner');
@@ -9104,9 +9101,9 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
         //
         // `drift_dollars || 0` would have turned that null into 0 and hidden this banner
         // altogether — swapping a misleading number for silence, with the stored balance two
-        // weeks out and the page saying nothing. A withheld figure is shown under its OWN name,
-        // with the same Reconcile button, because updating the stored balance is exactly the
-        // thing that answers it.
+        // weeks out and the page saying nothing. A withheld figure is shown under its OWN name.
+        // R-IV.1673(f): its Reconcile button went with the page's cash forms; the line under this
+        // banner leads to the new page, where cash is set.
         const updatedAt = rhSummary.balance_updated_at ? new Date(rhSummary.balance_updated_at) : null;
         const ageDays = updatedAt ? Math.round((Date.now() - updatedAt.getTime()) / 86400000) : null;
         const ageStr = ageDays !== null ? `Row last touched ${ageDays}d ago` : '';
@@ -9119,12 +9116,8 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
                 : `⚠ Balance drift ${drift >= 0 ? '+' : '-'}$${Math.abs(drift).toFixed(0)} vs computed`;
             driftBannerEl.innerHTML = `
                 <span class="drift-warning">${headline}</span>
-                ${ageStr ? `<span class="drift-age">${ageStr}</span>` : ''}
-                <button class="drift-reconcile-btn">Reconcile</button>`;
+                ${ageStr ? `<span class="drift-age">${ageStr}</span>` : ''}`;
             driftBannerEl.style.display = 'flex';
-            driftBannerEl.querySelector('.drift-reconcile-btn').addEventListener('click', () =>
-                showBalanceEditModalRH('Robinhood', rhBalance)
-            );
         } else {
             driftBannerEl.style.display = 'none';
             driftBannerEl.innerHTML = '';
@@ -9135,9 +9128,7 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
         const cashStr = '$' + rhSummary.cash.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
         const posVal = rhSummary.position_value || 0;
         const posStr = '$' + posVal.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
-        rhBreakdown.innerHTML = `<span class="rh-cash-link" title="Update cash balance">Cash ${cashStr}</span><button class="withdraw-btn" title="Log withdrawal or deposit">W/D</button><span>Positions ${posStr}</span>`;
-        rhBreakdown.querySelector('.rh-cash-link').addEventListener('click', () => showCashUpdateModal(rhSummary.cash));
-        rhBreakdown.querySelector('.withdraw-btn').addEventListener('click', () => showWithdrawModal('Robinhood'));
+        rhBreakdown.innerHTML = `<span>Cash ${cashStr}</span><span>Positions ${posStr}</span>`;
     }
     const rhMeta = document.getElementById('rhMeta');
     if (rhMeta) {
@@ -9149,7 +9140,7 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
         rhMeta.textContent = parts.join(' \u00B7 ');
     }
 
-    // Fidelity Active Trading (Roth) — live from DB + click-to-edit cash + W/D
+    // Fidelity Active Trading (Roth) — live from DB
     const actEl = document.getElementById('fidelityActiveBalance');
     if (actEl) {
         actEl.textContent = '$' + fidRothBalance.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
@@ -9158,32 +9149,20 @@ function renderPortfolioSummaryWidget(rhSummary, fidRothSummary, pnlData, balanc
     if (fidActiveBreakdown) {
         const fidCash = fidRothSummary.cash || 0;
         const fidCashStr = '$' + fidCash.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
-        fidActiveBreakdown.innerHTML = `<span class="rh-cash-link" title="Update Fidelity Roth cash">Cash ${fidCashStr}</span><button class="withdraw-btn" title="Log withdrawal or deposit">W/D</button>`;
-        fidActiveBreakdown.querySelector('.rh-cash-link').addEventListener('click', () => showCashUpdateModal(fidCash, 'Fidelity Roth'));
-        fidActiveBreakdown.querySelector('.withdraw-btn').addEventListener('click', () => showWithdrawModal('Fidelity Roth'));
+        fidActiveBreakdown.innerHTML = `<span>Cash ${fidCashStr}</span>`;
     }
 
-    // Fidelity Retirement — from DB, with editable sub-accounts + W/D
+    // Fidelity Retirement — from DB
     const retEl = document.getElementById('fidelityRetirementBalance');
     if (retEl) retEl.textContent = '$' + fidRetirement.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
 
     const ret401a = document.getElementById('fid401aBalance');
     if (ret401a) {
         ret401a.textContent = '$' + fid401a.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
-        ret401a.classList.add('rh-cash-link');
-        ret401a.title = 'Update 401A balance';
-        ret401a.onclick = () => showBalanceEditModal('Fidelity 401A', fid401a);
     }
     const ret403b = document.getElementById('fid403bBalance');
     if (ret403b) {
         ret403b.textContent = '$' + fid403b.toLocaleString('en-US', {minimumFractionDigits: 0, maximumFractionDigits: 0});
-        ret403b.classList.add('rh-cash-link');
-        ret403b.title = 'Update 403B balance';
-        ret403b.onclick = () => showBalanceEditModal('Fidelity 403B', fid403b);
-    }
-    const retWd = document.getElementById('fidRetirementWd');
-    if (retWd) {
-        retWd.onclick = () => showWithdrawModal('Fidelity 401A', 'deposit');
     }
 }
 
@@ -9215,219 +9194,6 @@ function initChartExpand() {
         btn.title = chartExpanded ? 'Collapse chart' : 'Expand chart';
         // Nudge the TradingView widget to re-fit the new container height.
         window.dispatchEvent(new Event('resize'));
-    });
-}
-
-function showCashUpdateModal(currentCash, accountName) {
-    accountName = accountName || 'Robinhood';
-    const accountKey = accountName.toUpperCase().replace(/ /g, '_');
-    const existing = document.getElementById('cashUpdateModal');
-    if (existing) existing.remove();
-
-    const modal = document.createElement('div');
-    modal.id = 'cashUpdateModal';
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="cash-update-modal">
-            <h3>Update ${accountName} Cash</h3>
-            <input type="number" id="cashUpdateInput" step="0.01" value="${(currentCash || 0).toFixed(2)}" />
-            <div class="cash-modal-actions">
-                <button id="cashUpdateSave" class="cash-modal-btn save">Save</button>
-                <button id="cashUpdateCancel" class="cash-modal-btn cancel">Cancel</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-
-    const input = document.getElementById('cashUpdateInput');
-    input.select();
-
-    document.getElementById('cashUpdateSave').addEventListener('click', async () => {
-        const val = parseFloat(input.value);
-        if (isNaN(val)) return;
-        try {
-            const resp = await fetch(`${API_URL}/v2/positions/reconcile-cash`, {
-                method: 'POST',
-                headers: authHeaders(),
-                body: JSON.stringify({cash: val, account: accountKey}),
-            });
-            const data = await resp.json();
-            modal.remove();
-            loadPortfolioSummary();
-            if (data.drift && Math.abs(data.drift) > 0.01) {
-                console.log(`Cash reconciled: drift was $${data.drift > 0 ? '+' : ''}${data.drift.toFixed(2)}`);
-            }
-        } catch (e) {
-            console.error('Failed to update cash:', e);
-        }
-    });
-
-    document.getElementById('cashUpdateCancel').addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') document.getElementById('cashUpdateSave').click();
-        if (e.key === 'Escape') modal.remove();
-    });
-}
-
-// Balance modal variant for accounts WITH positions (e.g., Robinhood). Sends
-// only `balance` so the COALESCE'd backend preserves the running cash. The
-// generic showBalanceEditModal below sends `cash: val` too — fine for Fidelity
-// retirement accounts (no positions, balance==cash) but would wipe cash for RH.
-async function showBalanceEditModalRH(accountName, currentBalance) {
-    const existing = document.getElementById('cashUpdateModal');
-    if (existing) existing.remove();
-
-    const modal = document.createElement('div');
-    modal.id = 'cashUpdateModal';
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="cash-update-modal">
-            <h3>Update ${accountName} Balance</h3>
-            <p style="font-size:11px;opacity:0.7;margin:4px 0 8px;">Enter total account value from broker. Cash field will not be touched.</p>
-            <input type="number" id="cashUpdateInput" step="0.01" value="${(currentBalance || 0).toFixed(2)}" />
-            <div class="cash-modal-actions">
-                <button id="cashUpdateSave" class="cash-modal-btn save">Save</button>
-                <button id="cashUpdateCancel" class="cash-modal-btn cancel">Cancel</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-    const input = document.getElementById('cashUpdateInput');
-    input.select();
-    document.getElementById('cashUpdateSave').addEventListener('click', async () => {
-        const val = parseFloat(input.value);
-        if (isNaN(val)) return;
-        try {
-            await fetch(`${API_URL}/portfolio/balances/update`, {
-                method: 'POST',
-                headers: authHeaders(),
-                body: JSON.stringify({account_name: accountName, balance: val}),
-            });
-            modal.remove();
-            loadPortfolioSummary();
-        } catch (e) { console.error('Failed to update balance:', e); }
-    });
-    document.getElementById('cashUpdateCancel').addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') document.getElementById('cashUpdateSave').click();
-        if (e.key === 'Escape') modal.remove();
-    });
-}
-
-function showBalanceEditModal(accountName, currentBalance) {
-    const existing = document.getElementById('cashUpdateModal');
-    if (existing) existing.remove();
-
-    const modal = document.createElement('div');
-    modal.id = 'cashUpdateModal';
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="cash-update-modal">
-            <h3>Update ${accountName} Balance</h3>
-            <input type="number" id="cashUpdateInput" step="0.01" value="${(currentBalance || 0).toFixed(2)}" />
-            <div class="cash-modal-actions">
-                <button id="cashUpdateSave" class="cash-modal-btn save">Save</button>
-                <button id="cashUpdateCancel" class="cash-modal-btn cancel">Cancel</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-
-    const input = document.getElementById('cashUpdateInput');
-    input.select();
-
-    document.getElementById('cashUpdateSave').addEventListener('click', async () => {
-        const val = parseFloat(input.value);
-        if (isNaN(val)) return;
-        try {
-            await fetch(`${API_URL}/portfolio/balances/update`, {
-                method: 'POST',
-                headers: authHeaders(),
-                body: JSON.stringify({account_name: accountName, balance: val, cash: val}),
-            });
-            modal.remove();
-            loadPortfolioSummary();
-        } catch (e) {
-            console.error('Failed to update balance:', e);
-        }
-    });
-
-    document.getElementById('cashUpdateCancel').addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-    input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') document.getElementById('cashUpdateSave').click();
-        if (e.key === 'Escape') modal.remove();
-    });
-}
-
-function showWithdrawModal(accountName, defaultType) {
-    accountName = accountName || 'Robinhood';
-    defaultType = defaultType || 'withdraw';
-    const existing = document.getElementById('withdrawModal');
-    if (existing) existing.remove();
-
-    const wActive = defaultType === 'withdraw' ? ' active' : '';
-    const dActive = defaultType === 'deposit' ? ' active' : '';
-
-    const modal = document.createElement('div');
-    modal.id = 'withdrawModal';
-    modal.className = 'modal-overlay';
-    modal.innerHTML = `
-        <div class="cash-update-modal">
-            <h3>${accountName}: Log W/D</h3>
-            <div class="withdraw-type-toggle">
-                <button class="withdraw-toggle${wActive}" data-type="withdraw">Withdraw</button>
-                <button class="withdraw-toggle${dActive}" data-type="deposit">Deposit</button>
-            </div>
-            <input type="number" id="withdrawAmountInput" step="0.01" placeholder="Amount" min="0" />
-            <input type="text" id="withdrawNoteInput" placeholder="Note (optional)" />
-            <div class="cash-modal-actions">
-                <button id="withdrawSave" class="cash-modal-btn save">Log</button>
-                <button id="withdrawCancel" class="cash-modal-btn cancel">Cancel</button>
-            </div>
-        </div>`;
-    document.body.appendChild(modal);
-
-    let flowType = defaultType;
-    const toggles = modal.querySelectorAll('.withdraw-toggle');
-    toggles.forEach(btn => btn.addEventListener('click', () => {
-        toggles.forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        flowType = btn.dataset.type;
-    }));
-
-    const amtInput = document.getElementById('withdrawAmountInput');
-    amtInput.focus();
-
-    document.getElementById('withdrawSave').addEventListener('click', async () => {
-        const val = parseFloat(amtInput.value);
-        if (isNaN(val) || val <= 0) return;
-        const amount = flowType === 'withdraw' ? -val : val;
-        const note = document.getElementById('withdrawNoteInput').value.trim();
-        try {
-            await fetch(`${API_URL}/portfolio/cash-flows`, {
-                method: 'POST',
-                headers: authHeaders(),
-                body: JSON.stringify({
-                    amount: amount,
-                    flow_type: 'ACH',
-                    description: note || (flowType === 'withdraw' ? 'Withdrawal' : 'Deposit'),
-                    account_name: accountName,
-                    // R-IV.548(c): the stored total is no longer edited by this
-                    // route. The balance is derived from the ledger this appends to.
-                }),
-            });
-            modal.remove();
-            loadPortfolioSummary();
-        } catch (e) {
-            console.error('Failed to log cash flow:', e);
-        }
-    });
-
-    document.getElementById('withdrawCancel').addEventListener('click', () => modal.remove());
-    modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-    amtInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') document.getElementById('withdrawSave').click();
-        if (e.key === 'Escape') modal.remove();
     });
 }
 

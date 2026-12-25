@@ -286,10 +286,15 @@ class TestTheBannerDoesNotGoSilent:
         js = self._app()
         assert "escapeHtml(rhSummary.drift_basis" in js
 
-    def test_reconcile_is_still_offered(self):
-        """Updating the stored balance is exactly what answers a stale-stored banner."""
-        js = self._app()
-        assert js.count("drift-reconcile-btn") >= 2
+    def test_the_banner_leads_to_the_new_page_and_writes_nothing(self):
+        """R-IV.1673(f): its Reconcile button went with the oldest page's cash forms. Right under the banner one
+        line leads to the new page's cash tab, where the figure is set."""
+        import io as _io
+        import os
+        assert "drift-reconcile-btn" not in self._app()
+        html = _io.open(os.path.join(self.FRONTEND, "index.html"), encoding="utf-8").read()
+        after = html[html.index('id="rhDriftBanner"'):]
+        assert after.index('href="/app#positions/cash"') < after.index('id="portfolioDetail"')
 
     def test_the_page_still_pins_its_script(self):
         """Deliberately NOT asserting a literal version — see the matching test in

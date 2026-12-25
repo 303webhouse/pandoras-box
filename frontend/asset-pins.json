@@ -16,7 +16,7 @@
   "index.html": {
     "app.js": {
       "pin": 183,
-      "sha256": "af010a659f3a2a4b11068f945a457312e97e15a9bf8524c3b293caab2ae0d34c"
+      "sha256": "a61d1ad3a85d95af3327b1ccfd629289a4991dd75bdf78ca7fcf7cd975f727c6"
     },
     "assets/vendor/chartjs-4.4.3/chart.umd.js": {
       "pin": 1,

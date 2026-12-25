@@ -1,11 +1,12 @@
-"""R-IV.1672(b)2 -- the oldest page (/app/legacy) reads only: no position is added, changed or closed there.
+"""R-IV.1672(b)2 and 1673(f) -- the oldest page (/app/legacy) reads only: no position and no cash is changed there.
 
 Run:  python tests/test_r1672_legacy_reads_only.py
 
 The page is served from this tree with MADE-UP positions, ideas and coins; nothing real is in here,
 because the repo is public. Every request that is not a read is written down as the page is used:
-Accept on an idea, Dismiss on a coin, a click on a ticker, all three parts of the page. None of them
-may write a position, and where a form stood, one line leads to the new page.
+Accept on an idea, Dismiss on a coin, a click on a ticker, a click on every balance and cash figure, all
+three parts of the page. None of them may write a position or cash, and where a form stood, one line leads
+to the new page.
 """
 import http.server
 import io
@@ -21,6 +22,7 @@ from playwright.sync_api import sync_playwright
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.join(REPO, 'frontend')
 LINE = 'Positions are kept in the new page. Open it'
+CASH = 'Cash is kept in the new page. Open it'
 
 fails = []
 count = [0]
@@ -63,7 +65,8 @@ COIN = {'signal_id': 'c1', 'ticker': 'BTCUSD', 'direction': 'LONG', 'strategy': 
         'entry_price': 100.0, 'stop_loss': 90.0, 'target_1': 120.0, 'risk_reward': 2.0,
         'timestamp': None, 'asset_class': 'CRYPTO'}
 SUMMARY = {'account_balance': 1000.0, 'cash': 500.0, 'position_value': 500.0, 'position_count': 1,
-           'drift_dollars': 0.0, 'unrealized_pnl': 1.0}
+           'drift_dollars': None, 'drift_basis': 'made up: the stored balance is old', 'unrealized_pnl': 1.0}
+BALANCES = [{'account_name': 'Fidelity 401A', 'balance': 70.0}, {'account_name': 'Fidelity 403B', 'balance': 30.0}]
 
 writes = []
 
@@ -82,7 +85,9 @@ def answer(r):
         body = SUMMARY
     elif path.startswith('/api/v2/positions?'):
         body = {'positions': POSITIONS, 'count': len(POSITIONS)}
-    elif path.startswith('/api/portfolio/balances') or path.startswith('/api/portfolio/positions'):
+    elif path.startswith('/api/portfolio/balances'):
+        body = BALANCES
+    elif path.startswith('/api/portfolio/positions'):
         body = []
     elif path.startswith('/api/trade-ideas/main-feed'):
         body = FEED
@@ -144,7 +149,7 @@ def opened(b, path, w=1920, h=1080):
 HTML = io.open(os.path.join(ROOT, 'index.html'), encoding='utf-8').read()
 JS = io.open(os.path.join(ROOT, 'app.js'), encoding='utf-8-sig').read()
 V2 = io.open(os.path.join(ROOT, 'v2.html'), encoding='utf-8').read()
-check('one line stands in each of the four places a form started from', HTML.count('class="positions-moved"') == 4,
+check('one line stands in each of the five places a form started from', HTML.count('class="positions-moved"') == 5,
       HTML.count('class="positions-moved"'))
 check('the older desktop no longer leads to this page', '/app/legacy' not in V2)
 check('its other two links are still there', V2.count('class="v2-legacy-link"') == 2)
@@ -161,11 +166,30 @@ with sync_playwright() as p:
     check('no card has a button', pg.locator('#openPositions button').count() == 0)
     check('no plus sign in either ledger', pg.locator('.add-position-btn').count() == 0)
     lines = pg.evaluate(VISIBLE, '#hubShell .positions-moved')
-    check('the line is read in INSIGHTS and in LEDGER', lines == [LINE, LINE], lines)
-    check('it leads to the new page', pg.evaluate(
-        "() => [...document.querySelectorAll('.positions-moved a')].every((a) => a.getAttribute('href') === '/app#positions')"))
+    check('the line is read in the account strip, in INSIGHTS and in LEDGER', sorted(lines) == sorted([CASH, LINE, LINE]), lines)
+    leads = pg.evaluate("() => [...document.querySelectorAll('.positions-moved a')].map((a) => a.getAttribute('href'))")
+    check('it leads to the new page, for cash to its cash tab', sorted(leads) == ['/app#positions'] * 4 + ['/app#positions/cash'], leads)
     check('no window of a form is left in the page', pg.locator(
         '#addToPositionModal, #positionEntryModal, #positionCloseModal, #manualPositionModal, #optionsModalOverlay').count() == 0)
+
+    # the account strip: every figure is read, none of them opens a box, and there is no button in it
+    strip = '#portfolio-summary-card '
+    pg.locator('#portfolioStripToggle').click()
+    pg.wait_for_timeout(200)
+    seen = ' '.join(pg.evaluate(VISIBLE, '#portfolio-summary-card'))
+    check('the account strip shows its figures', all(x in seen for x in ('$2,100', '$1,000', 'Cash $500', 'Positions $500', '$70', '$30')), seen)
+    check('and still says that the stored balance is old', 'made up: the stored balance is old' in seen, seen)
+    check('with no button in it', pg.locator(strip + 'button').count() == 0)
+    n = 0
+    for sel in ('#rhBalance', '#fidelityActiveBalance', '#fidelityRetirementBalance', '#rhDriftBanner', '#rhBreakdown span',
+                '#fidActiveBreakdown span', '#fid401aBalance', '#fid403bBalance'):
+        for e in pg.locator(strip + sel).all():
+            e.click()
+            n += 1
+    pg.wait_for_timeout(200)
+    boxes = pg.evaluate(VISIBLE, '.modal-overlay, .cash-update-modal')
+    check('a click on any of them opens nothing', n == 9 and boxes == [] and pg.locator('.cash-update-modal').count() == 0, (n, boxes))
+    pg.locator('#portfolioStripToggle').click()
 
     # an idea can still be marked; nothing opens after it, and no position is written
     pg.locator('.insight-card .insight-compact').first.click()
@@ -224,7 +248,7 @@ with sync_playwright() as p:
     words = pg.evaluate("""() => [...document.querySelectorAll('#hubShell .positions-moved')].map((e) => {
         const g = document.createRange(); g.selectNodeContents(e); const r = g.getBoundingClientRect();
         return [Math.round(r.left), Math.round(r.right), Math.round(r.height)]; })""")
-    check('the words of the line fit a phone, in one line', len(words) == 2 and
+    check('the words of the line fit a phone, in one line', len(words) == 3 and
           all(0 <= l and r <= 360 and 10 < h < 30 for l, r, h in words), words)
     check('and they make the page no wider than it was', pg.evaluate('() => document.documentElement.scrollWidth') <= 490,
           pg.evaluate('() => document.documentElement.scrollWidth'))
