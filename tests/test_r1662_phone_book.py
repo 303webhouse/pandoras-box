@@ -3,7 +3,7 @@
 Run:  python tests/test_r1662_phone_book.py
 
 EVERY POSITION AND FIGURE IS MADE UP (the repo is public). BOOK is served to a signed-in reader only;
-here the answers are stubs. It is shown at ?book=next until Nick has approved the drawing.
+here the answers are stubs. ?book=old keeps the older panel under the BOOK button (R-IV.1667).
 """
 import copy
 import http.server
@@ -12,6 +12,7 @@ import os
 import socketserver
 import sys
 import threading
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -131,13 +132,15 @@ LOOK = """() => { const b = document.querySelector('.r2-bookbox'), out = {past: 
 CLEAN = {'past': [], 'cut': [], 'tiny': [], 'low': [], 'wide': False}
 
 
-def open_page(b, q='?book=next', width=360, wait=True):
+def open_page(b, q='', width=360, wait=True, files=None):
     ctx = b.new_context(viewport={'width': width, 'height': 740}, is_mobile=True, has_touch=True, timezone_id='America/Denver')
     pg = ctx.new_page()
     pg.add_init_script(WIDE)
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)) if 'GridStack' not in str(e) else None)
     pg.route('**/api/**', route)
+    if files:
+        pg.route('**/phone-r2-book.js*', files)
     pg.goto(BASE + q, wait_until='domcontentloaded')
     pg.wait_for_selector('#r2 .r2-screen')
     if wait:
@@ -342,12 +345,53 @@ with sync_playwright() as p:
     check('a hub that cannot read the book gives a missing reading, not an empty book', words(pg) == 'BOOK no reading', words(pg))
     ctx.close()
     SERVED.update(status=200, asked=[])
-    pg, ctx, errs = open_page(b, q='', wait=False)
+    pg, ctx, errs = open_page(b, q='?book=old', wait=False)
     pg.wait_for_timeout(1500)
     pg.click('#r2 [data-r2-book]')
     pg.wait_for_function("() => document.documentElement.classList.contains('pp-open')", timeout=8000)
-    check('without the preview word BOOK is the older panel, and the new files are not fetched',
+    check('?book=old: the older panel, and the new files are not fetched',
           pg.evaluate("() => [!!window.r2Book, !!window.r2kit, location.hash]") == [False, False, '#positions'] and SERVED['asked'] == [])
+    ctx.close()
+
+    # ── a thumb quicker than the files, and files that never come ──
+    SERVED['asked'] = []
+    held = []
+    pg, ctx, errs = open_page(b, wait=False, files=lambda r: held.append(r))
+    pg.click('#r2 [data-r2-book]')
+    pg.wait_for_timeout(900)
+    check('tapped before its files are here: nothing else opens meanwhile, and the button dims',
+          pg.evaluate("() => [!!window.r2Book, location.hash, document.documentElement.classList.contains('pp-open'), document.querySelector('[data-r2-book]').style.opacity]") == [False, '', False, '0.5'] and len(held) == 1, len(held))
+    held[0].fallback()
+    pg.wait_for_selector('.r2b-row', timeout=8000)
+    check('and BOOK opens when they are', pg.evaluate("() => [location.hash, document.querySelector('[data-r2-book]').style.opacity]") == ['#book', ''], pg.evaluate('() => location.hash'))
+    pg.wait_for_timeout(5200)
+    check('and stays', pg.evaluate('() => location.hash') == '#book', pg.evaluate('() => location.hash'))
+    check('no page error with late files', not errs, errs)
+    ctx.close()
+    for name, again in (('five seconds without them', False), ('a second tap', True)):
+        held = []
+        pg, ctx, errs = open_page(b, wait=False, files=lambda r: held.append(r))
+        pg.click('#r2 [data-r2-book]')
+        pg.wait_for_timeout(700)
+        if again:
+            pg.click('#r2 [data-r2-book]')
+        t0 = time.time()
+        pg.wait_for_function("() => document.documentElement.classList.contains('pp-open')", timeout=8000)
+        took = time.time() - t0
+        check('files that hang: %s opens the older panel' % name, pg.evaluate('() => location.hash') == '#positions' and (took < 2.5 if again else took > 2.5), (took, pg.evaluate('() => location.hash')))
+        held[0].fallback()
+        pg.wait_for_function('() => !!window.r2Book', timeout=8000)
+        pg.go_back()
+        pg.wait_for_function("() => !document.documentElement.classList.contains('pp-open')", timeout=8000)
+        pg.click('#r2 [data-r2-book]')
+        pg.wait_for_selector('.r2b-row', timeout=8000)
+        check('and the next tap, with the files here, opens the new BOOK (%s)' % name, pg.evaluate('() => location.hash') == '#book' and not errs, (pg.evaluate('() => location.hash'), errs))
+        ctx.close()
+    pg, ctx, errs = open_page(b, wait=False, files=lambda r: r.abort())
+    pg.wait_for_timeout(1200)
+    pg.click('#r2 [data-r2-book]')
+    pg.wait_for_function("() => document.documentElement.classList.contains('pp-open')", timeout=8000)
+    check('files that cannot come leave the older panel under the button', pg.evaluate('() => location.hash') == '#positions', pg.evaluate('() => location.hash'))
     ctx.close()
     b.close()
 

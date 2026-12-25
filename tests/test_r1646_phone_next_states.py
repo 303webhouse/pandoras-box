@@ -178,7 +178,7 @@ def el(n):
     return '#r2 [data-r2-n="%d"]' % SCREENS.index(n)
 
 
-def open_page(b, a, mode='good'):
+def open_page(b, a, mode='good', word=''):
     SERVED.update(a=a, mode=mode)
     ctx = b.new_context(viewport={'width': 360, 'height': 740}, is_mobile=True, has_touch=True)
     ctx.clock.install(time=NOW)
@@ -187,7 +187,7 @@ def open_page(b, a, mode='good'):
     errs = []
     pg.on('pageerror', lambda e: errs.append(str(e)) if '127.0.0.1' in (getattr(e, 'stack', '') or '') else None)
     pg.route('**/api/**', route)
-    pg.goto(BASE, wait_until='domcontentloaded')
+    pg.goto(BASE + word, wait_until='domcontentloaded')
     pg.wait_for_selector('#r2 .r2-screen')
     pg.clock.run_for(400)
     pg.wait_for_timeout(500)
@@ -360,8 +360,9 @@ with sync_playwright() as p:
             check('(h)19 the strongest lime is 0.50 and the strongest vermilion 0.70', {'rgba(124, 255, 107, 0.5)', 'rgba(255, 92, 51, 0.7)'} <= top, top)
         ctx.close()
 
-    # (h)17 BOOK opens at the top, without the desktop's header, and closes back to the new look
-    pg, ctx, errs = open_page(b, answers())
+    # (h)17 the older panel (?book=old, or BOOK's files not to be had) opens at the top, without the desktop's
+    # header, and closes back to the new look. The new BOOK has its own script, test_r1662_phone_book.py.
+    pg, ctx, errs = open_page(b, answers(), word='&book=old')
     pg.click('#r2 [data-r2-book]')
     for _ in range(12):
         pg.clock.run_for(300)
@@ -433,7 +434,7 @@ with sync_playwright() as p:
             pg.clock.run_for(300)
             pg.wait_for_timeout(120)
 
-    pg, ctx, errs = open_page(b, answers())
+    pg, ctx, errs = open_page(b, answers(), word='&book=old')
     SERVED['signed_out'] = True
     pg.click('#r2 [data-r2-book]')
     settle(pg)

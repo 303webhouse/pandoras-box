@@ -132,10 +132,11 @@ with sync_playwright() as p:
         check(name + ': no page errors', not errs, errs)
         ctx.close()
 
-    # BOOK opens the page's own Positions panel; the view steps aside, and comes back on close.
+    # ?book=old: BOOK opens the page's own Positions panel; the view steps aside, and comes back on close.
+    # (The new BOOK, the button's screen everywhere else, has its own script: test_r1662_phone_book.py.)
     ctx = ctx_for(b, 390, 844)
     errs = []
-    pg = visit(ctx, '', errs=errs)
+    pg = visit(ctx, '?book=old', errs=errs)
     pg.click('#r2 [data-r2-book]')
     pg.wait_for_timeout(1200)
     st = pg.evaluate("() => ({hash: location.hash, ppOpen: document.documentElement.classList.contains('pp-open'),"
@@ -153,7 +154,7 @@ with sync_playwright() as p:
     ON_TOP = """() => { const p = document.getElementById('v2pw'); if (!p) return null; const r = p.getBoundingClientRect();
       return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === p; }"""
     ctx = ctx_for(b, 390, 844, signed_out=True)
-    pg = visit(ctx, '')
+    pg = visit(ctx, '?book=old')
     check('signed out: Home opens and asks for nothing', pg.evaluate(SHOWN) and pg.evaluate(ON_TOP) is None)
     pg.click('#r2 [data-r2-book]')
     pg.wait_for_timeout(1500)

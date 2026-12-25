@@ -1290,9 +1290,19 @@
   /* R-IV.1662: BOOK in this look is a file of its own, fetched when Home has been drawn, so it costs the
      opening nothing. Until it is here, or when it cannot be fetched, BOOK is the older panel, as before. */
   function inBook() { return !!window.r2Book && window.r2Book.isOpen(); }
+  /* BOOK's files come after Home's first picture. A thumb that is quicker than they are is remembered, and the
+     button dims: BOOK opens when they are here. The page's older panel (on this address) opens when they cannot
+     come, after five seconds of waiting, and at a second tap. */
+  var wanted = 0;
+  function want(id) { clearTimeout(wanted); wanted = id; root.querySelector('[data-r2-book]').style.opacity = id ? '.5' : ''; }
   function openBook() {
     if (window.r2Book) window.r2Book.open();
-    else location.hash = '#positions';                 // the page's own Positions panel opens on this address
+    else if (window.r2BookFiles && !wanted) { want(setTimeout(openBook, 5000)); loadBook(); }
+    else { want(0); location.hash = '#positions'; }
+  }
+  function bookCame() {
+    if (!window.r2Book) window.r2BookFiles = null;
+    if (wanted) { want(0); openBook(); }
   }
   function loadBook() { fetchBook({ root: function () { return root; }, track: function () { return track; }, closeKey: closeKey }); }
   function fetchBook(kit) {
@@ -1302,6 +1312,7 @@
       colours: { LIME: LIME, RED: RED, TEAL: TEAL, AMBER: AMBER, WHITE: WHITE, GREY: GREY, DIM: DIM, CARD: CARD, TRACK2: TRACK2 } });
     var l = document.createElement('link'), s = document.createElement('script');
     l.rel = 'stylesheet'; l.href = files[1]; document.head.appendChild(l);
+    s.onload = s.onerror = bookCame;
     s.src = files[0]; document.head.appendChild(s);
   }
 
