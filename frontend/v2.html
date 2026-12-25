@@ -18,9 +18,10 @@
       /* R-IV.1667: the same look on a wide window, all of it at once. The older desktop is at ?wide=old, for
          that visit only, and at the addresses that ask for an older page: ?phone=classic, peek, old, mock,
          and #positions, the older Positions panel. Otherwise it is held back, and not shown while this loads.
-         A phone on its side is still a phone: nothing of this happens there. */
+         A phone on its side is still a phone: nothing of this happens there. It is known by its touch screen
+         and its size. "(hover: none)" would miss a Galaxy: Samsung's screens tell the browser they are a mouse. */
       window.pv2New = !/[?&](wide=old|phone=(classic|peek|old|mock))\b/.test(location.search) && !/^#positions/.test(location.hash)
-        && !(window.matchMedia('(hover: none) and (pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600);
+        && !(navigator.maxTouchPoints > 0 && Math.min(screen.width, screen.height) < 600);
       window.pv2Wide = window.pv2New && !window.matchMedia('(max-width: 768px)').matches;
       if (window.pv2Wide) document.documentElement.classList.add('r2w-on');
     </script>

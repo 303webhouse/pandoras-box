@@ -99,9 +99,11 @@ def words(pg, sel):
     return pg.evaluate("(s) => [...document.querySelectorAll(s)].map(n => n.innerText).join(' ').replace(/\\s+/g, ' ').trim()", sel)
 
 
-def open_page(b, q='', width=1920, height=1100, wait='.r2b-row', block=None, **more):
+def open_page(b, q='', width=1920, height=1100, wait='.r2b-row', block=None, first='', **more):
     ctx = b.new_context(viewport={'width': width, 'height': height}, timezone_id='America/Denver', **more)
     pg = ctx.new_page()
+    if first:
+        pg.add_init_script(first)
     errs, files = [], []
     pg.on('pageerror', lambda e: errs.append(str(e)) if 'GridStack' not in str(e) else None)
     pg.on('request', lambda r: files.append(r.url.split('/')[-1].split('?')[0]) if '/assets/phone-r2/' in r.url else None)
@@ -219,16 +221,20 @@ with sync_playwright() as p:
     check('no page error on the way', not errs, errs)
     ctx.close()
 
-    # ── a phone on its side is still a phone ──
-    pg, ctx, errs, files = open_page(b, width=360, height=780, wait='#r2 .r2-screen', is_mobile=True, has_touch=True, screen={'width': 360, 'height': 780})
-    pg.evaluate("() => { window.__same = 1; }")
-    pg.set_viewport_size({'width': 780, 'height': 360})
-    pg.wait_for_timeout(1500)
-    check('a phone turned on its side keeps its page', pg.evaluate("() => [window.__same, window.pv2New, document.documentElement.classList.contains('r2w-on')]") == [1, False, False], pg.evaluate("() => [window.__same, window.pv2New]"))
-    pg.set_viewport_size({'width': 360, 'height': 780})
-    pg.wait_for_timeout(600)
-    check('and upright again it is where it was', pg.evaluate("() => [window.__same, getComputedStyle(document.querySelector('#r2')).display]") == [1, 'flex'] and not [f for f in files if f.startswith('desk-')], files)
-    ctx.close()
+    # ── a phone on its side is still a phone, also one that says its screen is a mouse, as every Galaxy does ──
+    GALAXY = """(() => { const real = window.matchMedia.bind(window);
+      window.matchMedia = (q) => real(q.replace('(hover: none)', '(max-width: 0px)').replace('(pointer: coarse)', '(max-width: 0px)')
+        .replace('(hover: hover)', '(min-width: 1px)').replace('(pointer: fine)', '(min-width: 1px)')); })()"""
+    for name, says in (('a phone', ''), ('a Galaxy', GALAXY)):
+        pg, ctx, errs, files = open_page(b, width=360, height=780, wait='#r2 .r2-screen', first=says, is_mobile=True, has_touch=True, screen={'width': 360, 'height': 780})
+        pg.evaluate("() => { window.__same = 1; }")
+        pg.set_viewport_size({'width': 780, 'height': 360})
+        pg.wait_for_timeout(1500)
+        check('%s turned on its side keeps its page' % name, pg.evaluate("() => [window.__same, window.pv2New, document.documentElement.classList.contains('r2w-on')]") == [1, False, False], pg.evaluate("() => [window.__same, window.pv2New]"))
+        pg.set_viewport_size({'width': 360, 'height': 780})
+        pg.wait_for_timeout(600)
+        check('%s upright again is where it was' % name, pg.evaluate("() => [window.__same, getComputedStyle(document.querySelector('#r2')).display]") == [1, 'flex'] and not [f for f in files if f.startswith('desk-')], files)
+        ctx.close()
     pg, ctx, errs, files = open_page(b, width=1100, height=820, is_mobile=True, has_touch=True, screen={'width': 1100, 'height': 820})
     check('a tablet on its side gets the wide page', pg.evaluate("() => document.documentElement.classList.contains('r2w-on')"))
     ctx.close()
