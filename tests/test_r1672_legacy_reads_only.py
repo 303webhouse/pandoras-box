@@ -201,7 +201,9 @@ with sync_playwright() as p:
     check('its card leaves the list', pg.locator('.insight-card[data-ticker="CCCC"]').count() == 0)
     check('and no form opens', pg.evaluate(VISIBLE, '.modal-overlay.active, .signal-modal-overlay, .position-modal') == [],
           pg.evaluate(VISIBLE, '.modal-overlay.active, .signal-modal-overlay, .position-modal'))
-    check('with nothing broken by it', len(said) == said_before, said[said_before:])
+    # the page tries its live connection again on its own clock; that line in the console is not this click's
+    after = [x for x in said[said_before:] if 'WebSocket' not in x]
+    check('with nothing broken by it', after == [], after)
 
     # reading goes on: the ticker still changes the chart, the account tabs still filter, prices refresh
     pg.locator('#openPositions .position-ticker[data-ticker="BBBB"]').click()
