@@ -3,6 +3,10 @@
 Run:  python tests/test_r1673_tabs.py
 
 Swipes are real touches (the browser scrolls and snaps by itself). EVERY FIGURE IS MADE UP (the repo is public).
+
+IN A FULL BROWSER, not in the headless shell that playwright starts by itself: that one leaves a swipe between two
+screens when the page draws anything while they move (seen on Windows with 149, every time). The full Chromium of
+the same version, Chrome 159 and Edge 159 bring every swipe to its screen, at a sixth of the speed as well.
 """
 import copy
 import http.server
@@ -140,8 +144,15 @@ def stand(pg, n):
     rest(pg)
 
 
+def browser(p):
+    try:
+        return p.chromium.launch(channel='chromium')
+    except Exception:                                                    # not installed here: the shell, as before
+        return p.chromium.launch()
+
+
 with sync_playwright() as p:
-    b = p.chromium.launch()
+    b = browser(p)
 
     # one row, of its own
     pg, ctx, errs = open_page(b)
@@ -165,8 +176,8 @@ with sync_playwright() as p:
     pg.set_viewport_size({'width': 360, 'height': 740})
     stand(pg, 2)
     half = pg.evaluate("""() => { const t = document.querySelector('.r2-track'), row = document.querySelector('.r2-pills'), k = [...row.querySelectorAll('button')]; t.style.scrollSnapType = 'none'; t.scrollTo({left: 2.5 * t.clientWidth, behavior: 'instant'});
-      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => { const m = /inset\\(0(?:px)? ([\\d.]+)px 0(?:px)? ([\\d.]+)px/.exec(getComputedStyle(row.querySelector('.r2-lit')).clipPath), a = k[1], c = k[2];
-        t.style.scrollSnapType = ''; done([Number(m[2]), (a.offsetLeft + c.offsetLeft) / 2, row.querySelector('.r2-lit').offsetWidth - Number(m[1]) - Number(m[2]), (a.offsetWidth + c.offsetWidth) / 2]); }))); }""")
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => { const m = /inset\\(0(?:px)? ([\\d.]+)px 0(?:px)? ([\\d.]+)px/.exec(getComputedStyle(row.querySelector('.r2-lit')).clipPath), L = row.querySelector('.r2-lit').getBoundingClientRect(), a = k[1].getBoundingClientRect(), c = k[2].getBoundingClientRect();
+        t.style.scrollSnapType = ''; done([Number(m[2]), (a.left + c.left) / 2 - L.left, L.width - Number(m[1]) - Number(m[2]), (a.width + c.width) / 2]); }))); }""")
     check('half way between two screens the light is half way between two buttons, and half way between their widths', abs(half[0] - half[1]) < 0.6 and abs(half[2] - half[3]) < 0.6, half)
     pg.wait_for_timeout(400)
 
@@ -182,7 +193,22 @@ with sync_playwright() as p:
     g = pg.evaluate(LIGHT)
     check('and the light stands on the third screen', g['on'] == 'SECTORS' and abs(g['left']) < 0.6, g)
 
-    # a tap on a far button, after a thumb has moved the row to it
+    # the page's class changes on its own (the head does it eight seconds after opening): a swipe must not notice
+    where = "() => document.querySelector('.r2-track').scrollLeft"
+    stand(pg, 2)
+    swipe(pg, cdp, -200, lift=False)
+    at = pg.evaluate(where)
+    pg.evaluate("() => document.documentElement.classList.add('made-up')")
+    pg.wait_for_timeout(150)
+    still = pg.evaluate(where)
+    touch(cdp, 'touchEnd')
+    rest(pg)
+    end = pg.evaluate(where)
+    check('a change of the page\'s class in the middle of a swipe moves nothing', at > 780 and abs(still - at) < 2 and end == 1080, (at, still, end))
+    stand(pg, 3)
+
+    # a tap on a far button, after a thumb has moved the row to it. Every screen was last read a minute ago.
+    pg.evaluate("() => { const at = window.r2draw.live.at; Object.keys(at).forEach(k => { at[k] -= 60000; }); }")
     n = len(SERVED['asked'])
     pg.evaluate("() => { document.querySelector('.r2-pills').scrollLeft = 9999; }")
     pg.wait_for_timeout(100)
@@ -195,7 +221,7 @@ with sync_playwright() as p:
     g = pg.evaluate(LIGHT)
     check('a tapped button: its screen comes and the light runs there', g['on'] == 'NEXT' and abs(g['left']) < 0.6 and len(set(round(x[0], 2) for x in got['log'])) > 5, g)
     check('a row that a thumb had moved does not jump back first', max(rows) - min(rows) < 1.5, (min(rows), max(rows)))
-    check('the screens it passed were not read', not [x for x in SERVED['asked'][n:] if x not in ('home', 'book', 'next')], SERVED['asked'][n:])
+    check('the screens it passed were not read, the one it reached was', not [x for x in SERVED['asked'][n:] if x not in ('home', 'book', 'next')] and 'next' in SERVED['asked'][n:], SERVED['asked'][n:])
     pg.tap('.r2-brand')
     pg.wait_for_timeout(500)
     rest(pg)
