@@ -47,8 +47,11 @@ TWO MORE JOBS RIDE THIS LOOP (they need its 5-minute tick, nothing else):
                                  to hook_exits_daily, once per session, with the instant this
                                  process began counting. A restart after the close then loses
                                  nothing; a restart BEFORE 16:05 still resets what is counted.
-  DISK (R-IV.1630(c)3)           database plus WAL above storage_watch.LINE_MB: one push a day,
-                                 any day, naming the figure. Display plus one push; no status.
+  DISK (R-IV.1666(d))            the DATA at each of storage_watch's three lines: one push each,
+                                 with the room left in MB and in days. Data, log files and the 550
+                                 outside them at 4,850 MB together: a push at once and once a day
+                                 while it lasts. Log files alone: nothing. No status. One reading a
+                                 day is kept in disk_daily, which is what the pace comes from.
 
 THE SWITCH. ENABLED below is the one switch: False and main.py does not start the loop.
 """
@@ -60,6 +63,8 @@ import logging
 import statistics
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
+
+from stable_engine.storage_watch import FULL_MB
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +82,10 @@ REASON_CHARS = 140                 # a quoted degraded reason, cut to this
 
 HOOK_SNAPSHOT_FROM = time(16, 5)   # R-IV.1628(d)5
 HOOK_SNAPSHOT_UNTIL = time(16, 30)
-RULE_DISK = "disk"                 # R-IV.1630(c)3
+RULE_DISK = "disk_data"            # R-IV.1666(d)1: subject = the line the data reached, in MB
+RULE_DISK_FULL = "disk_full"       # R-IV.1666(d)3
+PACE_DAYS, PACE_MIN_DAYS = 14, 5   # the pace: the last 14 days, and none from fewer than five
+REARM_MB = 50                      # a line speaks again once the data has been this far below it
 RULE_PREOPEN = "preopen"
 RULE_SILENT = "silent_class"
 RULE_DEGRADED = "degraded_30m"
@@ -86,8 +94,8 @@ HUB = "HUB"                        # the ticker slot of a push about the hub its
 DDL = """CREATE TABLE IF NOT EXISTS stable_silence_alerts (
     id           BIGSERIAL PRIMARY KEY,
     session_date DATE NOT NULL,           -- the ET date of the session the alert is about
-    rule         TEXT NOT NULL,           -- preopen | silent_class | degraded_30m
-    subject      TEXT NOT NULL,           -- the class for silent_class; '' for the hub rules
+    rule         TEXT NOT NULL,           -- preopen | silent_class | degraded_30m | disk_data | disk_full
+    subject      TEXT NOT NULL,           -- the class for silent_class; the line for disk_data; else ''
     fired_at     TIMESTAMPTZ NOT NULL,
     kind         TEXT NOT NULL,
     text         TEXT NOT NULL,           -- exactly what was pushed (the action line)
@@ -95,6 +103,13 @@ DDL = """CREATE TABLE IF NOT EXISTS stable_silence_alerts (
     push_sent    BOOLEAN,
     push_reason  TEXT,
     UNIQUE (session_date, rule, subject)
+);
+CREATE TABLE IF NOT EXISTS disk_daily (
+    day         DATE PRIMARY KEY,         -- ET date; the first reading of the day
+    read_at     TIMESTAMPTZ NOT NULL,
+    data_mb     INTEGER NOT NULL,
+    wal_mb      INTEGER NOT NULL,
+    max_wal_mb  INTEGER
 );
 """
 
@@ -310,19 +325,76 @@ def decide_silent(cls: str, first_times: Dict[date, time], sessions: List[date],
                        "usual": usual.isoformat() if usual else None}}
 
 
-def decide_disk(storage: Optional[dict], now: datetime) -> Optional[Dict[str, Any]]:
-    """R-IV.1630(c)3: database plus WAL above the line. Pure. Any day; once a day by the row key."""
-    if not storage or not storage.get("over_line") or storage.get("total_mb") is None:
+def disk_pace(history: Iterable[tuple], today: date) -> Optional[tuple]:
+    """(MB of data a day, over how many days) for the last PACE_DAYS, from [(day, data_mb)]. None from
+    fewer than PACE_MIN_DAYS, or when the data did not grow."""
+    rows = sorted((d, mb) for d, mb in history if today - timedelta(days=PACE_DAYS) <= d <= today)
+    days = (rows[-1][0] - rows[0][0]).days if rows else 0
+    if days < PACE_MIN_DAYS or rows[-1][1] <= rows[0][1]:
         return None
-    t = to_et(now)
-    total, line = int(storage["total_mb"]), int(storage["line_mb"])
-    text = ("database plus WAL is %d MB (database %d, WAL %d), above the %d MB line; "
-            "the volume is %d MB" % (total, int(storage["database_mb"]), int(storage["wal_mb"]),
-                                     line, int(storage.get("volume_mb") or 0)))
-    return {"rule": RULE_DISK, "subject": "", "session_date": t.date(), "fired_at": now,
-            "kind": "database disk above %d MB" % line, "text": text,
-            "detail": {k: storage.get(k) for k in ("database_mb", "wal_mb", "total_mb",
-                                                    "line_mb", "volume_mb")}}
+    return (rows[-1][1] - rows[0][1]) / days, days
+
+
+def line_spoke(line: int, fired: Dict[str, date], history: Iterable[tuple]) -> bool:
+    """Has this line, or a higher one, had its push, with the data not clearly below it since? A purge
+    that takes the data well under a line must not leave the line silent for the next time."""
+    on = max((d for x, d in fired.items() if int(x) >= line), default=None)
+    return on is not None and not any(d > on and mb <= line - REARM_MB for d, mb in history)
+
+
+def decide_disk(storage: Optional[dict], now: datetime, history: Iterable[tuple],
+                fired: Optional[Dict[str, date]]) -> List[Dict[str, Any]]:
+    """R-IV.1666(d). Pure. `history` is [(day, data_mb)], `fired` {line: the day of its last push}, None
+    when that record could not be read: then no line is judged, because it might be said twice.
+
+    One push for the highest line the data has reached, if that line has not spoken; the lines below it
+    say nothing more. One a day while the volume is nearly full. Log files alone are never a reason."""
+    if not storage or storage.get("database_mb") is None:
+        return []
+    t, data, wal = to_et(now), int(storage["database_mb"]), int(storage["wal_mb"])
+    detail = {k: storage.get(k) for k in ("database_mb", "wal_mb", "used_mb", "max_wal_mb", "room_mb", "volume_mb")}
+    base = {"session_date": t.date(), "fired_at": now, "detail": detail, "title": "Pandora: database disk"}
+    out: List[Dict[str, Any]] = []
+    reached = [x for x in storage["data_lines_mb"] if data >= x]
+    if reached and fired is not None and not line_spoke(reached[-1], fired, history):
+        room, pace = int(storage["room_mb"]), disk_pace(history, t.date())
+        left = "There is no room left."
+        if room > 0:
+            left = "Room left: %s MB%s." % (f"{room:,}", ", about %d days at the pace of the last %d days"
+                                            % (room // pace[0], pace[1]) if pace else "")
+        out.append(dict(base, rule=RULE_DISK, subject=str(reached[-1]), kind="database disk, the %s MB line" % f"{reached[-1]:,}",
+                        text="The data has reached %s MB. Its log files need up to %s more, so space has to be freed. %s"
+                             % (f"{data:,}", f"{int(storage['max_wal_mb']):,}", left)))
+    if int(storage["used_mb"]) >= FULL_MB:
+        out.append(dict(base, rule=RULE_DISK_FULL, subject="", kind="the database disk is nearly full", priority="high",
+                        text="%s of %s MB are used: data %s, log files %s, and about %d outside both. When it is full the hub "
+                             "stops writing. It has to be looked at now."
+                             % (f"{int(storage['used_mb']):,}", f"{int(storage['volume_mb']):,}", f"{data:,}", f"{wal:,}", storage["outside_mb"])))
+    return out
+
+
+def keep_disk_day(storage: dict, now: datetime) -> None:
+    """The day's first reading, once."""
+    from stable_engine import db
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(DDL)
+            cur.execute("""INSERT INTO disk_daily (day, read_at, data_mb, wal_mb, max_wal_mb) VALUES (%s, %s, %s, %s, %s)
+                           ON CONFLICT (day) DO NOTHING""",
+                        (to_et(now).date(), now, storage["database_mb"], storage["wal_mb"], storage.get("max_wal_mb")))
+
+
+def disk_record() -> tuple:
+    """([(day, data_mb)], {line: the day of its last push}). Only a push that went out counts: these are said
+    once, so one that failed is tried again the next day."""
+    from stable_engine import db
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT day, data_mb FROM disk_daily ORDER BY day")
+            history = [(r[0], int(r[1])) for r in cur.fetchall()]
+            cur.execute("SELECT subject, MAX(session_date) FROM stable_silence_alerts WHERE rule = %s AND push_sent GROUP BY subject",
+                        (RULE_DISK,))
+            return history, {r[0]: r[1] for r in cur.fetchall()}
 
 
 def hook_snapshot_due(now: datetime, trading_day: bool) -> bool:
@@ -395,9 +467,11 @@ async def _push(alert: Dict[str, Any]) -> Dict[str, Any]:
     from integrations import ntfy_push
 
     ticker = alert["subject"] or HUB
-    title = "Pandora: %s" % ("silent class" if alert["rule"] == RULE_SILENT else "hub health")
+    if alert["rule"] == RULE_DISK:
+        ticker = HUB                                    # its subject is a line, not a class
+    title = alert.get("title") or "Pandora: %s" % ("silent class" if alert["rule"] == RULE_SILENT else "hub health")
     try:
-        return await ntfy_push.send(ticker, alert["kind"], alert["text"], title=title)
+        return await ntfy_push.send(ticker, alert["kind"], alert["text"], title=title, priority=alert.get("priority") or "default")
     except ntfy_push.MoneyInPayload:
         # A quoted reason tripped the guard. Refusing is the guard's job; losing the alert is not
         # this rule's. Re-send without the reasons, and say so on the row.
@@ -455,7 +529,8 @@ class Watcher:
         self._history: Dict[str, Dict[date, time]] = {}
         self._sessions: List[date] = []
         self._hook_done: Optional[date] = None      # R-IV.1628(d)5
-        self._disk_done: Optional[date] = None      # R-IV.1630(c)3
+        self._disk_day: Optional[date] = None       # R-IV.1666(d): the day whose reading is kept
+        self._full_said: Optional[date] = None      # the day a full disk was pushed without its row
 
     def _measure(self, today: date, now: datetime) -> None:
         if self._measured_for == today:
@@ -469,6 +544,26 @@ class Watcher:
         today = to_et(now).date()
         fw = first_writes(watched_classes(), today, now)
         return {c: bool(fw.get(c, {}).get(today)) for c in watched_classes()}
+
+    async def _disk(self, storage: dict, now: datetime) -> List[Dict[str, Any]]:
+        """R-IV.1666(d). A disk that takes no more rows must not also silence the push about it, so the
+        day's reading and the record may each fail on their own."""
+        if storage.get("database_mb") is None:
+            return []
+        if self._disk_day != to_et(now).date():
+            try:
+                await asyncio.to_thread(keep_disk_day, storage, now)
+                self._disk_day = to_et(now).date()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[silence_push] the day's disk reading not kept: %s", type(exc).__name__)
+        if not storage["over_line"] and storage["used_mb"] < FULL_MB:
+            return []
+        try:
+            history, said = await asyncio.to_thread(disk_record)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[silence_push] the disk lines' record is unreadable: %s", type(exc).__name__)
+            history, said = [], None
+        return decide_disk(storage, now, history, said)
 
     async def tick(self, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
         now = now or datetime.now(timezone.utc)
@@ -497,26 +592,24 @@ class Watcher:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[silence_push] rule 2 unreadable: %s", type(exc).__name__)
 
-        # R-IV.1630(c)3: the disk watch, any day, until it has fired (or found today's row).
-        disk_alert = None
-        if self._disk_done != t.date():
-            try:
-                from stable_engine.storage_watch import storage_summary
-                disk_alert = decide_disk(await storage_summary(now), now)
-                if disk_alert:
-                    alerts.append(disk_alert)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("[silence_push] disk watch unreadable: %s", type(exc).__name__)
+        try:                                         # R-IV.1666(d): any day, every tick
+            from stable_engine.storage_watch import storage_summary
+            alerts.extend(await self._disk(await storage_summary(now), now))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[silence_push] disk watch unreadable: %s", type(exc).__name__)
 
         fired = []
         for a in alerts:
             try:
                 if await fire(a):
                     fired.append(a)
-                if a is disk_alert:
-                    self._disk_done = t.date()       # fired now, or its row already stood
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[silence_push] %s not recorded: %s", a["rule"], type(exc).__name__)
+                if a["rule"] == RULE_DISK_FULL and self._full_said != t.date():
+                    # A full disk refuses the row. The push about it must not wait for the row.
+                    self._full_said = t.date()
+                    a["push"] = await _push(a)
+                    fired.append(a)
 
         # R-IV.1628(d)5: the 16:05 ET counter snapshot, once per session.
         if self._hook_done != t.date() and hook_snapshot_due(now, trading):

@@ -2167,7 +2167,8 @@ async def health_check():
     except Exception as _sje:
         stable_jobs_block = {"error": str(_sje)}
 
-    # R-IV.1630(c)3: the disk watch -- database plus WAL, display only (it moves no status).
+    # R-IV.1666(d): the disk watch -- the data against its lines, the log files beside it. Display
+    # only (it moves no status).
     storage_block: dict = {}
     try:
         from stable_engine.storage_watch import storage_summary
