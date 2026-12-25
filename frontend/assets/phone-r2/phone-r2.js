@@ -68,9 +68,9 @@
     levels: { title: 'HOW TO READ LEVELS', rows: [
       { pic: 'map', text: 'Navy: the last session\u2019s range. Teal: value, where most of its trading was done. Line in the teal: the busiest price. Bracket: overnight. Dot: now.' },
       { pic: 'used', text: 'RANGE. Today\u2019s range as a share of a normal day. It does not say which way comes next.' },
-      { pic: 'busy', text: 'VOLUME. Today\u2019s trading against a normal day up to this hour. 1.0\u00d7 is normal.' },
+      { pic: 'busy', text: 'VOLUME. Today\u2019s trading against a normal day up to this hour. 1.0\u00d7 is normal.', card: 'volume' },
       { pic: 'hour', text: 'FIRST HOUR. Whether price has left the range of the first hour.' },
-      { pic: 'five', text: 'VALUE, LAST FIVE DAYS. Where each day\u2019s trade settled. Green: higher than the day before. Red: lower. Dot: now.' }
+      { pic: 'five', text: 'VALUE, LAST FIVE DAYS. Where each day\u2019s trade settled. Green: higher than the day before. Red: lower. Dot: now.', card: 'five' }
     ] },
     next: { title: 'HOW TO READ NEXT', rows: [
       { pic: 'days', text: 'Each bar is the size of move SPY options price in for that day, up or down. About two days in three stay inside it.', card: 'days' },
@@ -1188,6 +1188,10 @@
     var body = has(d) && d.state === 'ok' ? PAINT[name](d) : emptyScreen(name);
     var present = {};
     if (has(d)) Object.keys(d).forEach(function (k) { if (has(d[k]) || Array.isArray(d[k])) present[k] = true; });
+    if (name === 'levels') rowsOf(d).forEach(function (r) {
+      if (num(r.volume_x) != null) present.volume = true;
+      if (Array.isArray(r.value_days) && r.value_days.length > 1) present.five = true;
+    });
     live.present[name] = present;
     screenEl(n).innerHTML = body;
   }
@@ -1267,16 +1271,16 @@
   }
   function readScreen(n, force) {
     var name = SCREENS[n];
-    if (!name || n === 0 || document.hidden || asking[name]) return Promise.resolve();
+    if (!name || n === 0 || document.hidden || Date.now() - (asking[name] || 0) < SCREEN_MS - 2000) return Promise.resolve();
     var at = live.at[name] || 0;
     if (!force && Date.now() - at < SCREEN_MS - 2000) return Promise.resolve();
-    live.at[name] = Date.now(); asking[name] = true;
-    var draw = function () { asking[name] = false; whenStill(name, function () { paintScreen(n); }); };
+    live.at[name] = asking[name] = Date.now();                 // a time, not a yes: an answer that never comes is asked for again
+    var draw = function () { asking[name] = 0; whenStill(name, function () { paintScreen(n); }); };
     return getJson('/api/phone/screen/' + name).then(function (d) {
       if (has(d) && d.state === 'ok') { live.screens[name] = d; draw(); }
       else if (!live.screens[name]) draw();
-      else asking[name] = false;
-    }, function () { if (!live.screens[name]) draw(); else asking[name] = false; });
+      else asking[name] = 0;
+    }, function () { if (!live.screens[name]) draw(); else asking[name] = 0; });
   }
   /* R-IV.1673(a): once Home stands, each screen is asked for once, one after the other, so a swipe finds it
      drawn and not a set of empty boxes. The hub answers these from memory. */

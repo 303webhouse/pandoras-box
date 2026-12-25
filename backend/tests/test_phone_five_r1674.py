@@ -18,10 +18,10 @@ from models import phone_plan as pp
 from models.accounts import CANONICAL_ACCOUNTS
 from services.read_only import phone_book as book
 from services.read_only import report_moves as rm
+from stable_engine import ext_hours
 from stable_engine import phone_home as ph
 from stable_engine import phone_levels as pl
 from stable_engine import phone_screens as ps
-from stable_engine import phone_volume as pv
 from stable_engine import rare_moves as ra
 from tests.conftest import AsyncContextManager
 from tests.test_phone_book_reads_r1662 import Conn, ROWS, wire
@@ -34,11 +34,13 @@ KEY = {"X-API-Key": "test-api-key-12345"}
 
 @pytest.fixture(autouse=True)
 def _clean():
-    for m in (pv, ra, book, ph):
+    for m in (ra, book, ph):
         m.reset_for_tests()
+    ext_hours.note_clear()
     yield
-    for m in (pv, ra, book, ph):
+    for m in (ra, book, ph):
         m.reset_for_tests()
+    ext_hours.note_clear()
 
 
 # ── REPORTS ─────────────────────────────────────────────────────────────────────────────────
@@ -254,7 +256,7 @@ def test_no_figure_of_a_plan_stands_in_the_code():
     assert not re.search(r"\b[5-9]\d\d(\.\d+)?\b", src) and "202" not in re.sub(r"R-IV\.\d+", "", src)
 
 
-# ── LEVELS: the day's volume and five days of value ─────────────────────────────────────────
+# ── LEVELS: five days of value ──────────────────────────────────────────────────────────────
 
 def snap(day, val, vah, h=16):
     return {"ticker": "SPY", "alert_type": "eod_snapshot", "timestamp": datetime.combine(day, time(h, 0), tzinfo=ET), "val": val, "vah": vah, "poc": (val + vah) / 2}
@@ -272,20 +274,18 @@ def test_the_days_are_counted_over_christmas():
     assert [r["date"][5:] for r in got] == ["12-21", "12-22", "12-23", "12-24", "12-28"]
 
 
-def test_levels_carry_both(monkeypatch):
+def test_levels_carry_the_days_and_no_volume():
+    """Yahoo's 5-minute bars hold up to twice the shares of a day (measured 2026-12-25): VOLUME waits for a sound count."""
     src = {"levels_in": {"bars": {"SPY": [{"date": date(2026, 12, 22), "h": 105.0, "l": 95.0, "c": 100.0}]},
                          "pythia": {"SPY": [snap(date(2026, 12, 21), 97, 101), snap(date(2026, 12, 22), 98, 102)]}},
-           "index_strip": {"market_session": "regular", "indices": [{"symbol": "SPY", "extra": 101.0}]},
-           "volume": {"volume": {"SPY": {"x": 1.42, "sessions": 20}}, "yen": None}}
+           "index_strip": {"market_session": "regular", "indices": [{"symbol": "SPY", "extra": 101.0}]}}
     spy = next(r for r in ps.levels_rows(src, NOW) if r["symbol"] == "SPY")
-    assert spy["volume_x"] == 1.42 and len(spy["value_days"]) == 5 and spy["value_days"][-1]["vah"] == 102.0
-    src["index_strip"]["market_session"] = "closed"
-    assert "volume_x" not in next(r for r in ps.levels_rows(src, NOW) if r["symbol"] == "SPY")
+    assert "volume_x" not in spy and len(spy["value_days"]) == 5 and spy["value_days"][-1]["vah"] == 102.0
 
 
-def test_the_two_new_sources_are_in_the_build_and_next_carries_the_reports():
+def test_the_new_source_is_in_the_build_and_next_carries_the_reports():
     src = ph._sources()
-    assert {"volume", "reports"} <= set(src) and ph.TTL["volume"] == 60 and ph.TTL["reports"] == 300
+    assert "reports" in src and "volume" not in src and ph.TTL["reports"] == 300
     out = ps.next_screen({"reports": {"state": "ok", "rows": [{"symbol": "AAA"}]}}, {"events": []}, NOW)
     assert out["reports"]["rows"] == [{"symbol": "AAA"}]
     assert "reports" not in ps.next_screen({"reports": {"state": "ok", "rows": []}}, {"events": []}, NOW)
@@ -300,10 +300,17 @@ def test_the_limit_is_the_furthest_a_day_goes_and_not_its_close():
     assert ra.furthest([(None, 4.2, 4.0, 4.1), (None, 4.25, 4.05, 4.1)], "bp") == [pytest.approx(15.0)]
 
 
-def test_one_day_in_a_hundred_with_a_floor():
+def test_one_day_in_a_hundred_with_a_floor_and_a_ceiling():
     sizes = [1.0] * 248 + [5.0, 6.0, 7.0, 8.0]                       # of 252 days three go past it
-    assert ra.limit(sizes, 1.0) == 5.49 and sum(x > 5.49 for x in sizes) == 3 and ra.limit([0.1] * 252, 1.2) == 1.2
-    assert ra.limit([1.0] * 199, 1.0) is None and ra.limit([9.0] * 100 + [1.0] * 252, 0.5) == 1.0     # only the last 252
+    assert ra.limit(sizes, 1.0, 9.0) == 5.49 and sum(x > 5.49 for x in sizes) == 3 and ra.limit([0.1] * 252, 1.2, 9.0) == 1.2
+    assert ra.limit([1.0] * 199, 1.0, 9.0) is None and ra.limit([9.0] * 100 + [1.0] * 252, 0.5, 9.0) == 1.0     # only the last 252
+
+
+def test_a_year_with_a_shock_does_not_make_the_alarm_deaf():
+    """Oil in 2026: three days of 19 to 31% put one day in a hundred at 17%. A day of 8% must still ring."""
+    sizes = [2.0] * 240 + [6.0] * 9 + [19.0, 19.4, 31.4]
+    assert ra.percentile(sizes) > 10 and ra.limit(sizes, *ra.SERIES["OIL"][1:]) == 7.0
+    assert all(0 < lo < hi for _u, lo, hi in ra.SERIES.values())
 
 
 def tiles(**kw):
@@ -484,9 +491,46 @@ def test_one_request_a_day_makes_the_four_limits():
             assert set(syms) == set(ra.SYMBOLS) and kw["interval"] == "1d" and kw["start"] == "2025-12-03"
             return year_frame()
     assert ra.year_due(NOW) and ra.fetch_year(NOW, Y())
-    assert set(ra._year["limits"]) == set(ra.SERIES) and all(v >= ra.SERIES[k][1] for k, v in ra._year["limits"].items())
+    assert set(ra._year["limits"]) == set(ra.SERIES) and all(ra.SERIES[k][1] <= v <= ra.SERIES[k][2] for k, v in ra._year["limits"].items())
     assert not ra.year_due(NOW + timedelta(hours=5)) and ra.year_due(NOW + timedelta(days=1)) and Y.n == 1
     assert ra._year["yen"][-1][0] == date(2026, 12, 22)                                       # the running day is no close
+
+
+@pytest.mark.parametrize("at,open_", [
+    (datetime(2026, 12, 23, 3, 0, tzinfo=ET), True), (datetime(2026, 12, 24, 11, 0, tzinfo=ET), True), (datetime(2026, 12, 25, 3, 0, tzinfo=ET), True),
+    (datetime(2026, 12, 18, 16, 59, tzinfo=ET), True), (datetime(2026, 12, 18, 17, 0, tzinfo=ET), False),        # Friday
+    (datetime(2026, 12, 19, 12, 0, tzinfo=ET), False), (datetime(2026, 12, 20, 16, 59, tzinfo=ET), False), (datetime(2026, 12, 20, 17, 0, tzinfo=ET), True)])
+def test_the_yen_is_read_while_currencies_trade(at, open_):
+    assert ra.yen_due(at) is open_
+
+
+def yen_frame(last, end, n=5):
+    idx = pd.DatetimeIndex([end - timedelta(minutes=5 * i) for i in range(n)][::-1])
+    out = pd.DataFrame({(ra.YEN, "Close"): [150.0] * (n - 1) + [last], (ra.YEN, "Volume"): [0.0] * n}, index=idx)
+    out.columns = pd.MultiIndex.from_tuples(out.columns)
+    return out
+
+
+def test_the_yen_is_one_small_read_every_ten_minutes():
+    class Y:
+        shared = type("S", (), {"_ERRORS": {}})
+
+        def __init__(self, *frames):
+            self.frames, self.asked = list(frames), []
+
+        def download(self, syms, **kw):
+            self.asked.append((tuple(syms), kw["period"], kw["interval"]))
+            return self.frames.pop(0)
+    y = Y(yen_frame(157.25, NOW), yen_frame(140.0, NOW - timedelta(hours=1)), None, pd.DataFrame())
+    assert ra.yen_due(NOW) and ra.fetch_yen(NOW, y) and ra._yen["now"] == {"last": 157.25, "bar_ts": NOW}
+    assert not ra.yen_due(NOW + timedelta(minutes=9)) and ra.yen_due(NOW + timedelta(minutes=10))
+    assert not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25                      # an older bar than the one held
+    assert not ra.fetch_yen(NOW, y) and not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25
+    assert set(y.asked) == {((ra.YEN,), "1d", "5m")}
+    limited = Y(None)
+    limited.shared._ERRORS = {ra.YEN: "YFRateLimitError('Too Many Requests')"}
+    assert not ra.fetch_yen(NOW, limited) and ext_hours.backoff_active(NOW + timedelta(minutes=2))
+    assert not ra.yen_due(NOW + timedelta(minutes=11)) and not ra.year_due(NOW + timedelta(minutes=11))     # the hub's own back-off
 
 
 def test_the_tick_runs_whole_and_never_raises(monkeypatch):
@@ -500,6 +544,7 @@ def test_the_tick_runs_whole_and_never_raises(monkeypatch):
         return Pool()
     monkeypatch.setattr("database.postgres_client.get_postgres_client", get)
     monkeypatch.setattr(ra, "fetch_year", lambda now: ra._year.update(day=now.date(), tried_at=now, limits={"OIL": 6.0}))
+    monkeypatch.setattr(ra, "fetch_yen", lambda now: ra._yen.update(tried_at=now, now={"last": 157.0, "bar_ts": now}))
     sent = []
 
     async def push(*a):
@@ -512,6 +557,7 @@ def test_the_tick_runs_whole_and_never_raises(monkeypatch):
     assert not sent
     asyncio.run(ra.tick(later(home, 6), NOW + timedelta(minutes=6)))
     assert sent == [("OIL", "+8.0%", "S&P \u22120.2%")] and not ra._run["busy"]
+    assert ra._run["yen"][date(2026, 12, 23)][0] == 157.0                                     # kept for the evening
 
     async def broken():
         raise RuntimeError("made up")

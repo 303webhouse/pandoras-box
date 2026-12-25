@@ -55,9 +55,8 @@ TTL: Dict[str, float] = {
     "vol_exit": 300, "vol_cd": 1800, "vol_markup": 900,      # vol_exit: see ttl_for (hourly outside the session)
     # R-IV.1646(d): the once-a-day closes (held in memory, fetched when due) and the stored tide.
     "daily": 300, "tide_last": 900, "market": 0,
-    # R-IV.1674: phone_volume keeps its own clock (ten minutes); this only asks it. The reports are
-    # one small read of two stored tables, written in the evening and a minute after a start.
-    "volume": 60, "reports": 300,
+    # R-IV.1674: one small read of two stored tables, written in the evening and a minute after a start.
+    "reports": 300,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -889,14 +888,6 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         pm.kick(now, regular)
         return pm.current(now, regular)
 
-    async def _volume():
-        """R-IV.1674: the day's volume for its hour, and the yen all day."""
-        from stable_engine import phone_volume as pv
-        now = _now()
-        if pv.history_due(now) or pv.live_due(now):
-            await asyncio.to_thread(pv.refresh, now)
-        return pv.current(now)
-
     async def _reports():
         """R-IV.1674: the largest companies that report within the next ten sessions."""
         from database.postgres_client import get_postgres_client
@@ -947,7 +938,6 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "daily": _daily,
         "tide_last": _tide_last,
         "market": _market,
-        "volume": _volume,
         "reports": _reports,
     }
 

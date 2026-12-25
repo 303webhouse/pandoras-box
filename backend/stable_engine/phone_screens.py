@@ -410,10 +410,7 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
             st = _fut_state(fr, now)
             if st != OK:
                 row.update(state=st, as_of=(fr or {}).get("bar_ts"))
-        # R-IV.1674: how busy today is for this hour, and where the last five days settled.
-        vol = ((src.get("volume") or {}).get("volume") or {}).get(sym)
-        if in_session and vol:
-            row["volume_x"] = vol["x"]
+        # R-IV.1674: where the last five days settled.
         days = pl.value_days((li.get("pythia") or {}).get(sym) or [], session)
         if days:
             row["value_days"] = days

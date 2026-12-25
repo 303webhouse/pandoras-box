@@ -7,7 +7,8 @@ out of 100. For the yield, the yen and oil that is measured the way it is asked:
 bar's high and low), and the 99th percentile of those. Closing moves would set the bar too low: a day
 touches a level about twice as often as it closes beyond it. Credit (HYG minus IEI, dividends added
 back) has no high or low of its own, so it takes the 99th percentile of its closing moves, raised by
-15%. A floor under each keeps a very quiet year from crying wolf.
+15%. A floor under each keeps a very quiet year from crying wolf, and a ceiling keeps a year with a
+shock from making it deaf: three days of 19 to 31% in the spring of 2026 had put oil's limit at 17%.
 
 TWO READINGS, NOT ONE. It fires when two readings, at least four minutes apart, are both past the
 limit on the same side. One bad print never reaches the phone. A reading counts only while its own
@@ -22,8 +23,13 @@ for the yen at midnight in London, where Yahoo ends its currency day.
 THE WORDS. The name, the move, and where the S&P is: "10-YEAR +16 bp", "S&P -0.2%". No advice, no
 level, nothing of the book. An estimate (the yield at night, carried by the note future) says so.
 
-IT READS what the phone's Home already holds, plus the yen of phone_volume, and asks Yahoo once a day
-for a year of daily bars of five symbols. Display only: no table of a test, no signal, no kill switch.
+IT READS what the phone's Home already holds, and asks Yahoo for two things of its own: once a day a
+year of daily bars of five symbols, and every ten minutes, while currencies trade, dollar-yen's newest
+5-minute price (about 140 small requests a day). The hub's own currency row comes with the index strip,
+which stops with the stock market, and the yen's big days start in the night. Never while the futures
+loop is backing off from a rate limit, and a limit met here starts that same back-off.
+
+Display only: no table of a test, no signal, no kill switch.
 """
 from __future__ import annotations
 
@@ -42,9 +48,9 @@ UTC = timezone.utc
 
 TNX, YEN, OIL, HYG, IEI = "^TNX", "USDJPY=X", "CL=F", "HYG", "IEI"
 SYMBOLS = (TNX, YEN, OIL, HYG, IEI)
-#: name -> (unit, the smallest limit it may have)
-SERIES: Dict[str, Tuple[str, float]] = {
-    "10-YEAR": ("bp", 10.0), "DOLLAR-YEN": ("%", 1.2), "OIL": ("%", 3.0), "CREDIT": ("%", 0.6)}
+#: name -> (unit, the smallest limit it may have, the largest)
+SERIES: Dict[str, Tuple[str, float, float]] = {
+    "10-YEAR": ("bp", 10.0, 16.0), "DOLLAR-YEN": ("%", 1.2, 2.0), "OIL": ("%", 3.0, 7.0), "CREDIT": ("%", 0.6, 1.2)}
 
 WINDOW, MIN_DAYS, PCTL = 252, 200, 99.0
 YEAR_DAYS = 385                             # calendar days that hold 252 sessions and the one before them
@@ -57,6 +63,7 @@ QUIET_SESSIONS = 5
 #: A price seen after this hour in London stands for that day's close (on a Friday currencies shut at 22:00).
 LONDON_LATE = dtime(20, 30)
 MORNING, RETRY_AFTER, EVERY = dtime(6, 45), timedelta(minutes=30), timedelta(seconds=55)
+YEN_EVERY = timedelta(minutes=10)
 
 DDL = """CREATE TABLE IF NOT EXISTS rare_moves (
     id           BIGSERIAL PRIMARY KEY,
@@ -78,6 +85,7 @@ WRITE = """INSERT INTO rare_moves (name, day, move, unit, past, text, read_at) V
 NOTE = "UPDATE rare_moves SET push_sent = $2, push_reason = $3 WHERE id = $1"
 
 _year: Dict[str, Any] = {"day": None, "tried_at": None, "limits": {}, "yen": []}
+_yen: Dict[str, Any] = {"tried_at": None, "now": None}      # now: {"last", "bar_ts"} of the newest price
 _run: Dict[str, Any] = {"at": None, "busy": False, "first": {}, "yen": {}}
 
 
@@ -109,10 +117,10 @@ def furthest(bars: Sequence[Tuple[date, float, float, float]], unit: str) -> Lis
     return out
 
 
-def limit(sizes: Sequence[float], floor: float) -> Optional[float]:
-    """The 99th percentile of the last 252, never under the floor; None with fewer than 200."""
+def limit(sizes: Sequence[float], floor: float, ceiling: float) -> Optional[float]:
+    """The 99th percentile of the last 252, kept between the floor and the ceiling; None with fewer than 200."""
     xs = [abs(x) for x in sizes][-WINDOW:]
-    return None if len(xs) < MIN_DAYS else round(max(floor, percentile(xs)), 2)
+    return None if len(xs) < MIN_DAYS else round(min(ceiling, max(floor, percentile(xs))), 2)
 
 
 # ── the year of daily bars (one request a day) ──────────────────────────────────────────────
@@ -136,7 +144,7 @@ def limits_from(frame, today: date) -> Dict[str, float]:
     out: Dict[str, float] = {}
     for name, sym in (("10-YEAR", TNX), ("DOLLAR-YEN", YEN), ("OIL", OIL)):
         bars = [r for r in _rows(frame, sym, ("High", "Low", "Close")) if r[0] < today]
-        got = limit(furthest(bars, SERIES[name][0]), SERIES[name][1])
+        got = limit(furthest(bars, SERIES[name][0]), *SERIES[name][1:])
         if got is not None:
             out[name] = got
     from stable_engine.usual_day import _series, total_return_changes
@@ -146,21 +154,23 @@ def limits_from(frame, today: date) -> Dict[str, float]:
         legs.append((close, dict(_series(frame, sym, "Dividends"))))
     days = sorted(set(legs[0][0]) & set(legs[1][0]))
     ch = [total_return_changes([c[d] for d in days], [dv.get(d, 0.0) for d in days]) for c, dv in legs]
-    got = limit([(a - b) * CLOSES_ONLY for a, b in zip(*ch)], SERIES["CREDIT"][1])
+    got = limit([(a - b) * CLOSES_ONLY for a, b in zip(*ch)], *SERIES["CREDIT"][1:])
     if got is not None:
         out["CREDIT"] = got
     return out
 
 
-def year_due(now: datetime) -> bool:
+def _held_back(now: datetime) -> bool:
     try:
         from stable_engine import ext_hours
-        if ext_hours.backoff_active(now):
-            return False
+        return ext_hours.backoff_active(now)
     except Exception:                                               # noqa: BLE001
-        pass
+        return False
+
+
+def year_due(now: datetime) -> bool:
     tried = _year["tried_at"]
-    if tried is not None and now - tried < RETRY_AFTER:
+    if _held_back(now) or (tried is not None and now - tried < RETRY_AFTER):
         return False
     et = now.astimezone(ET)
     if not _year["limits"]:
@@ -193,6 +203,50 @@ def fetch_year(now: Optional[datetime] = None, yf=None) -> bool:
     yen = [(d, c) for d, _h, _l, c in _rows(frame, YEN, ("High", "Low", "Close")) if d < london]
     if yen:
         _year["yen"] = yen
+    return True
+
+
+# ── the yen, day and night ──────────────────────────────────────────────────────────────────
+
+def currencies_open(now: datetime) -> bool:
+    """Sunday 17:00 ET to Friday 17:00 ET."""
+    et = now.astimezone(ET)
+    wd, t = et.weekday(), et.time()
+    return not (wd == 5 or (wd == 4 and t >= dtime(17)) or (wd == 6 and t < dtime(17)))
+
+
+def yen_due(now: datetime) -> bool:
+    tried = _yen["tried_at"]
+    return currencies_open(now) and (tried is None or now - tried >= YEN_EVERY) and not _held_back(now)
+
+
+def last_price(frame, sym: str) -> Optional[Dict[str, Any]]:
+    """{"last", "bar_ts"} of the newest bar of a 5-minute frame."""
+    try:
+        sub = frame[sym] if getattr(frame.columns, "nlevels", 1) > 1 else frame
+        s = sub["Close"].dropna()
+        idx, v = s.index[-1], float(s.iloc[-1])
+    except Exception:                                               # noqa: BLE001 -- no such column, no bar
+        return None
+    ts = idx.to_pydatetime() if hasattr(idx, "to_pydatetime") else idx
+    return {"last": v, "bar_ts": (ts.replace(tzinfo=UTC) if ts.tzinfo is None else ts).astimezone(UTC)}
+
+
+def fetch_yen(now: Optional[datetime] = None, yf=None) -> bool:
+    now = now or datetime.now(UTC)
+    _yen["tried_at"] = now
+    from stable_engine import ext_hours
+    if yf is None:
+        import yfinance as yf
+    frame, limited = ext_hours._download(yf, [YEN], period="1d", interval="5m", prepost=False, auto_adjust=False,
+                                         actions=False, group_by="ticker", progress=False, threads=True)
+    if limited:
+        ext_hours.note_rate_limit(now)
+        return False
+    got = None if frame is None or getattr(frame, "empty", True) else last_price(frame, YEN)
+    if got is None or (_yen["now"] is not None and got["bar_ts"] < _yen["now"]["bar_ts"]):
+        return False
+    _yen["now"] = got
     return True
 
 
@@ -361,21 +415,21 @@ async def tick(home: Optional[Dict[str, Any]], now: datetime) -> List[str]:
     try:
         if year_due(now):
             await asyncio.to_thread(fetch_year, now)
+        if yen_due(now):
+            await asyncio.to_thread(fetch_yen, now)
+        note_yen(_yen["now"])
         if not _year["limits"] or not home:
             return []
         from contextlib import asynccontextmanager
 
         from database.postgres_client import get_postgres_client
-        from stable_engine import phone_volume
-        yen = phone_volume.current(now)["yen"]
-        note_yen(yen)
 
         @asynccontextmanager
         async def conn_of():
             pool = await get_postgres_client()
             async with pool.acquire() as conn:
                 yield conn
-        return await check(home, yen, now, conn_of)
+        return await check(home, _yen["now"], now, conn_of)
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[rare_moves] tick failed: %s", type(exc).__name__)
         return []
@@ -385,4 +439,5 @@ async def tick(home: Optional[Dict[str, Any]], now: datetime) -> List[str]:
 
 def reset_for_tests() -> None:
     _year.update(day=None, tried_at=None, limits={}, yen=[])
+    _yen.update(tried_at=None, now=None)
     _run.update(at=None, busy=False, first={}, yen={})

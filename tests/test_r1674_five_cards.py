@@ -88,7 +88,7 @@ srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H)
 srv.daemon_threads = True
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 BASE = 'http://127.0.0.1:%d/v2.html' % srv.server_address[1]
-SERVED = {}
+SERVED, ASKED, LOST = {}, [], []
 
 
 def route(r):
@@ -96,6 +96,9 @@ def route(r):
     if '/api/phone/' not in u:
         return r.fulfill(status=404, content_type='application/json', body='{}')
     n = u.rsplit('/', 1)[1]
+    ASKED.append(n)
+    if n in LOST:                                   # this one answer never comes
+        return LOST.remove(n)
     d = SERVED['book'] if n == 'book' else SERVED['a']['home'] if n == 'home' else SERVED['a']['screens'][n]
     r.fulfill(status=200, content_type='application/json', body=json.dumps(d))
 
@@ -184,7 +187,41 @@ with sync_playwright() as p:
     pg.click('#r2 [data-r2-close]')
     stand(pg, 6)
     check('without its bars LEVELS has no volume and no five days', 'volume' not in ' '.join(text(pg, LV)) and 'FIVE DAYS' not in ' '.join(text(pg, LV)) and len(text(pg, LV + ' .r2-lv')) == 3)
+    pg.click('#r2 .r2-q')
+    turn(pg, 2)
+    key = ' '.join(text(pg, '#r2 .r2-keybox .r2-ktext'))
+    check('and the ? sheet does not explain what is not there', 'RANGE. Today' in key and 'VOLUME.' not in key and 'FIVE DAYS' not in key, key)
     check('no page error when they are missing', not errs, errs)
+    ctx.close()
+
+    # as it goes live: the hub sends the five days and no volume (Yahoo's 5-minute bars hold shares that never traded)
+    a = answers()
+    for r in a['screens']['levels']['rows']:
+        r.pop('volume_x')
+    pg, ctx, errs = open_page(b, a)
+    stand(pg, 6)
+    t = text(pg, LV + ' .r2-lvl')
+    check('without a volume the line keeps range and first hour', t[0] == 'range 86% first hour BROKE DOWN' and 'VALUE, LAST FIVE DAYS' in ' '.join(text(pg, LV)), t)
+    pg.click('#r2 .r2-q')
+    turn(pg, 2)
+    key = ' '.join(text(pg, '#r2 .r2-keybox .r2-ktext'))
+    check('and the ? sheet explains the five days, not the volume', 'VALUE, LAST FIVE DAYS.' in key and 'VOLUME.' not in key and not errs, (key, errs))
+    ctx.close()
+
+    # an answer that never comes is asked for again after a minute (BUILD's find, report 20261225-0838Z)
+    ASKED.clear()
+    LOST.append('next')
+    pg, ctx, errs = open_page(b, answers())
+    stand(pg, 7)
+    before = ASKED.count('next')
+    empty = 'WHAT EACH DAY COSTS' not in ' '.join(text(pg, NX))
+    for _ in range(14):
+        pg.clock.run_for(5000)
+        pg.wait_for_timeout(40)
+    turn(pg, 3)
+    check('a screen whose answer is lost is asked for again within the next minute or so', before == 1 and empty and ASKED.count('next') >= 2 and 'WHAT EACH DAY COSTS' in ' '.join(text(pg, NX)),
+          (before, empty, ASKED.count('next'), text(pg, NX)))
+    check('and the others are asked once a minute, not more', max(ASKED.count(n) for n in ('flow', 'rates', 'vol')) <= 3, ASKED)
     ctx.close()
 
     # late: grey, the new figures as well

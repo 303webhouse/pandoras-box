@@ -36,7 +36,7 @@ EXCEPTIONS: dict = {}
 BUILT_IN_THE_BACKGROUND = (
     "stable_engine.phone_home", "stable_engine.phone_screens", "stable_engine.phone_daily",
     "stable_engine.phone_market", "stable_engine.phone_calls_daily", "services.read_only.phone_vol",
-    "stable_engine.phone_volume", "stable_engine.rare_moves", "services.read_only.report_moves",
+    "stable_engine.rare_moves", "services.read_only.report_moves",
 )
 
 
