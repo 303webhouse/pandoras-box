@@ -63,10 +63,11 @@ def test_the_page_app_serves_is_the_page_with_the_add_control():
         "none of the scripts %r that %s loads contains the Add control" % (scripts, served_html))
 
 
-def test_the_legacy_page_keeps_its_copy():
-    """R-IV.1178(b): "If it's currently only on the list rows, keep it there too." The legacy
-    build is untouched, so /app/legacy still works for anyone on that link."""
-    assert "Add to position (R-IV.1173)" in _read("app.js")
+def test_the_oldest_page_has_no_copy_any_more():
+    """R-IV.1178(b) kept the oldest page's own copy "for anyone on that link"; R-IV.1672(b)2 took every
+    position form off that page. One copy is left, and it is the one /app serves."""
+    assert "Add to position" not in _read("app.js")
+    assert "addToPositionModal" not in _read("index.html")
 
 
 # ── the button is in the detail panel, beside Close position ────────────────
@@ -129,13 +130,6 @@ def test_the_credit_structures_mirror_the_backend_exactly():
     from api.unified_positions import CREDIT_STRUCTURES
 
     assert _js_set("ADD_POS_CREDIT_STRUCTURES", _v2()) == set(CREDIT_STRUCTURES)
-
-
-def test_the_v2_and_legacy_mirrors_agree_with_each_other():
-    """Two copies of the same rule now exist, one per frontend. They must not drift apart
-    either -- that would make the two pages preview different trades."""
-    assert _js_set("ADD_POS_CREDIT_STRUCTURES", _v2()) == \
-        _js_set("ADD_POS_CREDIT_STRUCTURES", _read("app.js"))
 
 
 def test_the_multiplier_is_1_for_stock_and_100_otherwise():

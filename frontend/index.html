@@ -20,6 +20,11 @@
          start_url target (/app -> v2.html -> #050810) instead; a page's theme-color
          should track its own chrome, not another page's. -->
     <meta name="theme-color" content="#0a0e27">
+    <!-- R-IV.1672(b)2: no position is added, changed or closed from this page. The line stands where a form stood. -->
+    <style>
+        .positions-moved { margin: 0 0 12px; font-size: 13px; color: var(--text-secondary, #8b9dc3); }
+        .positions-moved a { color: #2dd4bf; }
+    </style>
 </head>
 <body>
     <div class="container">
@@ -462,6 +467,7 @@
                         </label>
                     </div>
                 </div>
+                <p class="positions-moved">Positions are kept in the new page. <a href="/app#positions">Open it</a></p>
                 <div class="feed-tabs" id="feedTabs" style="display:none;">
                     <button class="feed-tab active" data-tier="main" onclick="switchFeedTab('main', this)">Main</button>
                     <button class="feed-tab" data-tier="top_feed" onclick="switchFeedTab('top_feed', this)">Top Feed</button>
@@ -499,10 +505,10 @@
                     </div>
                     <div class="positions-header-actions">
                         <button class="positions-refresh-btn" id="positionsRefreshBtn" title="Refresh Prices">&#x21bb;</button>
-                        <button class="add-position-btn" id="addPositionBtn" data-action="add-manual-position" data-context="equity" title="Add Manual Trade">+</button>
                         <span class="positions-count" id="positionsCount">0</span>
                     </div>
                 </div>
+                <p class="positions-moved">Positions are kept in the new page. <a href="/app#positions">Open it</a></p>
                 <!-- Squeeze exposure warning (relocated from removed HYDRA panel) -->
                 <div id="positions-exposure-warning" class="positions-exposure-warning" style="display:none;"></div>
                 <div class="at-risk-mode-toggle">
@@ -579,258 +585,6 @@
             </div>
         </div>
 
-        <!-- Add-to-Position Modal (R-IV.1173). STEP 1: preview only, Confirm disabled. -->
-        <div class="modal-overlay" id="addToPositionModal">
-            <div class="position-modal">
-                <div class="position-modal-header">
-                    <h2>➕ Add to Position</h2>
-                    <button class="modal-close" id="addToPosCloseBtn">✕</button>
-                </div>
-                <div class="position-modal-body">
-                    <!-- LOCKED to the row. Not inputs: an add that could change the account or
-                         the instrument is a different position, not an add. -->
-                    <div class="add-pos-locked" id="addToPosLocked"></div>
-
-                    <div class="position-form-row">
-                        <label for="addToPosQty">Quantity to add</label>
-                        <input type="number" id="addToPosQty" step="any" min="0" placeholder="shares or contracts">
-                    </div>
-                    <div class="position-form-row">
-                        <label for="addToPosPrice">Fill price <span id="addToPosPriceHint">(per share)</span></label>
-                        <input type="number" id="addToPosPrice" step="any" placeholder="price per unit">
-                    </div>
-                    <div class="position-form-row">
-                        <label for="addToPosCost">Exact total cash from the broker <em>(optional)</em></label>
-                        <input type="number" id="addToPosCost" step="any" placeholder="leave blank to derive">
-                        <div class="add-pos-hint">
-                            Blank is fine. Left blank it is derived from price × quantity and
-                            recorded as <code>derived_from_cost_basis</code>; the broker's own
-                            figure includes fees and a rounded average fill, so it is the exact
-                            one when you have it.
-                        </div>
-                    </div>
-                    <div class="position-form-row">
-                        <label for="addToPosWhen">Date / time <span id="addToPosTz">(Mountain)</span></label>
-                        <input type="datetime-local" id="addToPosWhen">
-                    </div>
-                    <div class="position-form-row">
-                        <label for="addToPosNote">Note <em>(optional)</em></label>
-                        <input type="text" id="addToPosNote" placeholder="anything worth remembering">
-                    </div>
-
-                    <div class="add-pos-preview" id="addToPosPreview"></div>
-                    <div class="add-pos-refusal" id="addToPosRefusal"></div>
-
-                    <div class="add-pos-step1-note" id="addToPosStep1Note">
-                        <strong>Preview only.</strong> Saving is switched off in this step
-                        (R-IV.1173(f) STEP 1) — nothing is written, so try the numbers freely.
-                    </div>
-                </div>
-                <div class="position-modal-footer">
-                    <button class="position-btn-secondary" id="addToPosCancelBtn">Cancel</button>
-                    <button class="position-btn-primary" id="addToPosConfirmBtn" disabled
-                            title="Saving is disabled in STEP 1">Confirm</button>
-                </div>
-            </div>
-        </div>
-
-        <!-- Position Entry Modal -->
-        <div class="modal-overlay" id="positionEntryModal">
-            <div class="position-modal" id="positionModalContainer">
-                <div class="position-modal-header">
-                    <h2 id="positionModalTitle">📈 Open Position</h2>
-                    <button class="modal-close" id="closePositionModalBtn">✕</button>
-                </div>
-                <div class="position-modal-body">
-                    <div class="position-ticker-display" id="positionTickerDisplay">AAPL</div>
-                    <div class="position-direction-display" id="positionDirectionDisplay">LONG</div>
-                    
-                    <!-- Account Toggle -->
-                    <div class="trade-type-toggle" id="accountToggle" style="margin-bottom: 10px;">
-                        <button class="trade-type-btn active" data-account="ROBINHOOD">RH</button>
-                        <button class="trade-type-btn" data-account="FIDELITY_ROTH">Fid Roth</button>
-                        <button class="trade-type-btn" data-account="FIDELITY_401A">Fid 401A</button>
-                    </div>
-
-                    <!-- Trade Type Toggle -->
-                    <div class="trade-type-toggle">
-                        <button class="trade-type-btn active" data-type="equity" id="tradeTypeEquity">Equity</button>
-                        <button class="trade-type-btn" data-type="options" id="tradeTypeOptions">Options</button>
-                    </div>
-                    
-                    <!-- Equity Fields -->
-                    <div id="equityFields">
-                        <div class="position-field">
-                            <label>Entry Price *</label>
-                            <input type="number" id="positionEntryPrice" step="0.01" placeholder="e.g. 228.50" class="position-input">
-                        </div>
-                        
-                        <div class="position-field">
-                            <label id="positionQtyLabel">Quantity (Shares) *</label>
-                            <input type="number" id="positionQuantity" step="1" placeholder="e.g. 100" class="position-input">
-                        </div>
-                        
-                        <div class="position-summary" id="positionSummary">
-                            <div class="summary-row">
-                                <span>Stop Loss:</span>
-                                <span id="summaryStop">--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Target:</span>
-                                <span id="summaryTarget">--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Position Size:</span>
-                                <span id="summarySize">$--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Risk Amount:</span>
-                                <span id="summaryRisk">$--</span>
-                            </div>
-                        </div>
-                    </div>
-                    
-                    <!-- Options Fields -->
-                    <div id="optionsFields" style="display: none;">
-                        <div class="position-field">
-                            <label>Strategy *</label>
-                            <select id="optPositionStrategy" class="position-input">
-                                <option value="LONG_CALL">Long Call</option>
-                                <option value="LONG_PUT">Long Put</option>
-                                <option value="BULL_CALL_SPREAD">Bull Call Spread</option>
-                                <option value="BEAR_PUT_SPREAD">Bear Put Spread</option>
-                                <option value="BULL_PUT_SPREAD">Bull Put Spread (Credit)</option>
-                                <option value="BEAR_CALL_SPREAD">Bear Call Spread (Credit)</option>
-                                <option value="IRON_CONDOR">Iron Condor</option>
-                                <option value="STRADDLE">Straddle</option>
-                                <option value="STRANGLE">Strangle</option>
-                                <option value="CUSTOM">Custom</option>
-                            </select>
-                        </div>
-                        
-                        <!-- Option Legs -->
-                        <div class="opt-legs-section">
-                            <label class="opt-legs-label">Legs</label>
-                            <div id="optPositionLegs">
-                                <div class="opt-leg-row" data-leg="1">
-                                    <div class="opt-leg-fields">
-                                        <select class="opt-leg-action position-input-sm">
-                                            <option value="BUY">BUY</option>
-                                            <option value="SELL">SELL</option>
-                                        </select>
-                                        <select class="opt-leg-type position-input-sm">
-                                            <option value="CALL">CALL</option>
-                                            <option value="PUT">PUT</option>
-                                        </select>
-                                        <input type="number" class="opt-leg-strike position-input-sm" placeholder="Strike" step="0.5">
-                                        <input type="date" class="opt-leg-expiry position-input-sm">
-                                        <input type="number" class="opt-leg-qty position-input-sm" placeholder="Qty" value="1" min="1" step="1">
-                                        <input type="number" class="opt-leg-premium position-input-sm" placeholder="Premium" step="0.01">
-                                    </div>
-                                </div>
-                            </div>
-                            <button class="opt-add-leg-btn" id="optPositionAddLeg">+ Add Leg</button>
-                        </div>
-                        
-                        <div class="position-field-row">
-                            <div class="position-field half">
-                                <label>Premium per Contract *</label>
-                                <input type="number" id="optPositionPremium" step="0.01" min="0" placeholder="1.50" class="position-input">
-                                <span class="field-hint">Enter what you paid (positive). Negative only if selling naked for credit.</span>
-                            </div>
-                            <div class="position-field half">
-                                <label>Contracts *</label>
-                                <input type="number" id="optPositionContracts" step="1" min="1" value="1" class="position-input">
-                            </div>
-                        </div>
-                        
-                        <div class="position-field-row">
-                            <div class="position-field half">
-                                <label>Max Profit</label>
-                                <input type="number" id="optPositionMaxProfit" step="0.01" placeholder="Optional" class="position-input">
-                            </div>
-                            <div class="position-field half">
-                                <label>Max Loss</label>
-                                <input type="number" id="optPositionMaxLoss" step="0.01" placeholder="Optional" class="position-input">
-                            </div>
-                        </div>
-                        
-                        <div class="position-field">
-                            <label>Breakeven</label>
-                            <input type="text" id="optPositionBreakeven" placeholder="e.g. 585.50 or 580,590" class="position-input">
-                        </div>
-                        
-                        <div class="position-field">
-                            <label>Thesis</label>
-                            <textarea id="optPositionThesis" class="position-input" rows="2" placeholder="Why this options trade?"></textarea>
-                        </div>
-                        
-                        <div class="position-summary" id="optionsSummary">
-                            <div class="summary-row">
-                                <span>Strategy:</span>
-                                <span id="optSummaryStrategy">--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Direction:</span>
-                                <span id="optSummaryDirection">--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Net Premium:</span>
-                                <span id="optSummaryPremium">$--</span>
-                            </div>
-                            <div class="summary-row">
-                                <span>Max Risk:</span>
-                                <span id="optSummaryRisk">$--</span>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="position-modal-footer">
-                    <button class="position-btn cancel" id="cancelPositionBtn">Cancel</button>
-                    <button class="position-btn confirm" id="confirmPositionBtn">Open Position</button>
-                </div>
-            </div>
-        </div>
-
-        <!-- Position Close Modal -->
-        <div class="modal-overlay" id="positionCloseModal">
-            <div class="position-modal">
-                <div class="position-modal-header">
-                    <h2>📉 Close Position</h2>
-                    <button class="modal-close" id="closeCloseModalBtn">✕</button>
-                </div>
-                <div class="position-modal-body">
-                    <div class="position-ticker-display" id="closeTickerDisplay">AAPL</div>
-                    
-                    <div class="position-field">
-                        <label>Exit Price *</label>
-                        <input type="number" id="positionExitPrice" step="0.01" placeholder="e.g. 235.00" class="position-input">
-                    </div>
-                    
-                    <div class="position-field">
-                        <label id="closeQtyLabel">Quantity to Close *</label>
-                        <input type="number" id="closeQuantity" step="1" placeholder="e.g. 50" class="position-input">
-                        <small class="qty-hint" id="closeQtyHint">You have 100 shares</small>
-                    </div>
-                    
-                    <div class="position-summary" id="closeSummary">
-                        <div class="summary-row">
-                            <span>Entry Price:</span>
-                            <span id="closeEntryPrice">--</span>
-                        </div>
-                        <div class="summary-row pnl-row">
-                            <span>Realized P&L:</span>
-                            <span id="closeRealizedPnL">$--</span>
-                        </div>
-                    </div>
-                </div>
-                <div class="position-modal-footer">
-                    <button class="position-btn cancel" id="cancelCloseBtn">Cancel</button>
-                    <button class="position-btn confirm" id="confirmCloseBtn">Close Position</button>
-                </div>
-            </div>
-        </div>
-
     </div>
 
     <!-- Savita Update Modal -->
@@ -876,190 +630,6 @@
             </div>
             <div class="analyzer-modal-body" id="analyzerModalBody">
                 <p class="empty-state">Analyzing...</p>
-            </div>
-        </div>
-    </div>
-
-    <!-- Manual Position Entry Modal -->
-    <div class="modal-overlay" id="manualPositionModal">
-        <div class="modal-content manual-position-modal">
-            <div class="modal-header">
-                <h3>Add Manual Position</h3>
-                <button class="modal-close" id="closeManualPositionBtn">&times;</button>
-            </div>
-            <div class="modal-body">
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Ticker</label>
-                        <input type="text" id="manualTicker" placeholder="AAPL" maxlength="10">
-                    </div>
-                    <div class="form-group">
-                        <label>Direction</label>
-                        <select id="manualDirection">
-                            <option value="LONG">LONG</option>
-                            <option value="SHORT">SHORT</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Account</label>
-                        <select id="manualAccount">
-                            <option value="MANUAL">Manual / Other</option>
-                            <option value="BREAKOUT">Breakout Prop</option>
-                            <option value="ROBINHOOD">Robinhood</option>
-                            <option value="BROKERAGELINK">401(k) BrokerageLink</option>
-                        </select>
-                    </div>
-                    <div class="form-group">
-                        <label>Asset Class</label>
-                        <select id="manualAssetClass">
-                            <option value="EQUITY">EQUITY</option>
-                            <option value="CRYPTO">CRYPTO</option>
-                        </select>
-                    </div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Entry Price</label>
-                        <input type="number" id="manualEntryPrice" step="0.01" placeholder="0.00">
-                    </div>
-                    <div class="form-group">
-                        <label>Quantity</label>
-                        <input type="number" id="manualQuantity" step="1" placeholder="100">
-                    </div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group">
-                        <label>Stop Loss</label>
-                        <input type="number" id="manualStopLoss" step="0.01" placeholder="0.00">
-                    </div>
-                    <div class="form-group">
-                        <label>Target</label>
-                        <input type="number" id="manualTarget" step="0.01" placeholder="0.00">
-                    </div>
-                </div>
-                <div class="form-row">
-                    <div class="form-group full-width">
-                        <label>Strategy / Notes</label>
-                        <input type="text" id="manualNotes" placeholder="Manual entry, swing trade, etc.">
-                    </div>
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button class="btn-cancel" id="cancelManualPositionBtn">Cancel</button>
-                <button class="btn-confirm" id="confirmManualPositionBtn">Add Position</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- Options Entry Modal -->
-    <div class="modal-overlay" id="optionsModalOverlay" style="display: none;">
-        <div class="options-modal">
-            <div class="modal-header">
-                <h2>Add Options Position</h2>
-                <button class="modal-close" id="closeOptionsModalBtn">✕</button>
-            </div>
-            <div class="modal-body">
-                <!-- Step 1: Basic Info -->
-                <div class="form-section">
-                    <h4>Position Details</h4>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Underlying</label>
-                            <input type="text" id="optUnderlying" placeholder="SPY" class="form-input" required>
-                        </div>
-                        <div class="form-group">
-                            <label>Strategy</label>
-                            <select id="optStrategy" class="form-select">
-                                <option value="LONG_CALL">Long Call</option>
-                                <option value="LONG_PUT">Long Put</option>
-                                <option value="BULL_CALL_SPREAD">Bull Call Spread</option>
-                                <option value="BEAR_PUT_SPREAD">Bear Put Spread</option>
-                                <option value="BULL_PUT_SPREAD">Bull Put Spread (Credit)</option>
-                                <option value="BEAR_CALL_SPREAD">Bear Call Spread (Credit)</option>
-                                <option value="IRON_CONDOR">Iron Condor</option>
-                                <option value="STRADDLE">Straddle</option>
-                                <option value="STRANGLE">Strangle</option>
-                                <option value="CUSTOM">Custom</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label>Direction</label>
-                            <select id="optDirection" class="form-select">
-                                <option value="BULLISH">Bullish</option>
-                                <option value="BEARISH">Bearish</option>
-                                <option value="NEUTRAL">Neutral</option>
-                                <option value="VOLATILITY">Volatility</option>
-                            </select>
-                        </div>
-                    </div>
-                </div>
-                <!-- Step 2: Legs -->
-                <div class="form-section">
-                    <h4>Option Legs</h4>
-                    <div class="legs-container" id="optLegsContainer">
-                        <!-- Leg 1 (default) -->
-                        <div class="leg-row" data-leg="1">
-                            <div class="leg-header">
-                                <span class="leg-number">Leg 1</span>
-                            </div>
-                            <div class="leg-fields">
-                                <select class="leg-action form-select-sm">
-                                    <option value="BUY">BUY</option>
-                                    <option value="SELL">SELL</option>
-                                </select>
-                                <select class="leg-type form-select-sm">
-                                    <option value="CALL">CALL</option>
-                                    <option value="PUT">PUT</option>
-                                </select>
-                                <input type="number" class="leg-strike form-input-sm" placeholder="Strike" step="0.5">
-                                <input type="date" class="leg-expiry form-input-sm">
-                                <input type="number" class="leg-qty form-input-sm" placeholder="Qty" value="1" min="1">
-                                <input type="number" class="leg-premium form-input-sm" placeholder="Premium" step="0.01">
-                            </div>
-                        </div>
-                    </div>
-                    <button class="add-leg-btn" id="addLegBtn">+ Add Leg</button>
-                </div>
-                <!-- Step 3: Position Metrics -->
-                <div class="form-section">
-                    <h4>Position Metrics</h4>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Net Premium</label>
-                            <input type="number" id="optNetPremium" placeholder="-250 or 150" class="form-input" step="0.01">
-                            <span class="form-hint">Negative = debit, Positive = credit</span>
-                        </div>
-                        <div class="form-group">
-                            <label>Max Profit</label>
-                            <input type="number" id="optMaxProfit" placeholder="Optional" class="form-input" step="0.01">
-                        </div>
-                        <div class="form-group">
-                            <label>Max Loss</label>
-                            <input type="number" id="optMaxLoss" placeholder="Optional" class="form-input" step="0.01">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Breakeven</label>
-                            <input type="text" id="optBreakeven" placeholder="585.50 or 580,590" class="form-input">
-                        </div>
-                        <div class="form-group">
-                            <label>Entry Date</label>
-                            <input type="date" id="optEntryDate" class="form-input">
-                        </div>
-                    </div>
-                </div>
-                <!-- Step 4: Notes -->
-                <div class="form-section">
-                    <h4>Trade Thesis</h4>
-                    <textarea id="optThesis" class="form-textarea" placeholder="Why are you entering this trade?"></textarea>
-                </div>
-            </div>
-            <div class="modal-footer">
-                <button class="modal-btn secondary" id="cancelOptionsBtn">Cancel</button>
-                <button class="modal-btn primary" id="saveOptionsBtn">Save Position</button>
             </div>
         </div>
     </div>
@@ -1180,6 +750,7 @@
                             </select>
                         </div>
                     </div>
+                    <p class="positions-moved">Positions are kept in the new page. <a href="/app#positions">Open it</a></p>
                     <div class="crypto-signal-list" id="cryptoSignalsList">
                         <p class="empty-state">No crypto signals yet</p>
                     </div>
@@ -1190,10 +761,10 @@
                     <div class="crypto-panel-header">
                         <h2>LEDGER</h2>
                         <div class="positions-header-actions">
-                            <button class="add-position-btn" id="addCryptoPositionBtn" data-action="add-manual-position" data-context="crypto" title="Add Breakout Trade">+</button>
                             <span class="positions-count" id="cryptoPositionsCount">0</span>
                         </div>
                     </div>
+                    <p class="positions-moved">Positions are kept in the new page. <a href="/app#positions">Open it</a></p>
                     <div class="crypto-positions-list" id="cryptoPositionsList">
                         <p class="empty-state">No open crypto positions</p>
                     </div>
@@ -1928,7 +1499,7 @@
     <!-- TradingView Widget Script -->
     <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
     <script src="/assets/vendor/chartjs-4.4.3/chart.umd.js?v=1"></script>
-    <script src="/app.js?v=182"></script>
+    <script src="/app.js?v=183"></script>
     <!-- cockpit.js + laboratory.js are lazy-loaded on first Abacus (analytics) mode open (P0 4c) -->
 </body>
 </html>

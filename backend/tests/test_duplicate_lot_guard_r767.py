@@ -456,29 +456,12 @@ class TestTheFrontendHalf:
         # Spent on the submit it was given for, so a tick cannot sit armed for the next entry.
         assert "addConfirmDuplicate = false; }" in js
 
-    def test_the_legacy_page_has_ONE_author_for_the_behaviour(self):
-        """Three forms there POST this endpoint. Three copies is how one ends up a fix behind."""
+    def test_the_oldest_page_sends_no_entry_at_all(self):
+        """Three forms there posted this endpoint, each through the page's own copy of the guard.
+        R-IV.1672(b)2 took the forms off; test_legacy_reads_only_r1672.py holds every write it has left."""
         js = self._read("app.js")
-        assert js.count("async function postPositionWithDuplicateGuard") == 1
-        assert js.count("postPositionWithDuplicateGuard(") == 4      # 1 definition + 3 callers
-        assert js.count("function lockSubmitButton") == 1
-        assert js.count("lockSubmitButton(") == 4
-
-    def test_every_legacy_caller_unlocks_in_finally(self):
-        js = self._read("app.js")
-        assert js.count("unlock();") == 3
-
-    def test_the_legacy_page_sends_the_confirm_only_after_asking(self):
-        js = self._read("app.js")
-        assert "confirm(detail" in js
-        assert "{ confirm_duplicate: true }" in js
-
-    def test_the_consumed_body_bug_is_gone(self):
-        """`response.json()` twice returns {} the second time, so the options form could only
-        ever say 'Unknown error' and could never have displayed this refusal."""
-        js = self._read("app.js")
-        assert "const err = await response.json().catch(() => ({}));" not in js
-        assert "alert('Error saving position: ' + (data.detail" in js
+        assert "confirm_duplicate" not in js
+        assert "postPositionWithDuplicateGuard" not in js
 
     def test_both_pages_still_pin_their_script(self):
         """A changed script behind an unchanged `?v=` is a fix that never reaches the browser.
