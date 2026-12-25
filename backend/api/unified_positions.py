@@ -3153,7 +3153,10 @@ async def close_position(position_id: str, req: ClosePositionRequest, _=Depends(
                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
                                 $14, $15, $16, $17, $18, $19, $20, $21)
                     """,
-                        pos["ticker"], pos_type, pos["direction"], close_qty,
+                        # R-IV.1672(b)1: as a Decimal of what was typed, so 12.345 is stored as 12.345
+                        # and not as the float's fifty digits. An integer column (a boot whose change
+                        # did not go through) still takes it, whole, as before.
+                        pos["ticker"], pos_type, pos["direction"], Decimal(str(close_qty)),
                         opt_type,
                         float(pos["long_strike"]) if pos.get("long_strike") else None,
                         float(pos["short_strike"]) if pos.get("short_strike") else None,

@@ -1042,7 +1042,7 @@ async def init_database():
                 ticker TEXT NOT NULL,
                 position_type TEXT NOT NULL,
                 direction TEXT NOT NULL,
-                quantity INTEGER NOT NULL,
+                quantity NUMERIC NOT NULL,
                 option_type TEXT,
                 strike NUMERIC(10,2),
                 short_strike NUMERIC(10,2),
@@ -1074,6 +1074,10 @@ async def init_database():
             CREATE INDEX IF NOT EXISTS idx_closed_positions_date
             ON closed_positions (closed_at DESC)
         """)
+        # R-IV.1672(b)1: a closed trade keeps its fraction of a share. A table made before this holds
+        # whole numbers; the step changes that column once and records it (mirrors migrations/058).
+        from database.closed_quantity import ensure_closed_quantity_decimal
+        await ensure_closed_quantity_decimal(conn)
 
         # Brief 10: Unified positions table (replaces positions + open_positions + options_positions)
         await conn.execute("""
