@@ -69,6 +69,9 @@ SUMMARY = {'account_balance': 1000.0, 'cash': 500.0, 'position_value': 500.0, 'p
 BALANCES = [{'account_name': 'Fidelity 401A', 'balance': 70.0}, {'account_name': 'Fidelity 403B', 'balance': 30.0}]
 
 writes = []
+#: R-IV.1683(d): the breaker's two buttons are no form of a position. They stay, and nowhere else are they offered.
+BREAKER = {'active': True, 'pending_reset': True, 'trigger': 'vix_spike', 'bias_cap': 'MINOR_TORO', 'decay_fade': 0.5}
+breaker = {'now': None}
 
 
 def answer(r):
@@ -76,11 +79,16 @@ def answer(r):
     path = re.sub(r'^https?://[^/]+', '', q.url)
     if q.method != 'GET':
         writes.append((q.method, path.split('?')[0]))
+        if '/circuit_breaker/' in path:
+            breaker['now'] = None
         return r.fulfill(status=200, content_type='application/json',
                          body=json.dumps({'status': 'ok', 'new_status': 'DISMISSED', 'action': 'ACCEPTED'}))
     body = {}
     if path.startswith('/api/auth/session'):
         body = {'authenticated': True}
+    elif path.startswith('/api/bias/composite') and breaker['now']:
+        body = {'composite_score': 0.2, 'bias_level': 'TORO_MINOR', 'confidence': 'HIGH', 'factors': {},
+                'circuit_breaker': breaker['now']}
     elif path.startswith('/api/v2/positions/summary'):
         body = SUMMARY
     elif path.startswith('/api/v2/positions?'):
@@ -127,7 +135,9 @@ BROKEN = re.compile(r'is not defined|is not a function|Cannot (?:read|set) prope
 #: The page's own writes that are not of a position. Nothing else may leave it here.
 ALLOWED = {('POST', '/api/v2/positions/mark-to-market'),            # asks the hub for fresh prices, as before
            ('POST', '/api/trade-ideas/group-action'),               # Accept or Pass marks the idea
-           ('PATCH', '/api/trade-ideas/c1/status')}                 # Dismiss on a coin
+           ('PATCH', '/api/trade-ideas/c1/status'),                 # Dismiss on a coin
+           ('POST', '/webhook/circuit_breaker/accept_reset'),       # the breaker's reset, taken or refused
+           ('POST', '/webhook/circuit_breaker/reject_reset')}
 
 
 def opened(b, path, w=1920, h=1080):
@@ -140,6 +150,7 @@ def opened(b, path, w=1920, h=1080):
     pg.route(re.compile(r'^https?://(?!127\.0\.0\.1)'), lambda r: r.abort())
     pg.add_init_script("window.TradingView = {widget: function () {}};")      # the chart's own script is not fetched
     pg.route('**/api/**', answer)
+    pg.route('**/webhook/**', answer)
     pg.goto(BASE + path, wait_until='domcontentloaded')
     pg.wait_for_timeout(3600)                       # the page starts its panels one by one, up to 1.5 s
     return ctx, pg, said
@@ -245,6 +256,22 @@ with sync_playwright() as p:
     check('with nothing broken there', [s for s in said if BROKEN.search(s)] == [], [s for s in said if BROKEN.search(s)])
     ctx.close()
 
+    # the breaker's reset, on a desktop and at a phone's width: the only place where it can be accepted
+    for w, h in ((1920, 1080), (360, 780)):
+        for button, sent in (('#cbAcceptReset', 'accept_reset'), ('#cbRejectReset', 'reject_reset')):
+            breaker['now'], n = dict(BREAKER), len(writes)
+            ctx, pg, said = opened(b, '/app/legacy', w, h)
+            words = pg.evaluate(VISIBLE, '#cbPendingResetBanner')
+            check('%d wide: a breaker that may be reset asks for it' % w, len(words) == 1 and 'VIX SPIKE' in words[0]
+                  and 'Accept Reset' in words[0] and 'Keep Active' in words[0], words)
+            pg.locator(button).click()
+            pg.wait_for_timeout(700)
+            check('%d wide: %s is sent, once, and the box closes' % (w, sent),
+                  writes[n:].count(('POST', '/webhook/circuit_breaker/' + sent)) == 1 and
+                  [x for x in writes[n:] if 'circuit_breaker' in x[1]] == [('POST', '/webhook/circuit_breaker/' + sent)] and
+                  pg.evaluate(VISIBLE, '#cbPendingResetBanner') == [], writes[n:])
+            ctx.close()
+
     # at a phone's width. The page itself is wider than a phone (490 px, as it was before), so what is
     # measured is the words, not the box they stand in.
     ctx, pg, said = opened(b, '/app/legacy', 360, 780)
@@ -259,6 +286,6 @@ with sync_playwright() as p:
     b.close()
 
 check('the only requests that were not reads are the ones allowed', set(writes) <= ALLOWED, sorted(set(writes) - ALLOWED))
-check('and the check did see some', len(set(writes)) == 3, sorted(set(writes)))
+check('and the check did see each of them', set(writes) == ALLOWED, sorted(ALLOWED - set(writes)))
 say('%d checks, %d failed' % (count[0], len(fails)))
 sys.exit(1 if fails else 0)
