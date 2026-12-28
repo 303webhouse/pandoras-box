@@ -239,12 +239,13 @@ def test_without_levels_the_plan_uses_spys_last_close(monkeypatch):
 def test_the_plans_route_is_signed_in_only_and_checks_what_it_takes(client, monkeypatch, caplog):
     db = pool_of(monkeypatch, Db())
     path = "/api/phone/plan/" + CANONICAL_ACCOUNTS[2]
-    assert client.put(path, json=PLAN).status_code in (401, 403) and not db.wrote
+
+    def plans():                                                     # the app's own jobs write through this pool too
+        return [w for w in db.wrote if w[0] == "phone_plan"]
+    assert client.put(path, json=PLAN).status_code in (401, 403) and not plans()
     book._held.update(payload={"state": "ok"}, mono=1.0)
     r = client.put(path, json=PLAN, headers=KEY)
     assert r.status_code == 200 and r.json()["plan"] == pp.check(PLAN), r.text
-    def plans():                                                     # the app's own jobs write through this pool too
-        return [w for w in db.wrote if w[0] == "phone_plan"]
     (table, args), = plans()
     assert args[0] == CANONICAL_ACCOUNTS[2] and json.loads(args[1]) == pp.check(PLAN) and book._held["payload"] is None
     assert client.put("/api/phone/plan/NOBODY", json=PLAN, headers=KEY).status_code == 422

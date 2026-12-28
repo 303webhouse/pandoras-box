@@ -233,6 +233,7 @@ def test_EVERY_DEFERRED_IMPORT_IN_B2S_LIVE_PATH_RESOLVES():
         ("models.position_watch", "bar_is_closed"),
         ("models.position_watch_events", "DDL"),
         ("services.read_only.phone_book", "note_bars"),          # R-IV.1662
+        ("jobs.job_runs", "start_run"), ("jobs.job_runs", "finish_run"),          # R-IV.1683
     ]
     for mod, name in deferred:
         m = importlib.import_module(mod)
