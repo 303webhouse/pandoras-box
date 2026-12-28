@@ -413,6 +413,24 @@ def curve_word(tenors, values) -> Tuple[Optional[str], Optional[float]]:
 # Yahoo's bars run 15 minutes behind, the loop reads every six, and the index rests from 9:15 ET to the
 # open. The fear-price card's daily read, every 15 minutes in the session, gets the same limit.
 VIX_FRESH = timedelta(minutes=45)
+CURRENCY_FRESH = timedelta(minutes=45)      # read every ten minutes (rare_moves.fetch_yen)
+
+
+def _day_before(day: Optional[str]) -> Optional[str]:
+    """The trading day before `day`, or None when the calendar cannot say."""
+    from stable_engine.market_calendar import previous_trading_day
+    try:
+        return previous_trading_day(date.fromisoformat(str(day)[:10])).isoformat()
+    except Exception:                                               # noqa: BLE001
+        return None
+
+
+def close_before(day: Optional[str], *closes) -> Optional[float]:
+    """R-IV.1680: the close that a move on `day` is measured from: of the trading day before it, taken
+    from the first (close, date) that is of that day. None rather than an older one, which would count
+    two days as one (Yahoo's daily bars were late on 11-19, 12-15 and 12-22)."""
+    want = _day_before(day)
+    return next((_f(c) for c, d in closes if want and d == want and _f(c)), None)
 
 
 def vix_tile(fp, err, now, live=None, regular=False) -> Dict[str, Any]:
@@ -438,7 +456,7 @@ def vix_tile(fp, err, now, live=None, regular=False) -> Dict[str, Any]:
 
     if lv is not None and bar is not None and now - bar <= VIX_FRESH:
         same_day = settled is not None and settled == (live or {}).get("day")
-        return dict(out, state=OK, live=True, last=lv, day=live.get("day"), as_of=bar.isoformat(),
+        return dict(out, state=OK, live=True, last=lv, day=live.get("day"), as_of=bar.isoformat(), settled_last=v,
                     minutes_late=_age_min(bar.isoformat(), now), **{"from": "the VIX's own 5-minute bars"},
                     curve=with_curve([lv if t == "1M" else x for t, x in zip(tenors, values)]) if same_day else None)
     if v is None:
@@ -483,11 +501,40 @@ def ten_year_tile(yc, err, now, live: Optional[dict] = None) -> Dict[str, Any]:
             "minutes_late": None}
 
 
-def dxy_tile(fx, err, now) -> Dict[str, Any]:
-    row = next((r for r in (fx or {}).get("fx") or [] if (r or {}).get("symbol") == "DXY"), None)
+def currency_now(live: Optional[dict], now: datetime) -> Optional[Dict[str, Any]]:
+    """{last, as_of, day} of a currency's newest bar while it is fresh, else None."""
+    last, bar = _f((live or {}).get("last")), _ts((live or {}).get("bar_ts"))
+    if last is None or bar is None or now - bar > CURRENCY_FRESH:
+        return None
+    return {"last": round(last, 3), "as_of": bar.isoformat(), "day": _et_day(bar), "minutes_late": _age_min(bar, now)}
+
+
+def fx_row(fx, symbol: str, now: datetime) -> Tuple[Optional[dict], str]:
+    """The strip's row and what it is worth: `ok` in the session while it was read within 45 minutes,
+    `stale` in it when not (for some minutes after each open it is still the last session's), else `closed`."""
+    row = next((r for r in (fx or {}).get("fx") or [] if (r or {}).get("symbol") == symbol), None)
     if not row or _f(row.get("level")) is None:
+        return None, NO_READING
+    if _session_state(fx) != "regular":
+        return row, CLOSED
+    at = _ts(row.get("as_of"))
+    return row, OK if at is not None and now - at <= CURRENCY_FRESH else STALE
+
+
+def dxy_tile(fx, err, now, live=None, prior=None) -> Dict[str, Any]:
+    """The strip's own read in the regular session. Outside it that read stands still, so the dollar's
+    newest bar of the night is shown (R-IV.1680; twelve an hour since Sunday 18:00 ET, 14 minutes behind,
+    measured 2026-12-28), measured from the last DAILY close, not from Yahoo's header, which has another
+    one. A night without bars (12-24) leaves the close, and it says so."""
+    row, st = fx_row(fx, "DXY", now)
+    got = None if st == OK else currency_now(live, now)
+    if got:
+        base = close_before(got["day"], ((prior or {}).get("prior_close"), (prior or {}).get("prior_date")))
+        return {"state": OK, "name": "Dollar index", "symbol": "DXY", "last": got["last"],
+                "pct": None if base is None else round((got["last"] / base - 1.0) * 100.0, 3), "from": "the last close",
+                "spark": [], "as_of": got["as_of"], "minutes_late": got["minutes_late"]}
+    if row is None:
         return no_reading(err or "the fx read has no DXY", name="Dollar index")
-    st = CLOSED if _session_state(fx) != "regular" else OK
     return {"state": st, "name": "Dollar index", "symbol": "DXY", "last": _f(row["level"]),
             "pct": _f(row.get("day_change_pct")), "from": "the prior day's close",
             "spark": spark(row.get("series") or []), "as_of": row.get("as_of"),
@@ -567,13 +614,14 @@ def _attach_usual(tile: Dict[str, Any], iv: Dict[str, Any], hist: Dict[str, Any]
     if name == "10-year yield":
         move = tile.get("change_bp")
     elif name == "VIX":
-        prior = _f(h.get("prior_close"))
         # A close is never measured against itself (R-IV.1678): from midnight on the newest close in the
         # history IS the figure of a tile that is not live, and "0.0" would read as an unchanged VIX.
-        if prior and _f(tile.get("last")) is not None and tile.get("day") != h.get("prior_date"):
+        prior = close_before(tile.get("day"), (h.get("prior_close"), h.get("prior_date")),
+                             (tile.get("settled_last"), tile.get("settled")))
+        if prior and _f(tile.get("last")) is not None:
             tile["change_pts"] = round(tile["last"] - prior, 2)
             tile["pct"] = round((tile["last"] / prior - 1.0) * 100.0, 1)
-            tile["change_from"] = "the %s close" % h.get("prior_date")
+            tile["change_from"] = "the %s close" % _day_before(tile["day"])
         move = tile.get("change_pts")
     reason = None if h.get("size") is not None else (
         "the daily history has not been read yet" if not (hist or {}).get("fetched_at")
@@ -596,7 +644,8 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
         vix_tile(src.get("premium"), errs.get("premium"), now, src.get("vix_live"), regular),
         ten_year_tile(src.get("yields"), errs.get("yields"), now,
                       (src.get("live_yields") or {}).get("10Y")),
-        dxy_tile(src.get("fx"), errs.get("fx"), now),
+        dxy_tile(src.get("fx"), errs.get("fx"), now, (src.get("currencies") or {}).get("DXY"),
+                 (src.get("usual") or {}).get("DXY")),
         _tile_from_future("Crude", _fut_row(fut, "CL=F"), fut, now),
         _tile_from_future("Gold", _fut_row(fut, "GC=F"), fut, now,
                           reason_missing="gold is not in the futures read"),
@@ -831,6 +880,10 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         from stable_engine import ext_hours
         return ext_hours.vix_now()
 
+    async def _currencies():
+        from stable_engine import rare_moves
+        return rare_moves.currencies()
+
     async def _tide_rows():
         from database.postgres_client import get_postgres_client
         from jobs.uw_flow_poller import load_tide_rows
@@ -989,7 +1042,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "trend": _trend,
         "iv": _iv,
         "usual": _usual,
-        "credit": _credit, "vix_live": _vix_live,
+        "credit": _credit, "vix_live": _vix_live, "currencies": _currencies,
         "sections": _sections,
         "world": stable.get_world_indexes,
         "levels_in": _levels_in,
@@ -1152,7 +1205,7 @@ def add_r2(payload: Dict[str, Any], src: Dict[str, Any], now: datetime) -> None:
             "flow": ps.flow_screen(payload["tape"], src.get("tide_rows"), src.get("tide_last"),
                                    regular=regular, today=today, market=src.get("market")),
             "sectors": ps.sectors_screen(src, payload["tape"]),
-            "rates": ps.rates_screen(src, payload["tiles"]),
+            "rates": ps.rates_screen(src, payload["tiles"], now),
             "vol": ps.vol_screen(src, payload["calls"], now),
             "levels": {"rows": levels},
             "next": ps.next_screen(src, payload["next"], now),

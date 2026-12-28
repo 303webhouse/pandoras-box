@@ -47,6 +47,7 @@ LONDON = ZoneInfo("Europe/London")
 UTC = timezone.utc
 
 TNX, YEN, OIL, HYG, IEI = "^TNX", "USDJPY=X", "CL=F", "HYG", "IEI"
+DOLLAR = "DX-Y.NYB"        # R-IV.1680: rides the yen's read, for the phone's tile outside the session
 SYMBOLS = (TNX, YEN, OIL, HYG, IEI)
 #: name -> (unit, the smallest limit it may have, the largest)
 SERIES: Dict[str, Tuple[str, float, float]] = {
@@ -85,7 +86,7 @@ WRITE = """INSERT INTO rare_moves (name, day, move, unit, past, text, read_at) V
 NOTE = "UPDATE rare_moves SET push_sent = $2, push_reason = $3 WHERE id = $1"
 
 _year: Dict[str, Any] = {"day": None, "tried_at": None, "limits": {}, "yen": []}
-_yen: Dict[str, Any] = {"tried_at": None, "now": None}      # now: {"last", "bar_ts"} of the newest price
+_yen: Dict[str, Any] = {"tried_at": None, "now": None, "dollar": None}      # {"last", "bar_ts"} of the newest price
 _run: Dict[str, Any] = {"at": None, "busy": False, "first": {}, "yen": {}}
 
 
@@ -241,16 +242,29 @@ def fetch_yen(now: Optional[datetime] = None, yf=None) -> bool:
     # Five days, though only the newest bar is used: a one-day range is empty while a symbol's day turns
     # (^TNX on 2026-12-28 from about 8:00 ET), and an empty answer counts as a refusal and holds the
     # futures' reads back (ext_hours._download).
-    frame, limited = ext_hours._download(yf, [YEN], period="5d", interval="5m", prepost=True, auto_adjust=False,
+    frame, limited = ext_hours._download(yf, [YEN, DOLLAR], period="5d", interval="5m", prepost=True, auto_adjust=False,
                                          actions=False, group_by="ticker", progress=False, threads=True)
     if limited:
         ext_hours.note_rate_limit(now)
         return False
-    got = None if frame is None or getattr(frame, "empty", True) else last_price(frame, YEN)
+    if frame is None or getattr(frame, "empty", True):
+        return False
+    dollar = last_price(frame, DOLLAR)
+    if dollar is not None and not (_yen["dollar"] is not None and dollar["bar_ts"] < _yen["dollar"]["bar_ts"]):
+        _yen["dollar"] = dollar
+    got = last_price(frame, YEN)
     if got is None or (_yen["now"] is not None and got["bar_ts"] < _yen["now"]["bar_ts"]):
         return False
     _yen["now"] = got
     return True
+
+
+def currencies() -> Dict[str, Optional[Dict[str, Any]]]:
+    """The newest dollar index and dollar-yen as last read, day and night, for the phone (R-IV.1680). The yen
+    carries the change that its alarm uses."""
+    yen = _yen["now"]
+    return {"DXY": _yen["dollar"],
+            "USDJPY": None if yen is None else dict(yen, pct=yen_move(yen, _year["yen"], _run["yen"]))}
 
 
 # ── the readings ────────────────────────────────────────────────────────────────────────────
@@ -442,5 +456,5 @@ async def tick(home: Optional[Dict[str, Any]], now: datetime) -> List[str]:
 
 def reset_for_tests() -> None:
     _year.update(day=None, tried_at=None, limits={}, yen=[])
-    _yen.update(tried_at=None, now=None)
+    _yen.update(tried_at=None, now=None, dollar=None)
     _run.update(at=None, busy=False, first={}, yen={})

@@ -60,6 +60,7 @@ OK, STALE, CLOSED, NO_READING = "ok", "stale", "closed", "no_reading"
 Closes = Dict[str, List[Tuple[date, float]]]
 
 _cache: Dict[str, Any] = {"day": None, "tried_at": None, "closes": {}, "fetched_at": None}
+_yield_seen: Dict[str, Dict[str, Any]] = {}          # tenor -> the last bar its index had
 
 
 def _f(v) -> Optional[float]:
@@ -306,6 +307,21 @@ def live_yield(block: Optional[dict], daily: Sequence[Tuple[date, float]], now: 
     return dict(out, state=STALE if trading else CLOSED)
 
 
+def yield_block(tenor: str, block: Dict[str, Any], daily: Sequence[Tuple[date, float]]) -> Dict[str, Any]:
+    """R-IV.1680: Yahoo's one-day range turns to the new day at about 8:00 ET and is empty until its first
+    bar, about 8:35 (measured 2026-12-28; on 12-24 the bars began only at 10:30), and a read can fail.
+    Then the last bar that was seen stands in, or the newest daily close when that is of a later day
+    (after a restart), each with its own time; live_yield judges the age. Without this the 10-year
+    fell back to FRED every morning, one or two sessions behind."""
+    if block.get("verified") is not False and _f(block.get("last_pct")) is not None and _ts(block.get("as_of")):
+        _yield_seen[tenor] = {"last_pct": block["last_pct"], "as_of": block["as_of"]}
+        return block
+    seen = _yield_seen.get(tenor) or {}
+    if daily and (not seen or _ts(seen["as_of"]).astimezone(ET).date() < daily[-1][0]):
+        return {"last_pct": daily[-1][1], "as_of": datetime.combine(daily[-1][0], YIELD_INDEX_SHUTS, tzinfo=ET)}
+    return seen
+
+
 def live_yields(yields: Optional[dict], cl: Closes, now: datetime, *, regular: bool,
                 note: Optional[dict] = None) -> Dict[str, Any]:
     """{"5Y", "10Y", "30Y"} from the yield-curve box's intraday bars. Only the 10-year has a future
@@ -313,10 +329,8 @@ def live_yields(yields: Optional[dict], cl: Closes, now: datetime, *, regular: b
     ten = ((((yields or {}).get("intraday") or {}).get("tenors")) or {})
     out: Dict[str, Any] = {}
     for tenor, sym in (("10Y", TNX), ("30Y", TYX), ("5Y", None)):
-        b = ten.get(tenor) or {}
-        if b.get("verified") is False:
-            continue
-        got = live_yield(b, cl.get(sym) or [] if sym else [], now, regular=regular,
+        rows = cl.get(sym) or [] if sym else []
+        got = live_yield(yield_block(tenor, ten.get(tenor) or {}, rows), rows, now, regular=regular,
                          note=note if tenor == "10Y" else None,
                          bp_per_pct=note_bp_per_pct(cl.get(TNX) or [], cl.get(ZN) or [])
                          if tenor == "10Y" else NOTE_BP_PER_PCT)
@@ -395,3 +409,4 @@ def stored_tide(rows: Iterable[Any]) -> Optional[Dict[str, Any]]:
 
 def reset_for_tests() -> None:
     _cache.update(day=None, tried_at=None, closes={}, fetched_at=None)
+    _yield_seen.clear()

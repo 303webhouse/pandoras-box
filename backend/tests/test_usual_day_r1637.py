@@ -164,7 +164,7 @@ def test_ten_year_moves_in_basis_points_and_vix_in_points():
             "fetched_at": "x"}
     t = ph.attach_usual({"name": "10-year yield", "pct": None, "change_bp": -7.5}, {}, hist)
     assert t["usual"]["move"] == -1.5 and t["usual"]["rule"] == "history"
-    v = ph.attach_usual({"name": "VIX", "last": 15.8, "pct": None}, {}, hist)
+    v = ph.attach_usual({"name": "VIX", "last": 15.8, "pct": None, "day": "2026-12-23"}, {}, hist)
     assert v["change_pts"] == 1.8 and v["usual"]["move"] == 1.5
 
 

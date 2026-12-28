@@ -243,11 +243,12 @@ def test_the_plans_route_is_signed_in_only_and_checks_what_it_takes(client, monk
     book._held.update(payload={"state": "ok"}, mono=1.0)
     r = client.put(path, json=PLAN, headers=KEY)
     assert r.status_code == 200 and r.json()["plan"] == pp.check(PLAN), r.text
-    (table, args), = [w for w in db.wrote if w[0] == "phone_plan"]
+    def plans():                                                     # the app's own jobs write through this pool too
+        return [w for w in db.wrote if w[0] == "phone_plan"]
+    (table, args), = plans()
     assert args[0] == CANONICAL_ACCOUNTS[2] and json.loads(args[1]) == pp.check(PLAN) and book._held["payload"] is None
-    n = len(db.wrote)
     assert client.put("/api/phone/plan/NOBODY", json=PLAN, headers=KEY).status_code == 422
-    assert client.put(path, json={"levels": [{"price": -5}]}, headers=KEY).status_code == 422 and len(db.wrote) == n
+    assert client.put(path, json={"levels": [{"price": -5}]}, headers=KEY).status_code == 422 and len(plans()) == 1
     assert "120" not in caplog.text and "1/4" not in caplog.text
 
 
@@ -526,7 +527,7 @@ def test_the_yen_is_one_small_read_every_ten_minutes():
     assert not ra.yen_due(NOW + timedelta(minutes=9)) and ra.yen_due(NOW + timedelta(minutes=10))
     assert not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25                      # an older bar than the one held
     assert not ra.fetch_yen(NOW, y) and not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25
-    assert set(y.asked) == {((ra.YEN,), "5d", "5m")}
+    assert set(y.asked) == {((ra.YEN, ra.DOLLAR), "5d", "5m")}                                  # one request, two currencies (R-IV.1680)
     limited = Y(None)
     limited.shared._ERRORS = {ra.YEN: "YFRateLimitError('Too Many Requests')"}
     assert not ra.fetch_yen(NOW, limited) and ext_hours.backoff_active(NOW + timedelta(minutes=2))

@@ -213,8 +213,9 @@ def sectors_screen(src, home_tape) -> Dict[str, Any]:
 
 # ── RATES ────────────────────────────────────────────────────────────────────────────────────
 
-def rates_screen(src, tiles) -> Dict[str, Any]:
+def rates_screen(src, tiles, now: Optional[datetime] = None) -> Dict[str, Any]:
     from stable_engine import phone_daily as pd_
+    from stable_engine.phone_home import currency_now, fx_row
     yc = src.get("yields") or {}
     by = {t.get("tenor"): t for t in yc.get("tenors") or []}
     live = src.get("live_yields") or {}
@@ -268,10 +269,16 @@ def rates_screen(src, tiles) -> Dict[str, Any]:
     if d:
         out["dollar"] = {"state": d.get("state"), "last": d.get("last"), "pct": d.get("pct"), "ud": d.get("ud"),
                          "as_of": d.get("as_of")}
-    jpy = next((r for r in (src.get("fx") or {}).get("fx") or [] if r.get("symbol") == "USDJPY"), None)
-    if jpy and _f(jpy.get("level")) is not None:
-        # The dollar and the yen come from one read, so they are asleep together.
-        out["yen"] = {"state": d.get("state") or OK, "last": _f(jpy["level"]), "pct": _f(jpy.get("day_change_pct")),
+    now = now or datetime.now(timezone.utc)
+    jpy, state = fx_row(src.get("fx"), "USDJPY", now)
+    own = (src.get("currencies") or {}).get("USDJPY")
+    night = None if state == OK else currency_now(own, now)
+    if night:                                           # R-IV.1680: outside the session the yen's own newest bar
+        pct = _f(own.get("pct"))
+        out["yen"] = {"state": OK, "last": night["last"], "pct": pct, "ud": pd_.in_usual_days(pct, size.get("JPY")),
+                      "as_of": night["as_of"]}
+    elif jpy:
+        out["yen"] = {"state": state, "last": _f(jpy["level"]), "pct": _f(jpy.get("day_change_pct")),
                       "ud": pd_.in_usual_days(jpy.get("day_change_pct"), size.get("JPY")),
                       "as_of": jpy.get("as_of")}
     g = tile.get("gold") or {}
