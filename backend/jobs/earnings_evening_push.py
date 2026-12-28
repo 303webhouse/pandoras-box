@@ -29,7 +29,9 @@ that matters, one of his or one of the ten largest, or when the feed is at fault
   * no company tonight and none for the next session: the row records "none tonight, none Mon 12-28";
   * companies report, but none that matters: the row records how many there were;
   * a calendar without a single row for the coming ten days is a fault, and then the push says that
-    the feed is empty. On 2026-12-24 it said so in an ordinary quiet week.
+    the feed is empty. On 2026-12-24 it said so in an ordinary quiet week;
+  * a calendar that was last filled before the ingest's last two planned runs is a fault too, and the push says
+    since when (R-IV.1683(b)3). It reaches two weeks ahead, so a feed that stopped would otherwise go unsaid.
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ TOP_N = 10
 LOOK_AHEAD = timedelta(days=10)
 NO_AH = "after-hours move not yet available"
 FEED_EMPTY = "earnings feed empty"
+FEED_OLD = "The earnings list was last updated %s. A report may be missing."
 TITLE = "Pandora: earnings tonight"
 #: R-IV.1472(b)4: "First send Mon 11-02 15:00 MT". Without this the Sunday rule would have sent
 #: a first, empty list on Sun 11-01.
@@ -188,11 +191,14 @@ def line(r: Dict[str, Any], ah: Optional[str] = None) -> str:
 
 def build_text(today: date, tonight: Optional[date], nxt: date,
                amc: List[Tuple[Dict[str, Any], Optional[float]]],
-               bmo: List[Dict[str, Any]], feed_empty: bool) -> str:
+               bmo: List[Dict[str, Any]], feed_empty: bool, old: Optional[date] = None) -> str:
+    """`old`: the day the calendar was last filled, when that is too long ago; None otherwise."""
     day = lambda d: d.strftime("%a %m-%d")                                  # noqa: E731
     if feed_empty:
-        return "%s: no rows for %s%s." % (FEED_EMPTY, day(nxt),
-                                          (" or tonight" if tonight else ""))
+        return "%s: no rows for %s%s.%s" % (FEED_EMPTY, day(nxt), (" or tonight" if tonight else ""),
+                                            "" if old is None else " Last updated %s." % day(old))
+    if old is not None and not amc and not bmo:
+        return FEED_OLD % day(old)
     out = []
     if tonight:
         out.append("Tonight after the close (%s):" % day(tonight))
@@ -207,7 +213,23 @@ def build_text(today: date, tonight: Optional[date], nxt: date,
     else:
         out.append("none of your names or the 10 largest.")
     out.append("Your names and the 10 largest S&P 500 members by market cap.")
+    if old is not None:
+        out.append(FEED_OLD % day(old))
     return "\n".join(out)
+
+
+async def not_filled_since(now: datetime, filled=None) -> Optional[date]:
+    """The day (MT) the calendar was last filled, when that lies before the ingest's last two planned runs. None when
+    it is in order, and when the ledger cannot be read: a fault is said only when it is known."""
+    from jobs.chronos_ingest import last_filled
+    from models.feed_calendar_age import planned_runs
+    try:
+        last = await (filled or last_filled)()
+        two = planned_runs("earnings_ingest", now.astimezone(ET))
+        return last.astimezone(MT).date() if last is not None and last < two[-1] else None
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[earnings_push] the calendar's last filling is unreadable: %s", type(exc).__name__)
+        return None
 
 
 def lint(text: str) -> List[str]:
@@ -218,8 +240,8 @@ def lint(text: str) -> List[str]:
 # ── the run ─────────────────────────────────────────────────────────────────────────────────
 
 async def run_evening_push(now: Optional[datetime] = None, *, send=None, fetch=None,
-                           top=None, ah=None) -> Dict[str, Any]:
-    """Build, lint, send once, record. `send`/`fetch`/`top`/`ah` are seams for tests only."""
+                           top=None, ah=None, filled=None) -> Dict[str, Any]:
+    """Build, lint, send once, record. `send`/`fetch`/`top`/`ah`/`filled` are seams for tests only."""
     from jobs.job_runs import (JOB_EARNINGS_PUSH, STATUS_COMPLETED_DEFECTIVE, STATUS_ERROR,
                                STATUS_OK, finish_run, has_completed, start_run)
     from services.read_only import earnings as earn
@@ -240,6 +262,7 @@ async def run_evening_push(now: Optional[datetime] = None, *, send=None, fetch=N
         if rows is None:
             await finish_run(run_id, STATUS_ERROR, error="earnings_calendar unreadable")
             return {"sent": False, "reason": "earnings_calendar unreadable"}
+        old = await not_filled_since(now_mt, filled)
         feed_empty = False
         if not any(r["report_date"] == nxt or (r["report_date"] == tonight and r.get("timing") != "BMO")
                    for r in rows):
@@ -247,18 +270,18 @@ async def run_evening_push(now: Optional[datetime] = None, *, send=None, fetch=N
             if ahead is None:
                 await finish_run(run_id, STATUS_ERROR, error="earnings_calendar unreadable")
                 return {"sent": False, "reason": "earnings_calendar unreadable"}
-            if ahead:
+            if ahead and old is None:
                 none = ("none tonight, " if tonight else "") + "none " + nxt.strftime("%a %m-%d")
                 await finish_run(run_id, STATUS_OK, rows_touched=0, skip_reason=none)
                 logger.info("[earnings_push] nothing sent for %s: %s", today, none)
                 return {"sent": False, "reason": none}
-            feed_empty = True
+            feed_empty = not ahead
         tops = await (top or top_members)()
         if tops is None:
             await finish_run(run_id, STATUS_ERROR, error="top-10 read failed")
             return {"sent": False, "reason": "top-10 read failed"}
         amc_rows, bmo = select(rows, tonight, nxt, tops)
-        if not amc_rows and not bmo and not feed_empty:
+        if not amc_rows and not bmo and not feed_empty and old is None:
             n = sum(1 for r in rows if r["report_date"] == nxt or (r["report_date"] == tonight and r.get("timing") != "BMO"))
             none = "none of his or the %d largest among %d reporting %s%s" % (
                 TOP_N, n, "tonight or " if tonight else "", nxt.strftime("%a %m-%d"))
@@ -268,7 +291,7 @@ async def run_evening_push(now: Optional[datetime] = None, *, send=None, fetch=N
         amc = []
         for r in amc_rows:
             amc.append((r, await (ah or ah_move)(r["ticker"], tonight)))
-        text = build_text(today, tonight, nxt, amc, bmo, feed_empty)
+        text = build_text(today, tonight, nxt, amc, bmo, feed_empty, old)
         findings = lint(text)
         if findings:
             # Completed-defective, not error: the text would fail the same way in a minute, so

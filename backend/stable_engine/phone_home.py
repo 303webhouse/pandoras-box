@@ -89,7 +89,10 @@ RUN_LIMIT_S = 120
 def ttl_for(name: str) -> float:
     if name == "premium":
         ix = (_cache.get("index_strip") or (0, None, None))[1]
-        return PREMIUM_TTL_REGULAR_S if _session_state(ix) == "regular" else PREMIUM_TTL_OTHER_S
+        ttl = PREMIUM_TTL_REGULAR_S if _session_state(ix) == "regular" else PREMIUM_TTL_OTHER_S
+        # R-IV.1683(b)1: an answer that lacks a symbol says when it is asked for again; so is this one.
+        again = ((_cache.get("premium") or (0, None, None))[1] or {}).get("asks_again_s")
+        return ttl if again is None else min(ttl, max(60, again))
     if name == "vol_exit":
         # Its slots only arrive in the session; outside it the last ones do not change.
         ix = (_cache.get("index_strip") or (0, None, None))[1]

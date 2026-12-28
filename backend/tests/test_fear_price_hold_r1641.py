@@ -49,7 +49,7 @@ def test_one_download_per_hold_and_concurrent_reads_share_it(monkeypatch):
 
     def fake():
         calls.append(1)
-        return {"^VIX": [14.1, 14.4]}
+        return {s: [14.1, 14.4] for s in fpr._symbols()}               # one that lacks a symbol waits less (R-IV.1683)
 
     monkeypatch.setattr(fpr, "_series", fake)
     now = _et(2026, 12, 22, 11, 0)

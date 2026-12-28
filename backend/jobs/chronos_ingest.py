@@ -92,6 +92,29 @@ def nightly_due(now_et: datetime, last_nightly: Optional[date]) -> bool:
     return last_nightly != now_et.date()
 
 
+#: A run that brought rows. `partial` counts: some dates were cut short, and the rest is filled.
+FILLED_SQL = """SELECT max(started_at) FROM job_runs
+                 WHERE job_name = $1 AND status IN ('ok', 'partial') AND rows_touched > 0"""
+
+
+async def last_filled() -> Optional[datetime]:
+    """When a run last brought rows into the calendar (R-IV.1683(b)3). Raises when the ledger cannot be read."""
+    from jobs import job_runs
+    pool = await get_postgres_client()
+    async with pool.acquire() as conn:
+        return await conn.fetchval(FILLED_SQL, job_runs.JOB_EARNINGS_INGEST)
+
+
+async def _tell_health(status: str, rows: int, why: str) -> None:
+    """The ingest stands on /health's list of jobs: done when it brought rows, failed when not. Never raises."""
+    from jobs import job_runs
+    from stable_engine import job_status
+    if status in ("ok", "partial") and rows:
+        await job_status.mark_success(job_runs.JOB_EARNINGS_INGEST)
+    else:
+        await job_status.mark_failure(job_runs.JOB_EARNINGS_INGEST, why)
+
+
 def ingest_dates(now: Optional[datetime] = None) -> list:
     """The last TWO completed sessions, then the next SESSIONS_AHEAD sessions after today (ET).
 
@@ -195,6 +218,7 @@ async def run_chronos_earnings_ingest(now: Optional[datetime] = None, get_page=N
     except Exception as exc:                                          # noqa: BLE001
         logger.warning("Chronos: UW earnings fetch failed: %s", exc)
         await job_runs.finish_run(run_id, "error", error="fetch: %s" % exc)
+        await _tell_health("error", 0, "fetch: %s" % type(exc).__name__)
         return {"status": "error", "upserted": 0, "report": []}
 
     line = summarize(report)
@@ -204,6 +228,7 @@ async def run_chronos_earnings_ingest(now: Optional[datetime] = None, get_page=N
         logger.warning("Chronos: no earnings rows from UW (%s)", line)
         await job_runs.finish_run(run_id, status, rows_touched=0,
                                   skip_reason="0 rows; " + line)
+        await _tell_health(status, 0, "0 rows came")
         return {"status": status, "upserted": 0, "report": report}
 
     logger.info("Chronos: fetched %d earnings entries from uw_api: %s", len(earnings), line)
@@ -212,6 +237,7 @@ async def run_chronos_earnings_ingest(now: Optional[datetime] = None, get_page=N
     await job_runs.finish_run(run_id, status, rows_touched=upserted,
                               skip_reason="%d upserted over %d dates; %s"
                               % (upserted, len(dates), line))
+    await _tell_health(status, upserted, "no row was written")
     logger.info("📅 Chronos: upserted %d earnings entries (%s)", upserted, status)
     return {"status": status, "upserted": upserted, "report": report}
 

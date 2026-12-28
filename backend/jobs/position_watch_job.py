@@ -41,6 +41,7 @@ logger = logging.getLogger("position_watch_job")
 
 #: One cycle per 15-minute bar, which is the ruled 26 batched calls a session.
 CYCLE_SECONDS = 15 * 60
+JOB_NAME = "position_watch"             # its rows in job_runs
 #: After the close the final bar needs the grace period from R-IV.1215(b)4 before it counts.
 POST_CLOSE_WAIT_S = (pw.CLOSE_GRACE_MIN + 1) * 60
 
@@ -349,6 +350,19 @@ async def _maybe_cap_notice(conn, today: _dt.date, *, pushed_today: int,
     report["cap_notice"] = "sent" if pushed else why
 
 
+async def _record(rep: Dict[str, Any]) -> None:
+    """One job_runs row a cycle (R-IV.1683(b)4): how many names were skipped, never which. Until then only the log
+    and the signed-in route knew. Never raises: the watch does not depend on its own bookkeeping."""
+    try:
+        from jobs import job_runs
+        run = await job_runs.start_run(JOB_NAME, _dt.date.fromisoformat(rep["session_date"]))
+        await job_runs.finish_run(run, job_runs.STATUS_OK, rows_touched=rep["events"],
+                                  detail={"skipped": sum(1 for k in rep["skipped"] if k != "*"),
+                                          "pushed": rep["pushed"], "requests": rep["calls"]})
+    except Exception as exc:                                        # noqa: BLE001
+        logger.warning("[pw] the cycle was not recorded: %s", type(exc).__name__)
+
+
 async def position_watch_loop() -> None:
     """One cycle per 15-minute bar during RTH, plus one after the close.
 
@@ -375,6 +389,7 @@ async def position_watch_loop() -> None:
                 logger.info("[pw] %s: %d events, %d pushed, %d skipped",
                             rep["session_date"], rep["events"], rep["pushed"],
                             len(rep["skipped"]))
+                await _record(rep)
                 if after_close:
                     post_close_done = et.date()
         except Exception as exc:                                    # noqa: BLE001

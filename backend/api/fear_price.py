@@ -40,8 +40,14 @@ _LAST_DAYS: List[str] = []             # the last two row dates of the download,
 SERIES_TTL_RTH_S = 900
 SETTLE_WINDOW_S = 30 * 60
 FAIL_RETRY_S = 300
+#: R-IV.1683(b)1: an answer can lack a symbol, refused this once or gone for good at the vendor. What came is served,
+#: and the download is asked for again after five minutes, three times, then every half hour. Held like a whole answer
+#: it stood until the next open, 16 hours on a weeknight; five minutes all night would be 190 downloads for nothing.
+LACK_RETRY_S, LACK_TRIES, LACK_SLOW_S = 300, 3, 1800
+#: The cards do without it: Yahoo has given ^RVX no figure since early December, and IWM's row is left out meanwhile.
+NOT_NEEDED = ("^RVX",)
 _held: Dict[str, Any] = {"series": None, "dates": None, "days": None, "read_at": None, "until": None,
-                         "retry_at": None}
+                         "retry_at": None, "lacks": [], "lacked": 0}      # lacked: how many such answers in a row
 _held_lock: Optional[asyncio.Lock] = None
 
 
@@ -84,8 +90,14 @@ async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Opti
             _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
             raise
         if series:
+            lacks, until = lacking(series), hold_until(now)
+            _held["lacked"] = _held["lacked"] + 1 if lacks else 0
+            if lacks:
+                wait = LACK_RETRY_S if _held["lacked"] <= LACK_TRIES else LACK_SLOW_S
+                until = min(until, now + _dt.timedelta(seconds=wait))
+                logger.warning("[fear-price] the download brought no figure for %s", ", ".join(lacks))
             _held.update(series=series, dates=dict(_LAST_DATES), days=list(_LAST_DAYS), read_at=now,
-                         until=hold_until(now), retry_at=None)
+                         until=until, retry_at=None, lacks=lacks)
             return series
         _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
         return _held["series"] or {}
@@ -93,8 +105,19 @@ async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Opti
 
 def reset_hold_for_tests() -> None:
     global _held_lock
-    _held.update(series=None, dates=None, days=None, read_at=None, until=None, retry_at=None)
+    _held.update(series=None, dates=None, days=None, read_at=None, until=None, retry_at=None, lacks=[], lacked=0)
     _held_lock = None
+
+
+def _symbols() -> List[str]:
+    """Every symbol of the download, each once, in its order."""
+    return list(dict.fromkeys([s for _, s in fp.PAIRS] + [s for _, s in fp.CURVE] + ["^SKEW"]
+                              + [u for u, _ in fp.PAIRS]))
+
+
+def lacking(series: Dict[str, List[Optional[float]]]) -> List[str]:
+    """The symbols the cards need and of which not one figure came."""
+    return [s for s in _symbols() if s not in NOT_NEEDED and _last(series.get(s)) is None]
 
 
 def _series() -> Dict[str, List[Optional[float]]]:
@@ -106,9 +129,7 @@ def _series() -> Dict[str, List[Optional[float]]]:
     """
     import yfinance as yf
 
-    syms = ([s for _, s in fp.PAIRS] + [s for _, s in fp.CURVE] + ["^SKEW"]
-            + [u for u, _ in fp.PAIRS])
-    syms = list(dict.fromkeys(syms))                       # de-dupe, order preserved
+    syms = _symbols()
     frame = yf.download(syms, period="%dd" % HISTORY_DAYS, interval="1d",
                         auto_adjust=False, progress=False, threads=False, group_by="ticker")
     out: Dict[str, List[Optional[float]]] = {}
@@ -331,6 +352,10 @@ async def get_fear_price() -> Dict[str, Any]:
             "settled_close": (_held["dates"] or _LAST_DATES).get("^VIX"),
             # When the held download was read (R-IV.1641(c)5): `as_of` stays the answer's time.
             "series_read_at": _held["read_at"].isoformat() if _held["read_at"] else None,
+            # R-IV.1683(b)1: what the download lacks, and in how many seconds it is asked for again. None: it is whole.
+            "lacking": list(_held["lacks"]) or None,
+            "asks_again_s": (round(max(0.0, (_held["until"] - _dt.datetime.now(_dt.timezone.utc)).total_seconds()))
+                             if _held["lacks"] and _held["until"] else None),
             "caption": "implied minus 20d realized · display only",
             "sources": {
                 "implied": "yfinance ^VIX / ^VXN / ^RVX, one batched daily call",

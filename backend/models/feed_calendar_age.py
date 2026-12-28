@@ -31,8 +31,8 @@ None is not False, and it is certainly not True (market_calendar's own doctrine)
 """
 from __future__ import annotations
 
-from datetime import date, datetime
-from typing import Dict, Optional, Tuple
+from datetime import date, datetime, time, timedelta
+from typing import Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -51,6 +51,27 @@ CALENDAR_CADENCE: Dict[str, Dict] = {
 
 def is_calendar_cadence(job_name: str) -> bool:
     return job_name in CALENDAR_CADENCE
+
+
+# A job with evenings of its own instead of the market's (R-IV.1683(b)3): the earnings calendar is filled Sunday to
+# Thursday, holidays or not. It is overdue when neither of its last two planned runs brought anything, nor any run
+# since: one bad evening is not an incident, two in a row are. The schedule itself has one author, the job.
+RUN_GRACE = timedelta(minutes=45)       # its loop wakes every five minutes, and a run walks many pages
+
+
+def planned_runs(job_name: str, now_et: datetime, n: int = 2) -> List[datetime]:
+    """The last `n` planned runs that should be over by `now_et`, newest first. [] for every other job."""
+    if job_name != "earnings_ingest":
+        return []
+    from jobs.chronos_ingest import NIGHTLY_AT, NIGHTLY_WEEKDAYS
+    out: List[datetime] = []
+    day = now_et.date()
+    while len(out) < n:
+        at = datetime.combine(day, time(*NIGHTLY_AT), tzinfo=ET)
+        if day.weekday() in NIGHTLY_WEEKDAYS and at + RUN_GRACE <= now_et:
+            out.append(at)
+        day -= timedelta(days=1)
+    return out
 
 
 def expected_session(job_name: str, now_et: datetime) -> Optional[date]:
@@ -89,10 +110,17 @@ def is_overdue(job_name: str, last_success_at: Optional[datetime], *,
     A reason always accompanies the verdict: "quiet because it is Sunday" and "quiet because it
     died on Wednesday" are different facts, and only one of them is an incident.
     """
+    now_et = now_et or datetime.now(ET)
+    own = planned_runs(job_name, now_et)
+    if own:
+        if last_success_at is None:
+            return None, "no success recorded yet"        # its failures still count, as every job's do
+        last = last_success_at if last_success_at.tzinfo else last_success_at.replace(tzinfo=ET)
+        return last < own[-1], "last filled %s, planned %s and %s" % (
+            last.astimezone(ET).strftime("%a %m-%d %H:%M"), own[1].strftime("%a %m-%d"), own[0].strftime("%a %m-%d"))
     if job_name not in CALENDAR_CADENCE:
         return None, "not a calendar-cadence job"
 
-    now_et = now_et or datetime.now(ET)
     expected = expected_session(job_name, now_et)
     if expected is None:
         return None, "market calendar cannot place %s" % now_et.date()
