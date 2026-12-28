@@ -484,6 +484,43 @@ def test_a_day_checked_while_the_drive_was_away_is_checked_again_when_it_is_back
     assert [r["drive"] for r in rows] == ["-"] * 3 + ["ok"] * 3    # the record keeps both
 
 
+def test_a_day_whose_copy_is_not_on_the_drive_is_named_and_due_again(root, monkeypatch, tmp_path):
+    """R-IV.1683(b)2: the drive is there and the mirror has not run. Such a day counted as looked at for ever."""
+    db, quiet, drive = _archived(root, monkeypatch), (lambda *a: None), tmp_path / "D"
+    _copy_to_drive(root, drive)
+    copies = [drive / "db-archive" / r["path"] for r in da.read_tsv(os.path.join(root, "ledger.tsv")) if r["path"] != "-"][1:]
+    kept = [c.read_bytes() for c in copies]
+    for c in copies:
+        os.remove(c)
+    code, tally = da.recheck(db, root, "rc", str(drive), now=_night, say=quiet)
+    assert code == da.EXIT_NOT_ON_DRIVE and (tally["MATCH"], tally["DRIVE_MISSING"]) == (1, 2)
+    assert tally["not_on_drive"] == "t_test 2026-11-03..2026-11-04"
+    copies[0].write_bytes(kept[0])                                 # the mirror ran, not to its end
+    code, tally = da.recheck(db, root, "rc2", str(drive), now=_night, say=quiet)
+    assert code == da.EXIT_NOT_ON_DRIVE and (tally["MATCH"], tally["DRIVE_MISSING"]) == (1, 1)
+    assert tally["not_on_drive"] == "t_test 2026-11-04"
+    copies[1].write_bytes(kept[1])
+    code, tally = da.recheck(db, root, "rc3", str(drive), now=_night, say=quiet)
+    assert code == da.EXIT_OK and tally["MATCH"] == 1 and "not_on_drive" not in tally
+    assert len(da.purge_status(root, now=_night)["t_test"]["ready"]) == 3
+    assert sum(da.recheck(db, root, "rc4", str(drive), now=_night, say=quiet)[1].values()) == 0
+
+
+def test_a_copy_that_differs_weighs_more_than_one_that_is_missing(root, monkeypatch, tmp_path):
+    db, drive = _archived(root, monkeypatch), tmp_path / "D"
+    _copy_to_drive(root, drive)
+    led = da.read_tsv(os.path.join(root, "ledger.tsv"))
+    os.remove(drive / "db-archive" / led[0]["path"])
+    (drive / "db-archive" / led[1]["path"]).write_bytes(b"other")
+    code, tally = da.recheck(db, root, "rc", str(drive), now=_night, say=lambda *a: None)
+    assert code == da.EXIT_MISMATCH and tally["DRIVE_DIFFERS"] == 1 and tally["not_on_drive"] == "t_test 2026-11-02"
+
+
+def test_days_are_named_briefly():
+    days = [("b", "2026-12-24"), ("a", "2026-12-31"), ("a", "2026-12-20"), ("a", "2027-01-01"), ("a", "2026-12-20")]
+    assert da.day_ranges(days) == "a 2026-12-20, 2026-12-31..2027-01-01; b 2026-12-24" and da.day_ranges([]) == ""
+
+
 def test_a_day_archived_again_waits_for_its_own_recheck(root, monkeypatch):
     db = _archived(root, monkeypatch)
     da.recheck(db, root, "rc", None, now=_night, say=lambda *a: None)
@@ -503,7 +540,7 @@ def test_status_reads_f_only_no_database_no_lock_any_hour(monkeypatch, root, cap
     assert da.main(["--status"]) == da.EXIT_OK
 
 
-def test_main_passes_the_time_budget_to_the_recheck(monkeypatch, tmp_path):
+def test_main_passes_the_time_budget_to_the_recheck(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(da, "in_market_window", lambda now=None: False)
     monkeypatch.setattr(da, "ROOT", str(tmp_path / "pandora-db-archive"))
     monkeypatch.setattr(da, "LAST_RUN", str(tmp_path / "last.json"))
@@ -523,6 +560,12 @@ def test_main_passes_the_time_budget_to_the_recheck(monkeypatch, tmp_path):
     monkeypatch.setattr(f_lock, "release", lambda *a, **k: None)
     assert da.main(["--recheck", "--minutes", "45"]) == da.EXIT_OK
     assert seen["minutes"] == 45
+    monkeypatch.setattr(da, "recheck", lambda *a, **k: (da.EXIT_NOT_ON_DRIVE, {"MATCH": 1, "not_on_drive": "t_test 2026-11-03"}))
+    capsys.readouterr()
+    assert da.main(["--recheck"]) == 7
+    said = capsys.readouterr().out.strip().splitlines()
+    assert said[-2].startswith("exit 7 ") and said[-1].startswith("NOT ON D:") and said[-1].endswith(": t_test 2026-11-03")
+    assert json.load(open(da.LAST_RUN))["info"]["not_on_drive"] == "t_test 2026-11-03"
 
 
 # ── main's refusals ────────────────────────────────────────────────────────────────────────────

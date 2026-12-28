@@ -31,7 +31,8 @@ ledger (the file is unchanged), its day hash read again, Postgres's day hash aga
 unchanged), and the copy on D: against the same SHA-256. A row Postgres has changed since is
 DB_CHANGED; a day Postgres no longer holds at all is DB_GONE (flow_events' own 90-day delete, which
 the app runs at every start, is the known case). The re-check reads at most --minutes and resumes the
-next night; a day is re-checked once per archive (R-IV.1628(c)3).
+next night; a day is re-checked once per archive (R-IV.1628(c)3), and again while its copy on D: has not
+been seen: D: was away, or the copy is not there. Those days are the run's last line, and it ends with 7.
 
 A CHANGED DAY AGAIN (--rearchive, R-IV.1658(f)): each day whose latest archive was re-checked
 DB_CHANGED is archived once more under a dated name beside the first file, never over it. signals does
@@ -73,7 +74,7 @@ first.
   python scripts/db_archive.py --status               per table: verified, due, re-checked, purge-ready
   python scripts/db_archive.py --discover NAME        a VIEWS archive: the keys the guard still trips on
 Exit: 0 done, 1 a mismatch, 2 an error, 3 F: not found, 4 guard unavailable,
-      5 inside 09:30-16:00 ET, 6 F: write lock held.
+      5 inside 09:30-16:00 ET, 6 F: write lock held, 7 a re-checked day's copy is not on D:.
 """
 from __future__ import annotations
 
@@ -116,7 +117,7 @@ BATCH_ROWS = 100
 #: ORDER BY over darkpool_backfill_pages filled it and failed DiskFull).
 TEMP_FILE_LIMIT = "200MB"
 
-EXIT_OK, EXIT_MISMATCH, EXIT_ERROR, EXIT_NO_F, EXIT_GUARD, EXIT_WINDOW, EXIT_LOCKED = range(7)
+EXIT_OK, EXIT_MISMATCH, EXIT_ERROR, EXIT_NO_F, EXIT_GUARD, EXIT_WINDOW, EXIT_LOCKED, EXIT_NOT_ON_DRIVE = range(8)
 
 #: The 15 largest tables (catalog, 2026-12-10), each with the column its days are cut on. Every
 #: one is a column the table has an index on, or a table whose heap is small enough to scan.
@@ -823,14 +824,18 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
 
     A day re-checked while D: was away is due again once D: is back: its second copy has not been
     looked at. On 2026-12-24 the drive was unplugged and 979 days were checked without it; counted
-    as done, none of them could ever have become purge-ready."""
+    as done, none of them could ever have become purge-ready.
+
+    So is a day whose copy is not on D: although the drive is there (R-IV.1683(b)2): the mirror has not
+    run since, or not to its end. `not_on_drive` names those days, and the run does not end with exit 0."""
     t0 = clock()
     cutoff = (now() if now else datetime.now(UTC)) - timedelta(days=RECHECK_AFTER_DAYS)
     done = {(r["table"], r["day"], r["archived_utc"])
             for r in read_tsv(os.path.join(root, "rechecks.tsv"))
-            if r.get("drive") != "-" or not drive_root}
+            if r.get("drive") not in ("-", "missing") or not drive_root}
     tally = dict.fromkeys(RECHECK_STATUSES, 0)
     tally["due_left"] = 0
+    absent: List[Tuple[str, str]] = []
     due = [(k, r) for k, r in sorted(_latest_verified(root).items())
            if _stamp(r) <= cutoff and (k[0], k[1], r["archived_utc"]) not in done]
     with conn:
@@ -870,12 +875,29 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
                       "DRIVE_MISSING" if res["drive"] == "missing" else
                       "DRIVE_DIFFERS" if res["drive"] == "differs" else "MATCH")
             tally[status] += 1
+            if res["drive"] == "missing":
+                absent.append((table, day))
             _append(os.path.join(root, "rechecks.tsv"), RECHECK_COLS, {
                 "checked_utc": _utc(), "run": run, "table": table, "day": day,
                 "archived_utc": r["archived_utc"], "file": res["file"], "db": res["db"],
                 "drive": res["drive"], "status": status, "path": r["path"]})
+    if absent:
+        tally["not_on_drive"] = day_ranges(absent)
     bad = tally["FILE_CHANGED"] + tally["DRIVE_DIFFERS"]
-    return (EXIT_MISMATCH if bad else EXIT_OK), tally
+    return (EXIT_MISMATCH if bad else EXIT_NOT_ON_DRIVE if absent else EXIT_OK), tally
+
+
+def day_ranges(days: Sequence[Tuple[str, str]]) -> str:
+    """"flow_events 2026-12-20, 2026-12-22..2026-12-24; signals 2026-12-21": every (table, day), neighbours joined."""
+    out: Dict[str, List[List[date]]] = {}
+    for table, day in sorted(set(days)):
+        d, runs = date.fromisoformat(day), out.setdefault(table, [])
+        if runs and d - runs[-1][-1] == timedelta(days=1):
+            runs[-1].append(d)
+        else:
+            runs.append([d])
+    return "; ".join("%s %s" % (t, ", ".join(r[0].isoformat() + ("..%s" % r[-1].isoformat() if len(r) > 1 else "") for r in runs))
+                     for t, runs in out.items())
 
 
 def purge_status(root: str, now=None) -> Dict[str, dict]:
@@ -1026,7 +1048,10 @@ def main(argv=None) -> int:
         _write_json(LAST_RUN, {"run": run, "exit": code, "info": info, "ended_utc": _utc()})
     except OSError:
         pass
+    absent = info.pop("not_on_drive", None) if isinstance(info, dict) else None
     print("exit %d %s" % (code, json.dumps(info, default=str)[:400]))
+    if absent:
+        print("NOT ON D: (run pandora_mirror.py, then --recheck again): %s" % absent)
     return code
 
 
