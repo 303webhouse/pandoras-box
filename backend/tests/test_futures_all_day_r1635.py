@@ -359,8 +359,10 @@ def test_the_schedule_reads_at_most_ten_times_an_hour():
 @pytest.mark.parametrize("start,max_symbols,max_calls", [
     (_et(2026, 9, 29, 20, 0), 158, 12),   # outside the regular session: 10 x 15 + 2 x 4 daily
     # regular session: 10 x 13 -- the 11 futures plus HYG and IEI for live credit, the two extra
-    # Yahoo symbols R-IV.1637(b) allows (was 10 x 11 = 110); no ETFs, no daily frame.
-    (_et(2026, 9, 29, 10, 0), 130, 10),
+    # Yahoo symbols R-IV.1637(b) allows (was 10 x 11 = 110), and the VIX (R-IV.1678: 10 more an
+    # hour from 3:15 ET to 16:45); no ETFs, no daily frame.
+    (_et(2026, 9, 29, 10, 0), 140, 10),
+    (_et(2026, 9, 29, 6, 0), 168, 12),    # before the open: 10 x 16 + 2 x 4 daily, no more than the first loop asked
 ])
 def test_requests_per_hour_not_increased(start, max_symbols, max_calls):
     # A daily frame with only half the ETFs is the worst case: it is never "settled", so it is

@@ -357,7 +357,7 @@
         big = last == null ? '\u2014' : last.toFixed(1);
         var cw = curveWord(t.curve_ratio);
         var chg = num(t.change_pts);
-        if (!regular) {
+        if (!regular && !t.live) {              // R-IV.1678: the index has its own bars from 3:15 ET
           dim = true;
           right = CLOSE;
           small = curveWordHtml(cw);

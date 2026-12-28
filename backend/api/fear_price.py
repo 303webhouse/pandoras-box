@@ -30,6 +30,7 @@ HISTORY_DAYS = 365 * 6
 
 
 _LAST_DATES: Dict[str, str] = {}
+_LAST_DAYS: List[str] = []             # the last two row dates of the download, oldest first
 
 # R-IV.1641(c)5: the batched yfinance download took about 2.1 s on every read and nothing was
 # held in front of it. It is now held: 15 minutes in the regular session; outside it, from the
@@ -39,7 +40,7 @@ _LAST_DATES: Dict[str, str] = {}
 SERIES_TTL_RTH_S = 900
 SETTLE_WINDOW_S = 30 * 60
 FAIL_RETRY_S = 300
-_held: Dict[str, Any] = {"series": None, "dates": None, "read_at": None, "until": None,
+_held: Dict[str, Any] = {"series": None, "dates": None, "days": None, "read_at": None, "until": None,
                          "retry_at": None}
 _held_lock: Optional[asyncio.Lock] = None
 
@@ -83,7 +84,7 @@ async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Opti
             _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
             raise
         if series:
-            _held.update(series=series, dates=dict(_LAST_DATES), read_at=now,
+            _held.update(series=series, dates=dict(_LAST_DATES), days=list(_LAST_DAYS), read_at=now,
                          until=hold_until(now), retry_at=None)
             return series
         _held["retry_at"] = now + _dt.timedelta(seconds=FAIL_RETRY_S)
@@ -92,7 +93,7 @@ async def held_series(now: Optional[_dt.datetime] = None) -> Dict[str, List[Opti
 
 def reset_hold_for_tests() -> None:
     global _held_lock
-    _held.update(series=None, dates=None, read_at=None, until=None, retry_at=None)
+    _held.update(series=None, dates=None, days=None, read_at=None, until=None, retry_at=None)
     _held_lock = None
 
 
@@ -113,6 +114,10 @@ def _series() -> Dict[str, List[Optional[float]]]:
     out: Dict[str, List[Optional[float]]] = {}
     if frame is None or getattr(frame, "empty", True):
         return out
+    try:
+        _LAST_DAYS[:] = [d.date().isoformat() for d in frame.sort_index().index[-2:]]
+    except Exception:                                               # noqa: BLE001
+        _LAST_DAYS.clear()
     for sym in syms:
         try:
             sub = frame[sym] if len(syms) > 1 else frame
@@ -141,6 +146,21 @@ def _last(vals: Optional[List[Optional[float]]]) -> Optional[float]:
         if v is not None:
             return v
     return None
+
+
+def curve_of_one_day(series: Dict[str, List[Optional[float]]], days: List[str]):
+    """(values, day) of the curve: the newest of the last two rows on which all four have a figure.
+
+    R-IV.1678: ^VIX has its daily row from 3:15 ET, the other three only from about 9:45, so the
+    newest figure of each put two days into one curve (2026-12-28 13:03Z: 17.27 of the day over
+    VIX3M's 18.71 of the 24th). With no such row the newest of each, and no day."""
+    cols = [series.get(s) or [] for _, s in fp.CURVE]
+    if len({len(c) for c in cols}) == 1:
+        for back, day in enumerate(reversed(days or []), start=1):
+            row = [c[-back] if len(c) >= back else None for c in cols]
+            if all(v is not None for v in row):
+                return row, day
+    return [_last(c) for c in cols], None
 
 
 async def _straddle(spy_spot: Optional[float]) -> Dict[str, Any]:
@@ -283,7 +303,7 @@ async def get_fear_price() -> Dict[str, Any]:
                          "realized": None if rv is None else round(rv, 1)})
         word, lean, hbasis = fp.headline(gap_vals)
         avg_gap, _n_have, _n_all = fp.average_gap(gap_vals)
-        curve_vals = [_last(series.get(s)) for _, s in fp.CURVE]
+        curve_vals, curve_day = curve_of_one_day(series, _held["days"] or _LAST_DAYS)
         clabel, cbasis = fp.curve_label(curve_vals)
         skew_hist = (series.get("^SKEW") or [])[-fp.SKEW_WINDOW:]
         skew_now = _last(series.get("^SKEW"))
@@ -299,7 +319,7 @@ async def get_fear_price() -> Dict[str, Any]:
             # the one-decimal pts and lands 0.1 away from the words (R-IV.1635(d)2).
             "average_gap_pts": None if avg_gap is None else round(avg_gap, 1),
             "gaps": gaps,
-            "curve": {"label": clabel, "basis": cbasis,
+            "curve": {"label": clabel, "basis": cbasis, "date": curve_day,
                       "tenors": [t for t, _ in fp.CURVE],
                       "values": [None if v is None else round(v, 2) for v in curve_vals]},
             "skew": {"value": None if skew_now is None else round(skew_now, 2),

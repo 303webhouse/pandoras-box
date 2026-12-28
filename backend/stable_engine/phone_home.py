@@ -28,7 +28,7 @@ import asyncio
 import math
 import logging
 import time
-from datetime import date, datetime, time as dtime, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -139,6 +139,11 @@ def _ts(v) -> Optional[datetime]:
 def _iso(v) -> Optional[str]:
     d = _ts(v)
     return d.isoformat() if d else (str(v) if v not in (None, "") else None)
+
+
+def _et_day(now: datetime) -> str:
+    from zoneinfo import ZoneInfo
+    return now.astimezone(ZoneInfo("America/New_York")).date().isoformat()
 
 
 def _age_min(as_of, now: datetime) -> Optional[int]:
@@ -405,21 +410,45 @@ def curve_word(tenors, values) -> Tuple[Optional[str], Optional[float]]:
     return ("CALM" if r < CURVE_CALM_BELOW else "STRESS" if r >= CURVE_STRESS_AT else "FLAT"), round(r, 3)
 
 
-def vix_tile(fp, err, now) -> Dict[str, Any]:
-    """The fear-price card's own ^VIX: its curve's 1M tenor (yfinance ^VIX daily)."""
+# Yahoo's bars run 15 minutes behind, the loop reads every six, and the index rests from 9:15 ET to the
+# open. The fear-price card's daily read, every 15 minutes in the session, gets the same limit.
+VIX_FRESH = timedelta(minutes=45)
+
+
+def vix_tile(fp, err, now, live=None, regular=False) -> Dict[str, Any]:
+    """The VIX. R-IV.1678: its own 5-minute bars first, which begin at 3:15 ET (ext_hours.vix_now), so
+    the tile moves before the open. On Mon 2026-12-28 the VIX stood 16% higher at 6 AM MT and the tile
+    still held Thursday's close.
+
+    Without a fresh bar it is the fear-price card's daily read (its curve's 1M tenor): `closed` outside
+    the session, and in it `stale` when that read is old or is still an earlier day's close.
+
+    The curve's word (R-IV.1638(f)2) compares VIX with 3-month VIX, which has no figure before the open:
+    beside a live VIX it is given only when the curve is of the same day."""
     cv = (fp or {}).get("curve") or {}
     tenors, values = cv.get("tenors") or [], cv.get("values") or []
     v = _f(values[tenors.index("1M")]) if "1M" in tenors and tenors.index("1M") < len(values) else None
+    settled = cv.get("date") or (fp or {}).get("settled_close")
+    lv, bar = _f((live or {}).get("last")), _ts((live or {}).get("bar_ts"))
+    out = {"name": "VIX", "symbol": "^VIX", "pct": None, "spark": [], "settled": settled}
+
+    def with_curve(figures) -> Optional[Dict[str, Any]]:
+        word, ratio = curve_word(tenors, figures)
+        return {"word": word, "ratio": ratio, "tenors": tenors, "values": figures} if word else None
+
+    if lv is not None and bar is not None and now - bar <= VIX_FRESH:
+        same_day = settled is not None and settled == (live or {}).get("day")
+        return dict(out, state=OK, live=True, last=lv, day=live.get("day"), as_of=bar.isoformat(),
+                    minutes_late=_age_min(bar.isoformat(), now), **{"from": "the VIX's own 5-minute bars"},
+                    curve=with_curve([lv if t == "1M" else x for t, x in zip(tenors, values)]) if same_day else None)
     if v is None:
         return no_reading(err or "the fear-price curve has no 1M (^VIX) reading", name="VIX")
-    word, ratio = curve_word(tenors, values)
-    return {"state": OK, "name": "VIX", "symbol": "^VIX", "last": v, "pct": None,
-            "pct_reason": "the fear-price card carries the level only", "from": "the daily ^VIX read",
-            "spark": [], "settled": (fp or {}).get("settled_close"), "as_of": (fp or {}).get("as_of"),
-            "minutes_late": None,
-            # R-IV.1638(f)2: the curve's word from VIX over 3-month VIX; tenors and values for VOL.
-            "curve": {"word": word, "ratio": ratio, "tenors": tenors, "values": values}
-                     if word else None}
+    read = _ts((fp or {}).get("series_read_at") or (fp or {}).get("as_of"))
+    earlier = settled is not None and settled < _et_day(now)
+    old = earlier or (read is not None and now - read > VIX_FRESH)
+    return dict(out, state=(STALE if old else OK) if regular else CLOSED, live=False, last=v, day=settled,
+                as_of=settled if earlier else _iso(read), minutes_late=None, curve=with_curve(values),
+                **{"from": "the daily ^VIX read"})
 
 
 def _behind(as_of, now: datetime) -> bool:
@@ -539,8 +568,11 @@ def _attach_usual(tile: Dict[str, Any], iv: Dict[str, Any], hist: Dict[str, Any]
         move = tile.get("change_bp")
     elif name == "VIX":
         prior = _f(h.get("prior_close"))
-        if prior is not None and _f(tile.get("last")) is not None:
+        # A close is never measured against itself (R-IV.1678): from midnight on the newest close in the
+        # history IS the figure of a tile that is not live, and "0.0" would read as an unchanged VIX.
+        if prior and _f(tile.get("last")) is not None and tile.get("day") != h.get("prior_date"):
             tile["change_pts"] = round(tile["last"] - prior, 2)
+            tile["pct"] = round((tile["last"] / prior - 1.0) * 100.0, 1)
             tile["change_from"] = "the %s close" % h.get("prior_date")
         move = tile.get("change_pts")
     reason = None if h.get("size") is not None else (
@@ -561,7 +593,7 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
         index_tile("S&P", "SPY", "ES=F", ix, fut, ol, now),
         index_tile("Nasdaq", "QQQ", "NQ=F", ix, fut, ol, now),
         index_tile("Russell", "IWM", "RTY=F", ix, fut, ol, now),
-        vix_tile(src.get("premium"), errs.get("premium"), now),
+        vix_tile(src.get("premium"), errs.get("premium"), now, src.get("vix_live"), regular),
         ten_year_tile(src.get("yields"), errs.get("yields"), now,
                       (src.get("live_yields") or {}).get("10Y")),
         dxy_tile(src.get("fx"), errs.get("fx"), now),
@@ -795,6 +827,10 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         from stable_engine import ext_hours
         return ext_hours.credit_now()
 
+    async def _vix_live():
+        from stable_engine import ext_hours
+        return ext_hours.vix_now()
+
     async def _tide_rows():
         from database.postgres_client import get_postgres_client
         from jobs.uw_flow_poller import load_tide_rows
@@ -953,7 +989,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "trend": _trend,
         "iv": _iv,
         "usual": _usual,
-        "credit": _credit,
+        "credit": _credit, "vix_live": _vix_live,
         "sections": _sections,
         "world": stable.get_world_indexes,
         "levels_in": _levels_in,

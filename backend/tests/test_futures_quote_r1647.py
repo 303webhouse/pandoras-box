@@ -174,7 +174,7 @@ def test_in_the_regular_session_credit_keeps_its_two_symbols(monkeypatch):
     _read(_et(24, 10, 0), yf, head, monkeypatch)
     yf.calls.clear()
     out, rows = _read(_et(24, 10, 6), yf, Header(102.0), monkeypatch)
-    assert yf.calls == [list(eh.CREDIT_SYMBOLS)] and rows["ES=F"]["last"] == 102.0
+    assert yf.calls == [list(eh.CREDIT_SYMBOLS) + [eh.VIX]] and rows["ES=F"]["last"] == 102.0
     assert "SPY" not in rows
 
 

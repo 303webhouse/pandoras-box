@@ -277,6 +277,19 @@ with sync_playwright() as p:
         check('(b)5 %s, closed: nothing runs past its card' % n, not pg.evaluate(PAST, el(n)), pg.evaluate(PAST, el(n)))
     ctx.close()
 
+    # R-IV.1678: the VIX has its own bars from 3:15 ET; with none it is a close, and says so
+    vix = "() => { const t = [...document.querySelectorAll('#r2 [data-r2-n=\"0\"] .r2-tile')].find(x => x.innerText.startsWith('VIX')); return [t.innerText.replace(/\\s+/g, ' ').trim(), getComputedStyle(t.querySelector('.r2-tn')).color, Number(getComputedStyle(t).opacity)]; }"
+    for name, kw, want, colour, awake in (
+            ('before the open, from its own bars', dict(last=17.27, pct=16.5, ud=2.5, change_pts=2.45, live=True), 'VIX 17.3 +2.5', TEAL, True),
+            ('before the open, a close', dict(last=14.82, pct=None, ud=None, live=False, state='closed', as_of='2026-12-15', curve_ratio=0.79), 'VIX CLOSE 14.8 calm', WHITE, False)):
+        a = answers()
+        a['home'].update(session='pre_market')
+        a['home']['tiles'][3] = tile('vix', 'VIX', '^VIX', **kw)
+        pg, ctx, errs = open_page(b, a)
+        got = pg.evaluate(vix)
+        check('R-IV.1678 the VIX %s' % name, got[0] == want and rgb(got[1]) == colour and (got[2] == 1) == awake and not errs, (got, errs))
+        ctx.close()
+
     # (b)2 the breaker on a half day; (b)6 breadth with its day; (b)9 a two-line word
     a = answers()
     a['home'].update(half_day=True, kill_switch={'state': 'ok', 'active': True, 'display_state': 'TRIPPED'})

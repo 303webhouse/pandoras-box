@@ -98,6 +98,13 @@ ETFS = ["SPY", "QQQ", "IWM", "DIA"]
 # bitcoin's place then). They ride the SAME one yf.download as the futures, so they add no request.
 # Held in memory (credit_now()), never stored: no column holds them and nothing records them.
 CREDIT_SYMBOLS = ("HYG", "IEI")
+# R-IV.1678: the VIX's own bars. Cboe publishes the index from 3:15 ET, six hours before the stock
+# market opens (measured 2026-12-28 13:03Z: 55 bars from 08:15Z, the newest 15 minutes behind). It
+# rides the SAME one yf.download while it is published, one symbol more; held in memory (vix_now()),
+# never stored. VIX9D and VIX3M have no bar before 9:30, so there is no curve before the open.
+VIX = "^VIX"
+VIX_FROM = time(3, 15)
+VIX_AFTER_CLOSE = timedelta(minutes=45)      # its last print is 15 minutes after the close; then Yahoo's delay
 # The four index futures that get the night's range and yesterday's regular-hours range (the Dow
 # joined under R-IV.1646(c)5, so its row on the phone has its bar).
 LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F", "YM=F")
@@ -557,6 +564,7 @@ _levels_at: datetime | None = None
 _backoff = {"level": 0, "until": None, "last_hit": None}
 _daily_cache = {"session": None, "frame": None, "fetched_at": None}
 _credit: dict = {}
+_vix: dict = {}
 _etf_levels: dict = {}
 
 
@@ -668,11 +676,23 @@ def _download(yf, syms: list, **kw):
     return frame, limited
 
 
+def vix_hours(now: datetime) -> bool:
+    """Is the VIX being published (3:15 ET to 45 minutes after the close of a trading day)? A calendar
+    that cannot answer leaves it out: the tile then falls back to the daily read."""
+    et = now.astimezone(ET)
+    try:
+        if not is_trading_day(et.date()) or et.time() < VIX_FROM:
+            return False
+        return et < datetime.combine(et.date(), close_time(et.date()), tzinfo=ET) + VIX_AFTER_CLOSE
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def request_plan(now: datetime, cache: dict | None = None) -> dict:
     """What one read will ask Yahoo for: the 5-minute symbols, and whether the daily frame is
     due (and for which symbols). Exposed so the hourly count can be checked without a fetch."""
     etfs = include_etfs(now)
-    intra = list(FUTURES) + (ETFS if etfs else list(CREDIT_SYMBOLS))
+    intra = list(FUTURES) + (ETFS if etfs else list(CREDIT_SYMBOLS)) + ([VIX] if vix_hours(now) else [])
     try:
         session = base_session(now)
     except CalendarHorizonError:
@@ -704,7 +724,7 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
     # for every half hour, and futures_quote brings the rows up to date in between.
     rested = futures_quote.resting(now, session)
     if rested:
-        plan["intraday"] = list(ETFS) if with_etfs else list(CREDIT_SYMBOLS)
+        plan["intraday"] = [s for s in plan["intraday"] if s not in FUTURES]
     intra, limited = _download(yf, plan["intraday"], period="5d", interval="5m", prepost=True,
                                auto_adjust=True, group_by="ticker", progress=False, threads=True,
                                actions=False)
@@ -747,6 +767,10 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
     if not with_etfs:
         _credit.clear()
         _credit.update(compute_credit(intra, now, len(plan["intraday"]) == 1))
+    got = compute_vix(intra, now) if VIX in plan["intraday"] else None
+    if got:
+        _vix.clear()
+        _vix.update(got)
     return out
 
 
@@ -798,6 +822,22 @@ def compute_credit(intra, now: datetime, single: bool = False, divs: dict | None
                      "bar_ts": c.index[-1].to_pydatetime().astimezone(timezone.utc).isoformat()}
     return {"state": "ok", "pct": round(legs["HYG"]["pct"] - legs["IEI"]["pct"], 3),
             "legs": legs, "base_session": session.isoformat(), "fetched_at": now.isoformat()}
+
+
+def compute_vix(intra, now: datetime) -> dict | None:
+    """Pure: the VIX's newest 5-minute bar, or None. Always read beside other symbols, so the frame has
+    a column level of symbols."""
+    c = _series(intra, VIX, False) if intra is not None and isinstance(intra.columns, pd.MultiIndex) else pd.Series(dtype=float)
+    if c.empty:
+        return None
+    return {"last": round(float(c.iloc[-1]), 2), "day": c.index[-1].date().isoformat(),
+            "bar_ts": c.index[-1].to_pydatetime().astimezone(timezone.utc).isoformat(),
+            "fetched_at": now.isoformat()}
+
+
+def vix_now() -> dict | None:
+    """The VIX's newest bar as last read; the reader judges its age by `bar_ts`."""
+    return dict(_vix) if _vix else None
 
 
 def credit_now() -> dict | None:
