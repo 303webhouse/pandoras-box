@@ -526,7 +526,7 @@ def test_the_yen_is_one_small_read_every_ten_minutes():
     assert not ra.yen_due(NOW + timedelta(minutes=9)) and ra.yen_due(NOW + timedelta(minutes=10))
     assert not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25                      # an older bar than the one held
     assert not ra.fetch_yen(NOW, y) and not ra.fetch_yen(NOW, y) and ra._yen["now"]["last"] == 157.25
-    assert set(y.asked) == {((ra.YEN,), "1d", "5m")}
+    assert set(y.asked) == {((ra.YEN,), "5d", "5m")}
     limited = Y(None)
     limited.shared._ERRORS = {ra.YEN: "YFRateLimitError('Too Many Requests')"}
     assert not ra.fetch_yen(NOW, limited) and ext_hours.backoff_active(NOW + timedelta(minutes=2))

@@ -238,7 +238,10 @@ def fetch_yen(now: Optional[datetime] = None, yf=None) -> bool:
     from stable_engine import ext_hours
     if yf is None:
         import yfinance as yf
-    frame, limited = ext_hours._download(yf, [YEN], period="1d", interval="5m", prepost=False, auto_adjust=False,
+    # Five days, though only the newest bar is used: a one-day range is empty while a symbol's day turns
+    # (^TNX on 2026-12-28 from about 8:00 ET), and an empty answer counts as a refusal and holds the
+    # futures' reads back (ext_hours._download).
+    frame, limited = ext_hours._download(yf, [YEN], period="5d", interval="5m", prepost=True, auto_adjust=False,
                                          actions=False, group_by="ticker", progress=False, threads=True)
     if limited:
         ext_hours.note_rate_limit(now)

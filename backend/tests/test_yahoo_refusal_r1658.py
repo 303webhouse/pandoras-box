@@ -68,6 +68,37 @@ def test_a_reason_that_is_given_is_believed():
     assert eh._download(yf, list("ABCDEF"))[1] is False
 
 
+def test_every_read_behind_the_rule_asks_for_at_least_five_days():
+    """The rule rests on it. Yahoo's one-day range is empty while a symbol's day turns, and that is no
+    refusal; dollar-yen's read (R-IV.1674) asked for one day until R-IV.1680."""
+    import ast
+    from pathlib import Path
+    root, short, seen = Path(eh.__file__).resolve().parents[1], {"1d", "2d", "3d", "4d"}, []
+    for p in root.rglob("*.py"):
+        if "tests" in p.relative_to(root).parts or "_download(" not in (text := p.read_text(encoding="utf-8-sig")):
+            continue
+        for n in ast.walk(ast.parse(text)):
+            if isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", None)) == "_download":
+                kw = {k.arg: getattr(k.value, "value", "?") for k in n.keywords}
+                seen.append((p.name, n.lineno, "start" in kw or (kw.get("period") or "1d") not in short))
+    assert len(seen) >= 7 and all(ok for _, _, ok in seen), seen
+
+
+def test_a_quiet_sunday_evening_for_the_yen_does_not_hold_the_futures_back():
+    from stable_engine import rare_moves as ra
+    sunday, friday = datetime(2027, 1, 3, 22, 5, tzinfo=timezone.utc), datetime(2027, 1, 1, 21, 55, tzinfo=timezone.utc)
+
+    class Turning(YF):
+        def download(self, syms, **kw):                             # Yahoo's day has turned, no bar of the new one yet
+            return pd.DataFrame() if kw["period"] == "1d" else super().download(syms)
+    ra.reset_for_tests()
+    try:
+        assert ra.fetch_yen(sunday, Turning(1, end=friday)) and ra._yen["now"]["bar_ts"] == friday
+        assert not eh.backoff_active(sunday + timedelta(minutes=1))
+    finally:
+        ra.reset_for_tests()
+
+
 def test_a_refused_daily_read_does_not_replace_the_held_one(monkeypatch):
     monkeypatch.setattr(eh, "_etf_levels", {})
     monkeypatch.setattr(eh, "_daily_cache", {"session": None, "frame": "held", "fetched_at": None})
