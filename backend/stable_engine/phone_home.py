@@ -404,8 +404,9 @@ def curve_word(tenors, values) -> Tuple[Optional[str], Optional[float]]:
     return ("CALM" if r < CURVE_CALM_BELOW else "STRESS" if r >= CURVE_STRESS_AT else "FLAT"), round(r, 3)
 
 
-# Yahoo's bars run 15 minutes behind, the loop reads every six, and the index rests from 9:15 ET to the
-# open. The fear-price card's daily read, every 15 minutes in the session, gets the same limit.
+# Yahoo's bars run 15 minutes behind and the loop reads every six. On 2026-12-28 the index had a bar for every five
+# minutes from 3:15 ET through the open, and the longest gap seen was 19 minutes; the rest is margin (R-IV.1683(b)5).
+# The fear-price card's daily read, every 15 minutes in the session, gets the same limit.
 VIX_FRESH = timedelta(minutes=45)
 CURRENCY_FRESH = timedelta(minutes=45)      # read every ten minutes (rare_moves.fetch_yen)
 

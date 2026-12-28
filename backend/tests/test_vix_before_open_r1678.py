@@ -114,8 +114,8 @@ def test_without_a_fresh_bar_a_close_is_a_close(now):
     assert "change_pts" not in t and t["pct"] is None and "ud" not in t   # never "0.0": a close is not measured against itself
 
 
-def test_the_rest_before_the_open_is_no_gap_on_the_tile():
-    t = tile(at(9, 50), lv=live(17.3, at(9, 10)), regular=True)           # Yahoo's first bar of the session comes at about 9:46
+def test_a_bar_of_forty_minutes_ago_still_counts():
+    t = tile(at(9, 50), lv=live(17.3, at(9, 10)), regular=True)           # more than twice the longest gap of 2026-12-28 (19 minutes)
     assert (t["state"], t["live"], t["last"]) == ("ok", True, 17.3)
 
 
