@@ -151,8 +151,9 @@ JS = io.open(os.path.join(ROOT, 'app.js'), encoding='utf-8-sig').read()
 V2 = io.open(os.path.join(ROOT, 'v2.html'), encoding='utf-8').read()
 check('one line stands in each of the five places a form started from', HTML.count('class="positions-moved"') == 5,
       HTML.count('class="positions-moved"'))
-check('the older desktop no longer leads to this page', '/app/legacy' not in V2)
-check('its other two links are still there', V2.count('class="v2-legacy-link"') == 2)
+# R-IV.1684(e): the breaker's reset is taken only on this page, so the way to it stays until the button has a better home
+check('the older desktop still leads to this page', V2.count('href="/app/legacy"') == 1, V2.count('href="/app/legacy"'))
+check('and its other two links are there', V2.count('class="v2-legacy-link"') == 3)
 
 with sync_playwright() as p:
     b = p.chromium.launch()

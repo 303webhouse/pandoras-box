@@ -113,9 +113,9 @@ def test_the_forms_left_the_page_and_the_script():
         assert gone not in html, gone
 
 
-def test_the_page_keeps_its_address_and_the_older_desktop_no_longer_leads_there(client):
+def test_the_page_keeps_its_address_and_the_older_desktop_still_leads_there(client):
     r = client.get("/app/legacy")
     assert r.status_code == 200 and "/app.js?v=" in r.text and LINE in r.text
     v2 = _read("v2.html")
-    assert "/app/legacy" not in v2
-    assert re.findall(r'class="v2-legacy-link" href="([^"]+)"', v2) == ["/app", "/app/abacus"]
+    # the last one stays: it is the way to the breaker's reset (R-IV.1684(e))
+    assert re.findall(r'class="v2-legacy-link" href="([^"]+)"', v2) == ["/app", "/app/abacus", "/app/legacy"]
