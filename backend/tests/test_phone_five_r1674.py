@@ -275,18 +275,17 @@ def test_the_days_are_counted_over_christmas():
     assert [r["date"][5:] for r in got] == ["12-21", "12-22", "12-23", "12-24", "12-28"]
 
 
-def test_levels_carry_the_days_and_no_volume():
-    """Yahoo's 5-minute bars hold up to twice the shares of a day (measured 2026-12-25): VOLUME waits for a sound count."""
+def test_levels_carry_the_days():
     src = {"levels_in": {"bars": {"SPY": [{"date": date(2026, 12, 22), "h": 105.0, "l": 95.0, "c": 100.0}]},
                          "pythia": {"SPY": [snap(date(2026, 12, 21), 97, 101), snap(date(2026, 12, 22), 98, 102)]}},
            "index_strip": {"market_session": "regular", "indices": [{"symbol": "SPY", "extra": 101.0}]}}
     spy = next(r for r in ps.levels_rows(src, NOW) if r["symbol"] == "SPY")
-    assert "volume_x" not in spy and len(spy["value_days"]) == 5 and spy["value_days"][-1]["vah"] == 102.0
+    assert len(spy["value_days"]) == 5 and spy["value_days"][-1]["vah"] == 102.0
 
 
 def test_the_new_source_is_in_the_build_and_next_carries_the_reports():
     src = ph._sources()
-    assert "reports" in src and "volume" not in src and ph.TTL["reports"] == 300
+    assert "reports" in src and ph.TTL["reports"] == 300
     out = ps.next_screen({"reports": {"state": "ok", "rows": [{"symbol": "AAA"}]}}, {"events": []}, NOW)
     assert out["reports"]["rows"] == [{"symbol": "AAA"}]
     assert "reports" not in ps.next_screen({"reports": {"state": "ok", "rows": []}}, {"events": []}, NOW)

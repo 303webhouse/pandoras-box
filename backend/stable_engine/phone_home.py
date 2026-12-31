@@ -56,7 +56,8 @@ TTL: Dict[str, float] = {
     # R-IV.1646(d): the once-a-day closes (held in memory, fetched when due) and the stored tide.
     "daily": 300, "tide_last": 900, "market": 0,
     # R-IV.1674: one small read of two stored tables, written in the evening and a minute after a start.
-    "reports": 300,
+    # phone_volume keeps its own clock (ten minutes); this only asks it.
+    "reports": 300, "volume": 60,
 }
 
 #: /api/fear-price makes an UNCACHED Yahoo download (about 14 symbols of daily history) and may
@@ -1004,6 +1005,14 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         pm.kick(now, regular)
         return pm.current(now, regular)
 
+    async def _volume():
+        """R-IV.1676(f): the day's volume for its hour."""
+        from stable_engine import phone_volume as pv
+        now = _now()
+        if pv.due(now):
+            await asyncio.to_thread(pv.fetch, now)
+        return pv.current(now)
+
     async def _reports():
         """R-IV.1674: the largest companies that report within the next ten sessions."""
         from database.postgres_client import get_postgres_client
@@ -1055,6 +1064,7 @@ def _sources() -> Dict[str, Callable[[], Awaitable[Any]]]:
         "tide_last": _tide_last,
         "market": _market,
         "reports": _reports,
+        "volume": _volume,
     }
 
 

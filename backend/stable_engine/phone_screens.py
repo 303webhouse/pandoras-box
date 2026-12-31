@@ -417,7 +417,9 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
             st = _fut_state(fr, now)
             if st != OK:
                 row.update(state=st, as_of=(fr or {}).get("bar_ts"))
-        # R-IV.1674: where the last five days settled.
+        # R-IV.1674, 1676(f): how busy today is for this hour, and where the last five days settled.
+        if in_session and (src.get("volume") or {}).get(sym) is not None:
+            row["volume_x"] = src["volume"][sym]
         days = pl.value_days((li.get("pythia") or {}).get(sym) or [], session)
         if days:
             row["value_days"] = days
