@@ -29,7 +29,7 @@ SLO_SECONDS = {
     "nightly": 26 * 3600,   # close theme scores: nightly recompute every ~24h (+2h grace)
     "strip": 30 * 60,       # index/rates/fx live strip: 10-min cadence, 30-min SLO (RTH)
     "movers": 30 * 60,      # movers screener: 10-min cadence, 30-min SLO (RTH)
-    "ext_hours": 30 * 60,   # futures/metals/bitcoin: 6-min cadence, 30-min SLO (every session, R-IV.1635(e))
+    "ext_hours": 30 * 60,   # funds/bitcoin: 6-min cadence, 30-min SLO (every session, R-IV.1635(e))
     # R-IV.864(d): Hermes phase 2's session alarm. 60-second cadence, 10-minute SLO (RTH) --
     # wide enough that a handful of failed UW marks is not an incident, tight enough that an
     # alarm which has stopped evaluating is noticed inside the session it stopped in. An alarm
@@ -38,9 +38,9 @@ SLO_SECONDS = {
     "hermes_session": 10 * 60,
 }
 RTH_ONLY_FEEDS = {"strip", "movers", "hermes_session"}
-# Written whenever the futures window is open -- since R-IV.1635(e) the regular session
-# included -- and never over the weekend, when futures themselves are shut. Quiet over the
-# weekend is expected; quiet in RTH no longer is. (The name is historical.)
+# Written whenever anything but bitcoin trades -- since R-IV.1635(e) the regular session included --
+# and in the other hours for bitcoin alone, which does not count. Quiet then is expected; quiet in
+# RTH no longer is. (The name is historical.)
 OFF_HOURS_FEEDS = {"ext_hours"}
 FAILURE_ALERT_THRESHOLD = 2  # consecutive failures before a flatline alert fires
 
@@ -132,7 +132,7 @@ def feed_flatline(feed: str, age_seconds: float | None, dt_et: datetime | None =
 
 
 def _off_hours_flatline(age_seconds: float | None, slo: float) -> bool:
-    """The futures feed is dead only when it should be flowing and has not: the fetch
+    """The funds' feed is dead only when it should be flowing and has not: the fetch
     window is open (every session since R-IV.1635(e), the regular one included) and the
     feed has been quiet past its SLO -- measured from when the window last re-opened,
     so the first minutes after the Sunday open never read as dead. An unreadable

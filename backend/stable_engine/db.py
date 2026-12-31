@@ -169,27 +169,28 @@ CREATE TABLE IF NOT EXISTS stable_live_strip (
 ALTER TABLE stable_live_strip ADD COLUMN IF NOT EXISTS reason TEXT;
 ALTER TABLE stable_live_strip ADD COLUMN IF NOT EXISTS prior_close DOUBLE PRECISION;
 
--- Overnight futures + pre/after-hours ETF moves (stable_engine/ext_hours.py). Its own
+-- Funds and bitcoin outside the session (stable_engine/ext_hours.py). Its own
 -- table: stable_live_strip is keyed on symbol alone, so an extended-hours SPY row
 -- there would overwrite the regular-hours one.
 CREATE TABLE IF NOT EXISTS stable_ext_quotes (
-    symbol       TEXT PRIMARY KEY,           -- Yahoo symbol: 'ES=F' ... or 'SPY'
-    kind         TEXT NOT NULL,              -- 'future' | 'etf'
+    symbol       TEXT PRIMARY KEY,           -- 'SPY' ... or 'BTC-USD'; the ten futures' last rows remain (R-IV.1690)
+    kind         TEXT NOT NULL,              -- 'fund' | 'crypto' ('future' | 'etf' before R-IV.1690)
     label        TEXT,
-    leads        TEXT,                       -- futures: the ETF it leads (ES=F -> SPY)
+    leads        TEXT,                       -- unused since R-IV.1690
     last         DOUBLE PRECISION,
     base         DOUBLE PRECISION,           -- price at 16:00 ET of base_session
     pct          DOUBLE PRECISION,           -- last / base - 1, percent; NULL carries reason
     bar_ts       TIMESTAMPTZ,                -- the newest bar's own time (not the fetch)
     base_session DATE,
-    ext_session  TEXT,                       -- etf: 'after_hours' | 'overnight' | 'pre_market' (sessions.session_at)
+    ext_session  TEXT,                       -- fund: 'after_hours' | 'overnight' | 'pre_market' (sessions.session_at)
     reason       TEXT,
     spark        TEXT,                       -- JSON list of percent-from-base since the close
     fetched_at   TIMESTAMPTZ
 );
 
 -- The overnight line (stable_engine/overnight_line.py, build 23): ONE ROW PER READ of SPY, QQQ
--- and IWM outside the regular session, kept. stable_ext_quotes above holds one row per symbol and
+-- and IWM outside the regular session (and at night of DIA, USO, GLD and IEF, R-IV.1690), kept.
+-- stable_ext_quotes above holds one row per symbol and
 -- is overwritten every tick, so the history lives beside it. Display only (#42).
 CREATE TABLE IF NOT EXISTS stable_ext_quote_reads (
     id             BIGSERIAL PRIMARY KEY,

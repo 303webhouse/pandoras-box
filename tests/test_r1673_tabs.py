@@ -161,7 +161,7 @@ with sync_playwright() as p:
     check('one row of seven buttons and one row of eight dots, and none inside a screen', got == [1, 0, 1, 15], got)
     check('every screen was asked for once, one after the other, after Home', SERVED['asked'][:1] == ['home'] and sorted(x for x in SERVED['asked'] if x not in ('home', 'book')) == sorted(A['screens']), SERVED['asked'])
     check('on Home the row is out of sight', pg.evaluate("() => document.querySelector('.r2-bar').getBoundingClientRect().left") >= 360)
-    names = ('FUTURES', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'LEVELS', 'NEXT')
+    names = ('MARKETS', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'LEVELS', 'NEXT')
     for width in (360, 412):
         if width != 360:
             pg.set_viewport_size({'width': width, 'height': 740})

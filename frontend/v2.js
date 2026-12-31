@@ -39,7 +39,7 @@
     THEMES: 'Ranked theme board: score, 1-day delta, and status (dominant/emerging/fading)',
     DIVERGENCE: 'Sectors vs SPY — each sector ETF’s 1-day % minus SPY’s, ranked. Leaders on top. The 1D/5D chart button opens the raw line chart.',
     INDEX: 'Major index 1-day % and ATR extension (how stretched vs typical range)',
-    FUTURES: 'Overnight futures, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). ES = S&P 500 · NQ = Nasdaq 100 · RTY = Russell 2000 · YM = Dow · plus crude oil and the 10-year note. Each % is measured from the futures price at the last stock close — 4 PM ET, or 1 PM ET after a half day (the header says which) — not the exchange settlement. The small line under each is the matching ETF in pre-market or after-hours. ETFs also trade in the overnight session (9 PM–4 AM ET); this line has not been checked against overnight trades. Yahoo data, about 10 minutes delayed: context for the open, not an entry trigger.',
+    FUTURES: 'Nine funds and bitcoin, shown whenever the stock market is not in its regular session (the server calendar decides; it flips back at the open). SPY = S&P 500 · QQQ = Nasdaq 100 · IWM = Russell 2000 · DIA = Dow · USO = crude oil · IEF = the 10-year note · GLD and SLV = gold and silver · UNG = natural gas. They stand where the futures stood until Yahoo closed those to readers who are not signed in (Dec 29, 2026). Each % is measured from the last stock close, 4 PM ET, or 1 PM ET after a half day (the header says which); it follows the market, the price is the fund\'s own. From 9 PM to 4 AM ET silver and natural gas are not read. Context for the open, not an entry trigger.',
     CURVE: 'Treasury yield curve with a 5-day-ago ghost line; bp = basis-point day change',
     USD: 'Dollar carry check — DXY and USD/JPY level and day change',
     BOOK: 'Open book: balance, day P&L, net Greeks, theme-concentration guardrail, and positions',
@@ -608,7 +608,7 @@
   // "Feeds quiet since" — from the index strip's own age, the inference the Tide cell uses
   // only when the server's session answer is missing.
   let _ixData = null;
-  let _ext = null;   // /api/stable/futures — overnight futures + pre/after-hours ETFs
+  let _ext = null;   // /api/stable/futures — nine funds and bitcoin outside the session (R-IV.1690)
   let _ol = null;    // /api/stable/overnight-line (build 23), or { failed: why } (build 25)
   // THE session, as the server's calendar answers it (stable_engine/sessions.py). This page
   // never works it out from a clock (R-IV.416(c)); null = unknown, and unknown is not closed.
@@ -4140,13 +4140,13 @@
     if (_lastRegime.composite || _lastRegime.regime) renderRegimeBand(_lastRegime.composite, _lastRegime.regime, _lastRegime.tide, _lastRegime.kill);
     applyClosedTiles();
     const el = $('indexStrip'); if (!el) return;
-    // Outside the regular session (the SERVER's answer) the index bar flips to futures, and
+    // Outside the regular session (the SERVER's answer) the index bar flips to the funds, and
     // flips back at the open, on this same 60 s poll. Unknown session = the normal bar.
     const fut = marketShut() && ext && (ext.futures || []).length > 0;
     el.classList.toggle('fut', !!fut);
     renderBreadthChip(fut ? null : data);
     if (fut) { renderFuturesBar(el, ext); return; }
-    // R-IV.1611(e)3 / 3.5: outside the session with no futures rows, the strip is the frozen
+    // R-IV.1611(e)3 / 3.5: outside the session with no rows of the funds, the strip is the frozen
     // close -- said in the header, not only by a grey dot.
     const shutDay = marketShut() && data && data.market_session && data.market_session !== 'regular'
       ? 'regular session closed · ' + (tradeDay(data.last_close_date) ? tradeDay(data.last_close_date) + ' close' : 'the last close') : null;
@@ -4226,24 +4226,6 @@
     el.innerHTML = failed ? cell('Other markets: NO READING · ' + failed, 'no_reading', failed)
       : wl.lines.map((l) => cell(l.text, l.state, l.reason || (l.exchange ? l.exchange + ' calendar · Yahoo, measured from its own previous close' : ''))).join('');
   }
-  // Build 25 (R-IV.1614(c)1, the (j)2 finding): Yahoo's ETF bars stop at 20:00 ET, so in the
-  // overnight session (21:00-04:00 ET, the server's word) the futures tile's sub-line for SPY, QQQ
-  // and IWM takes build 23's read instead, with its session and time. DIA is not read overnight and
-  // keeps Yahoo's bar. Any other session, or no overnight answer: the Yahoo bar, as before.
-  const OL_NAMES = ['SPY', 'QQQ', 'IWM'];
-  function olSubFor(sym) {
-    const ol = _ol;
-    if (!ol || ol.failed || ol.session !== 'overnight' || OL_NAMES.indexOf(sym) < 0) return null;
-    const l = (ol.lines || []).find((x) => x.symbol === sym);
-    if (!l || l.pct == null || (l.state !== 'ok' && l.state !== 'stale')) {
-      const why = (l && l.reason) || (olFailure(ol) || 'no overnight read for ' + sym);
-      return { html: `${esc(sym)} overnight <span class="ix-unavail">NO READING</span>`, title: `${sym} overnight: no reading (${why})` };
-    }
-    const at = l.price_at ? etClock(Date.parse(isoUtc(l.price_at))) : null;
-    const age = l.state === 'stale' && l.age_seconds != null ? ' · ' + Math.round(l.age_seconds / 60) + ' min old' : '';
-    return { html: `${esc(sym)} overnight ${fmtPct(l.pct)}${at ? ' · ' + esc(at.replace(' ET', '')) : ''}${esc(age)}`,
-      title: `${sym} overnight ${l.last} vs ${l.base} at the ${l.base_date || 'last'} regular close${at ? ', price of ' + at : ''}${age}` };
-  }
 
   // ── R-IV.1461(g)3: NARROW / BROAD chip ────────────────────────────────────────
   // Cap-weighted (SPY, QQQ) against equal-weight (RSP) over the session, from the strip's own
@@ -4274,64 +4256,48 @@
       + 'Display only; it feeds nothing.';
   }
 
-  // ── b4b Futures bar (outside the regular session) ─────────────────────────────
+  // ── b4b Funds bar (outside the regular session) ───────────────────────────────
+  // R-IV.1690: nine funds and bitcoin where the futures stood (/api/stable/futures keeps its address).
   // Each percent is measured from the price at the close of `base_session` (the stock close: 4 PM ET,
-  // 1 PM ET on a half day -- R-IV.1637(a); the server sends the words as base_label/base_close_words),
-  // not the exchange settlement), ~10 min delayed. Chart symbols are TradingView's
-  // continuous front-month contracts.
-  const FUT_SHORT = { 'ES=F': 'ES', 'NQ=F': 'NQ', 'RTY=F': 'RTY', 'YM=F': 'YM', 'CL=F': 'CRUDE', 'ZN=F': '10Y' };
-  const FUT_CHART = { 'ES=F': 'ES1!', 'NQ=F': 'NQ1!', 'RTY=F': 'RTY1!', 'YM=F': 'YM1!', 'CL=F': 'CL1!', 'ZN=F': 'ZN1!' };
-  // 'overnight' since build 23: the strip's ETF rows take THE calendar's session (sessions.session_at).
-  const EXT_WORD = { pre_market: 'pre', after_hours: 'after', overnight: 'overnight' };
-  const EXT_LONG = { pre_market: 'pre-market', after_hours: 'after-hours', overnight: 'overnight' };
+  // 1 PM ET on a half day -- R-IV.1637(a); the server sends the words as base_label/base_close_words).
   // R-IV.611(b)1: every stamp goes through riverTime(), which adds the weekday or the date when
-  // the stamp is not today — so a futures bar from yesterday says so instead of reading as this
+  // the stamp is not today — so a bar from yesterday says so instead of reading as this
   // afternoon. apiTime() subsumes isoUtc(): both read an offset-less string as UTC.
   const fmtMT = (iso) => riverTime(apiTime(iso)) || '';
   // "Tue" for a YYYY-MM-DD session date (a date label only; noon UTC keeps it on its day).
   const sessionDay = (d) => { try { return new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short' }).format(new Date(d + 'T12:00:00Z')); } catch (_) { return d; } };
   function setIndexHeader(fut, sub) {
     const t = $('indexTitle'), s = $('indexSub');
-    if (t) { t.textContent = fut ? 'Futures' : 'Index'; t.setAttribute('data-gloss', fut ? 'FUTURES' : 'INDEX'); applyGlossary(t.parentNode); }
+    if (t) { t.textContent = fut ? 'Funds' : 'Index'; t.setAttribute('data-gloss', fut ? 'FUTURES' : 'INDEX'); applyGlossary(t.parentNode); }
     if (s) s.textContent = sub || '';
   }
   function renderFuturesBar(el, ext) {
-    const etf = {}; (ext.etfs || []).forEach((r) => { etf[r.symbol] = r; });
-    const base = ext.base_session_expected || ((ext.futures || [])[0] || {}).base_session;
+    const rows = ext.futures || [];
+    const base = ext.base_session_expected || (rows[0] || {}).base_session;
     const stale = (ext.stale_base || []).length > 0;
     setIndexHeader(true, (ext.base_label || (base ? 'since ' + sessionDay(base) + ' close' : 'since the last close'))
-      + ' · ~' + (ext.data_delay_minutes || 10) + ' min delayed' + (stale ? ' · updating' : ''));
-    // The feed's stated delay is not staleness: the dot ages from the end of that delay.
-    const delay = (ext.data_delay_minutes || 0) * 60;
-    const age = ext.data_age_seconds != null ? Math.max(0, ext.data_age_seconds - delay) : null;
-    setDot('indexHealthDot', age, !!ext.degraded, ext.flatline, ext.session, null, null);
-    noteFlatline('ext_hours', !!ext.flatline, 'Overnight futures');
+      + (stale ? ' · updating' : ''));
+    setDot('indexHealthDot', ext.data_age_seconds != null ? Math.max(0, ext.data_age_seconds) : null, !!ext.degraded, ext.flatline, ext.session, null, null);
+    noteFlatline('ext_hours', !!ext.flatline, 'Funds outside the session');
     _health.index = null;
     updateGlobalHealth();
-    el.innerHTML = (ext.futures || []).map((f) => {
-      const pct = f.pct;
-      const waiting = /^waiting/.test(f.reason || '');
+    el.innerHTML = rows.map((f) => {
+      const pct = f.pct, name = String(f.symbol || '').replace(/-USD$/, '');
       const oldBase = base && f.base_session && f.base_session !== base;
       const chg = pct != null
         ? `<span class="chg ${signCls(pct)}">${fmtPct(pct)}</span>`
-        : `<span class="chg ix-unavail" title="${esc(f.reason || 'no reading')}">${waiting ? 'WAITING' : 'UNAVAILABLE'}</span>`;
-      const e = f.leads ? etf[f.leads] : null;
-      // R-IV.1611(e)3 (build 20): the ETF sub-line says WHEN its bar is from (Yahoo's ETF bars
-      // stop at 20:00 ET, so at night this is the 7:55 PM bar, and now it says so).
-      const eAt = e && e.bar_ts ? etClock(Date.parse(isoUtc(e.bar_ts))) : null;
-      const olSub = f.leads ? olSubFor(f.leads) : null;
-      const sub = olSub ? olSub.html
-        : e && e.pct != null ? `${esc(e.symbol)} ${EXT_WORD[e.ext_session] || 'ext'} ${fmtPct(e.pct)}${eAt ? ' · ' + esc(eAt.replace(' ET', '')) : ''}` : esc(f.label || '');
+        : `<span class="chg ix-unavail" title="${esc(f.reason || 'no reading')}">UNAVAILABLE</span>`;
+      // The small line says WHEN the price is from: at night two funds are not read, and it shows.
+      const at = f.bar_ts ? etClock(Date.parse(isoUtc(f.bar_ts))) : null;
+      const sub = esc(f.label || '') + (at ? ' · ' + esc(at.replace(' ET', '')) : '');
       const path = sparkPath((f.spark || []).map((v) => ({ value: v })), 100, 14);
       const col = pct > 0 ? 'var(--up)' : pct < 0 ? 'var(--down)' : 'var(--text-3)';
-      const title = `${f.label} futures${f.last != null ? ' ' + f.last : ''}`
+      const title = `${name}, ${f.label}${f.last != null ? ' ' + f.last : ''}`
         + (f.base != null ? ` vs ${f.base} at the ${f.base_session} ${f.base_close_words ? f.base_close_words + ' ' : ''}close` : '')
-        + (f.bar_ts ? ` · last bar ${etClock(Date.parse(isoUtc(f.bar_ts))) || fmtMT(f.bar_ts)}` : '')
-        + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 6 min` : '')
-        + (olSub ? ' · ' + olSub.title
-          : e && e.pct != null ? ` · ${e.symbol} ${EXT_LONG[e.ext_session] || 'extended-hours'} ${e.last} vs ${e.base} close${eAt ? ', bar of ' + eAt : ''}` : '');
-      return `<div class="ix-cell fut-cell" data-chart="${esc(FUT_CHART[f.symbol] || '')}" tabindex="0" role="button" title="${esc(title)}">`
-        + `<div class="fut-txt"><span class="sym">${esc(FUT_SHORT[f.symbol] || f.symbol)}</span>${chg}<span class="ext">${sub}</span></div>`
+        + (f.bar_ts ? ` · last price ${at || fmtMT(f.bar_ts)}` : '')
+        + (oldBase ? ` · still measured from ${f.base_session}; refreshes within 6 min` : '');
+      return `<div class="ix-cell fut-cell" data-chart="${esc(f.kind === 'crypto' ? 'BTCUSD' : name)}" tabindex="0" role="button" title="${esc(title)}">`
+        + `<div class="fut-txt"><span class="sym">${esc(name)}</span>${chg}<span class="ext">${sub}</span></div>`
         + (path ? `<svg class="fut-spark" viewBox="0 0 100 14" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" fill="none" stroke="${col}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>` : '')
         + '</div>';
     }).join('');
@@ -4369,7 +4335,7 @@
       tag.title = id === 'kairos'
         ? 'Regular session closed (server calendar) · Options closed · reopen 9:30 ET. A swing setup that fires now is held to the 9:30 ET open; an intraday setup fired outside the regular session is dropped.'
         : 'Regular session closed (server calendar) · Options closed · reopen 9:30 ET. This feed updates only in the regular session; it shows the last reading'
-          + (since ? ' (market feeds last wrote ' + since + ')' : '') + '. The Futures bar is live.';
+          + (since ? ' (market feeds last wrote ' + since + ')' : '') + '. The Funds bar is live.';
     });
   }
 

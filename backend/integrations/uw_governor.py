@@ -561,6 +561,8 @@ OFF_HOURS_FACTOR_BY_CALLER = {
     # Build 23: it reads ONLY outside the regular session, so the 0.25 haircut would leave it 180
     # of the 594 a night needs. Exempt like the other designed-off-hours callers.
     "overnight_line": 1.0,
+    # R-IV.1690: the same, in the overnight session alone.
+    "overnight_funds": 1.0,
     # R-IV.1461(f)1: the earnings calendar is fetched nightly at 20:15 ET (and Sundays), so
     # its whole window is off-hours: 100 x 0.25 = 25 pages would not cover eleven dates on
     # both lists. Off-hours quota only; the 100 and STANDARD are unchanged.
@@ -887,6 +889,11 @@ FOREIGN_RESERVE_QUOTAS: Dict[str, Tuple[int, str]] = {
     # of 12,000. These calls DO count towards `uw_budget_watchdog.SHED_THRESHOLD` (17,000 a UW day,
     # which pauses the recorded flow feed): 1,000 more on a day of 15,524 stays below it.
     "hub_quote": (1200, TIER_FOREGROUND),
+    # R-IV.1690: DIA, USO, GLD and IEF in the overnight session, on the overnight line's own loop. Yahoo
+    # closed its futures on 2026-12-29 and has no fund bars between 20:00 and 4:00 ET. 7 h x 6 reads x 4
+    # names = 168, x 1.2 = 202 -> 210. A tag of its own, so the line that Nick's SPY alarm reads keeps its
+    # 720 to itself. From the reserve: claimed 7,533 -> 7,743 of 12,000.
+    "overnight_funds": (210, TIER_STANDARD),
 }
 
 

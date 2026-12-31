@@ -9,7 +9,6 @@ import pytest
 
 import build_identity
 from stable_engine import ext_hours as eh
-from stable_engine import futures_quote as fq
 
 NOW = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)            # a Wednesday, the regular session
 
@@ -17,12 +16,12 @@ NOW = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)            # a Wednesda
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     eh.note_clear()
-    fq.reset_for_tests()
     monkeypatch.setattr(eh, "_levels", {})
     monkeypatch.setattr(eh, "_credit", {})
+    monkeypatch.setattr(eh, "_held", {"session": None, "read_at": None, "bars": {}})
+    monkeypatch.setattr(eh, "night_reads", lambda session, now: {})
     yield
     eh.note_clear()
-    fq.reset_for_tests()
 
 
 class YF:
@@ -49,54 +48,17 @@ def test_fewer_than_half_the_symbols_is_a_refusal():
         assert got is limited, good
 
 
-class Gone(YF):
-    """Every symbol asked for has its bars, except those named: an empty column each."""
-
-    def __init__(self, gone, end=NOW - timedelta(minutes=15)):
-        super().__init__(0, end)
-        self.gone, self.asked = set(gone), []
-
-    def download(self, syms, **kw):
-        self.asked.append((list(syms), kw.get("interval")))
-        idx = pd.date_range(self.end - timedelta(days=2), self.end, freq="5min")
-        out = {}
-        for s in syms:
-            c = pd.Series(float("nan") if s in self.gone else 100.0, index=idx)
-            out[s] = pd.DataFrame({"Close": c, "High": c + 1, "Low": c - 1})
-        return pd.concat(out, axis=1)
-
-
-TEN = [s for s in eh.FUTURES if s not in eh.CRYPTO]
-HOURS = {"at night": datetime(2026, 12, 31, 6, 5, tzinfo=timezone.utc), "before the open": datetime(2026, 12, 31, 13, 0, tzinfo=timezone.utc),
-         "in the session": datetime(2026, 12, 30, 16, 0, tzinfo=timezone.utc)}
-
-
-@pytest.mark.parametrize("when", HOURS)
-def test_yahoo_without_its_futures_is_no_refusal_and_the_rest_goes_on(monkeypatch, when):
-    """2026-12-31 from 0:05 ET: not one bar of any of the ten, everything else as always."""
-    monkeypatch.setattr(eh, "_etf_levels", {})
-    monkeypatch.setattr(eh, "_vix", {})
-    monkeypatch.setattr(eh, "_daily_cache", {"session": None, "frame": None, "fetched_at": None})
-    now = HOURS[when]
-    out = eh.fetch(now, Gone(TEN, end=now - timedelta(minutes=15)))
-    assert not eh.backoff_active(now + timedelta(minutes=1)) and not out.get("rate_limited")
-    rows = {r["symbol"]: r for r in out["rows"]}
-    assert rows["BTC-USD"]["last"] == 100.0 and rows["ES=F"]["last"] is None and rows["ES=F"]["reason"] == "the vendor returned no bars"
-    if when == "in the session":
-        assert eh.credit_now() is not None and eh.vix_now()["last"] == 100.0
-    else:
-        assert rows["SPY"]["bar_ts"] is not None and eh.etf_levels_for("SPY")["prior_rth_high"] == 101.0
-        assert (eh.vix_now() is not None) == (when == "before the open")
-
-
-@pytest.mark.parametrize("gone,refused", [
-    (TEN[:5], False), (TEN[:6], False), (TEN + ["SPY"], False), (TEN + ["SPY", "QQQ"], False), (TEN + ["SPY", "QQQ", "IWM"], True),
-    (TEN[:6] + ["SPY", "QQQ", "IWM"], True), (["SPY", "QQQ", "IWM", "DIA"], True), (TEN + ["BTC-USD", "SPY", "QQQ", "IWM", "DIA"], True)])
-def test_the_ten_futures_count_as_one_part_of_the_answer(gone, refused):
-    """At night six parts are asked for: the futures, bitcoin and the four funds."""
-    syms = list(eh.FUTURES) + eh.ETFS
-    assert eh._download(Gone(gone), syms)[1] is refused
-    assert eh._parts(None, syms) == (0, 6)
+def test_nothing_the_hub_asks_yahoo_for_is_a_cme_future():
+    """Yahoo closed those on 2026-12-29 (R-IV.1690): an answer without them would hold everything else back
+    as a refusal, as on the night of 12-31. Copper is one more that has no fund here."""
+    import re
+    from pathlib import Path
+    root, found = Path(eh.__file__).resolve().parents[1], []
+    for p in root.rglob("*.py"):
+        if "tests" not in p.relative_to(root).parts:
+            code = "\n".join(line.split("#")[0] for line in p.read_text(encoding="utf-8-sig").splitlines())
+            found += [(p.name, m) for m in re.findall(r"""["']([A-Z0-9]{1,4}=F)["']""", code)]
+    assert found == []
 
 
 def test_an_empty_answer_is_one_too_and_a_dead_line_is_not():
@@ -150,14 +112,14 @@ def test_a_quiet_sunday_evening_for_the_yen_does_not_hold_the_futures_back():
 
 
 def test_a_refused_daily_read_does_not_replace_the_held_one(monkeypatch):
-    monkeypatch.setattr(eh, "_etf_levels", {})
     monkeypatch.setattr(eh, "_daily_cache", {"session": None, "frame": "held", "fetched_at": None})
-    night = datetime(2026, 12, 24, 2, 0, tzinfo=timezone.utc)                         # 9 PM ET, the ETFs are read too
+    night = datetime(2026, 12, 24, 0, 0, tzinfo=timezone.utc)                         # 7 PM ET
 
     class Daily(YF):
         def download(self, syms, **kw):
             self.good = 1 if kw["interval"] == "1d" else 99
             return super().download(syms)
+    monkeypatch.setattr(eh, "_daily_close", lambda frame, sym, session: None)        # "held" is no frame
     eh.fetch(night, Daily(99, end=night - timedelta(minutes=15)))
     assert eh._daily_cache["frame"] == "held" and eh.backoff_active(night)
 

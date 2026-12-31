@@ -21,12 +21,12 @@ send it twice. A series' day turns where its moves start again from zero: at the
 for the yen at midnight in London, where Yahoo ends its currency day.
 
 THE WORDS. The name, the move, and where the S&P is: "10-YEAR +16 bp", "S&P -0.2%". No advice, no
-level, nothing of the book. An estimate (the yield at night, carried by the note future) says so.
+level, nothing of the book. An estimate (the yield at night, carried by a Treasury fund) says so.
 
 IT READS what the phone's Home already holds, and asks Yahoo for two things of its own: once a day a
 year of daily bars of five symbols, and every ten minutes, while currencies trade, dollar-yen's newest
 5-minute price (about 140 small requests a day). The hub's own currency row comes with the index strip,
-which stops with the stock market, and the yen's big days start in the night. Never while the futures
+which stops with the stock market, and the yen's big days start in the night. Never while the funds'
 loop is backing off from a rate limit, and a limit met here starts that same back-off.
 
 Display only: no table of a test, no signal, no kill switch.
@@ -46,7 +46,7 @@ ET = ZoneInfo("America/New_York")
 LONDON = ZoneInfo("Europe/London")
 UTC = timezone.utc
 
-TNX, YEN, OIL, HYG, IEI = "^TNX", "USDJPY=X", "CL=F", "HYG", "IEI"
+TNX, YEN, OIL, HYG, IEI = "^TNX", "USDJPY=X", "USO", "HYG", "IEI"      # oil by its fund (R-IV.1690)
 DOLLAR = "DX-Y.NYB"        # R-IV.1680: rides the yen's read, for the phone's tile outside the session
 SYMBOLS = (TNX, YEN, OIL, HYG, IEI)
 #: name -> (unit, the smallest limit it may have, the largest)
@@ -241,7 +241,7 @@ def fetch_yen(now: Optional[datetime] = None, yf=None) -> bool:
         import yfinance as yf
     # Five days, though only the newest bar is used: a one-day range is empty while a symbol's day turns
     # (^TNX on 2026-12-28 from about 8:00 ET), and an empty answer counts as a refusal and holds the
-    # futures' reads back (ext_hours._download).
+    # funds' reads back (ext_hours._download).
     frame, limited = ext_hours._download(yf, [YEN, DOLLAR], period="5d", interval="5m", prepost=True, auto_adjust=False,
                                          actions=False, group_by="ticker", progress=False, threads=True)
     if limited:

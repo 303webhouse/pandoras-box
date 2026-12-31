@@ -43,9 +43,7 @@ def _thin(xs: List[Any], n: int = SPARK_MAX) -> List[float]:
 
 
 def _fut(src, sym) -> Optional[dict]:
-    fut = src.get("futures") or {}
-    return next((r for r in (fut.get("futures") or []) + (fut.get("etfs") or [])
-                 if (r or {}).get("symbol") == sym), None)
+    return next((r for r in (src.get("futures") or {}).get("futures") or [] if (r or {}).get("symbol") == sym), None)
 
 
 def _session(src) -> str:
@@ -53,11 +51,12 @@ def _session(src) -> str:
     return ix.get("market_session") or ix.get("session") or "unknown"
 
 
-# ── FUTURES ──────────────────────────────────────────────────────────────────────────────────
+# ── MARKETS ──────────────────────────────────────────────────────────────────────────────────
 
-FUT_INDEX = (("ES", "ES=F"), ("NQ", "NQ=F"), ("RTY", "RTY=F"), ("YM", "YM=F"))
-FUT_OTHER = (("CL", "CL=F"), ("GC", "GC=F"), ("SI", "SI=F"), ("NG", "NG=F"), ("ZN", "ZN=F"),
-             ("BTC", "BTC-USD"), ("HG", "HG=F"))
+# R-IV.1690: the funds in the futures' places. The screen keeps its address ("futures"); the page calls it
+# MARKETS. A row names the market and carries the fund's own symbol and price.
+FUND_INDEX = ("SPY", "QQQ", "IWM", "DIA")
+FUND_OTHER = ("USO", "GLD", "SLV", "UNG", "IEF", "BTC-USD")
 
 
 def _bar_ts(r) -> Optional[datetime]:
@@ -79,23 +78,21 @@ def _fut_state(r, now: datetime) -> str:
 def futures_screen(src, now: datetime) -> Dict[str, Any]:
     fut = src.get("futures")
     if not isinstance(fut, dict):
-        return {"indexes": _nr("no futures read"), "others": _nr("no futures read")}
+        return {"indexes": _nr("no funds were read"), "others": _nr("no funds were read")}
     idx = []
-    for name, sym in FUT_INDEX:
+    for sym in FUND_INDEX:
         r = _fut(src, sym) or {}
         lv = r.get("levels") or {}
-        idx.append({"symbol": name, "state": _fut_state(r, now), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
+        idx.append({"symbol": sym, "state": _fut_state(r, now), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
                     "night_low": _f(lv.get("overnight_low")), "night_high": _f(lv.get("overnight_high")),
                     "y_low": _f(lv.get("prior_rth_low")), "y_high": _f(lv.get("prior_rth_high")),
                     "close": _f(r.get("base")), "as_of": r.get("bar_ts")})
     oth = []
-    for name, sym in FUT_OTHER:
+    for sym in FUND_OTHER:
         r = _fut(src, sym) or {}
-        oth.append({"symbol": name, "state": _fut_state(r, now), "last": _f(r.get("last")), "pct": _f(r.get("pct")),
-                    "spark": _thin(r.get("spark") or []), "as_of": r.get("bar_ts")})
-    late = [r.get("minutes_late") for r in (fut.get("futures") or []) if r.get("minutes_late") is not None]
-    return {"indexes": {"state": OK, "rows": idx}, "others": {"state": OK, "rows": oth},
-            "minutes_late": int(round(max(late))) if late else fut.get("data_delay_minutes")}
+        oth.append({"symbol": sym.replace("-USD", ""), "state": _fut_state(r, now), "last": _f(r.get("last")),
+                    "pct": _f(r.get("pct")), "spark": _thin(r.get("spark") or []), "as_of": r.get("bar_ts")})
+    return {"indexes": {"state": OK, "rows": idx}, "others": {"state": OK, "rows": oth}}
 
 
 # ── FLOW (tide only; movers and prints are build 35) ────────────────────────────────────────
@@ -391,12 +388,12 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
     try:
         session = ext_hours.base_session(now)
     except Exception:                                               # noqa: BLE001
-        return [_nr("the market calendar cannot name yesterday", symbol=s) for s in pl.FUT_OF]
+        return [_nr("the market calendar cannot name yesterday", symbol=s) for s in pl.NAMES]
     in_session = _session(src) == "regular"
     ix = src.get("index_strip") or {}
     ol = src.get("overnight") or {}
     rows = []
-    for sym, fsym in pl.FUT_OF.items():
+    for sym in pl.NAMES:
         live = None
         if in_session:
             r = next((x for x in ix.get("indices") or [] if x.get("symbol") == sym), None)
@@ -405,15 +402,15 @@ def levels_rows(src, now: datetime) -> List[Dict[str, Any]]:
             ln = next((x for x in ol.get("lines") or [] if x.get("symbol") == sym), None)
             if ln and ln.get("state") == OK:
                 live = _f(ln.get("last"))
-        fr = _fut(src, fsym)
+        fr = _fut(src, sym)
         row = pl.level_row(sym, now=now, session=session, in_session=in_session,
                            bars=(li.get("bars") or {}).get(sym) or [],
-                           etf_lv=ext_hours.etf_levels_for(sym),
+                           etf_lv=ext_hours.levels_for(sym),
                            events=(li.get("pythia") or {}).get(sym) or [],
-                           fut_row=fr, live_price=live)
+                           fund=fr, live_price=live)
         if row.get("state") == OK and live is None and row.get("now") is not None:
-            # "now" came from the future's percent, so it is only as current as that future: late
-            # or closed is said, with the bar's own time (the R-IV.1646(c)2 rule).
+            # "now" came from the funds' loop, so it is only as current as that row: late or closed
+            # is said, with the bar's own time (the R-IV.1646(c)2 rule).
             st = _fut_state(fr, now)
             if st != OK:
                 row.update(state=st, as_of=(fr or {}).get("bar_ts"))
@@ -610,8 +607,7 @@ def alarm_block(src, tiles, home_tape) -> Dict[str, Any]:
         b30 = ((((src.get("yields") or {}).get("intraday") or {}).get("tenors") or {}).get("30Y") or {})
     ch = _f(b30.get("change_bp"))
     return {"on": True, "side": "down" if (pct or 0) < 0 else "up",
-            "what": "ES" if t.get("symbol") == "ES=F" or (session != "regular" and not t.get("symbol"))
-                    else "S&P", "pct": pct,
+            "what": "S&P", "pct": pct,
             "usual_x": None if ud is None else round(abs(ud), 1),
             "curve": {"ratio": ratio, "word": None if ratio is None else ("STRESS" if ratio >= 1.0 else "CALM")},
             "sectors": {"word": "ONE TRADE" if same >= 10 else "MIXED", "same_way": same, "of": len(sec)},

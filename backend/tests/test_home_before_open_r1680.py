@@ -48,16 +48,16 @@ def yields(y, now, cl=CL, note=NOTE, regular=False):
 def test_when_yahoos_day_is_empty_the_last_bar_goes_on():
     yields(day_of_bars(at(15, 0, 24)), at(15, 30, 24), note=None)
     got = yields(EMPTY, at(8, 26))
-    assert (got["10Y"]["state"], got["10Y"]["approx"], got["10Y"]["pct"], got["10Y"]["change_bp"]) == ("ok", True, 4.513, -1.7)      # 4.53 less 1.7 bp
+    assert (got["10Y"]["state"], got["10Y"]["approx"], got["10Y"]["pct"], got["10Y"]["change_bp"]) == ("ok", True, 4.516, -1.4)      # 4.53 less 1.4 bp
     assert (got["30Y"]["state"], got["30Y"]["pct"], got["30Y"]["change_bp"]) == ("closed", 4.81, 1.0) and got["5Y"]["pct"] == 4.2
-    assert yields(EMPTY, at(8, 26), note=None)["10Y"]["state"] == "closed"                                                     # no future to carry it
+    assert yields(EMPTY, at(8, 26), note=None)["10Y"]["state"] == "closed"                                                     # no fund to carry it
     late = yields(EMPTY, at(10, 0), note=None, regular=True)["10Y"]
     assert late["state"] == "stale" and late["as_of"].startswith(THU)                                                         # a day whose bars come late
 
 
 def test_after_a_restart_the_newest_daily_close_goes_on():
     got = yields(EMPTY, at(8, 26))
-    assert got["10Y"]["approx"] and got["10Y"]["pct"] == 4.503                                                                 # 4.52 less 1.7 bp
+    assert got["10Y"]["approx"] and got["10Y"]["pct"] == 4.506                                                                 # 4.52 less 1.4 bp
     assert (got["30Y"]["state"], got["30Y"]["pct"], got["30Y"]["change_bp"]) == ("closed", 4.79, -1.0) and "5Y" not in got
     assert got["30Y"]["as_of"] == at(15, 0, 24).isoformat()
 

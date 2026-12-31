@@ -1,5 +1,5 @@
-"""R-IV.1614(c)1 -- build 25: the overnight line says NO READING when its route fails, and from
-21:00 ET the futures tile's ETF sub-line takes the overnight read for SPY, QQQ and IWM.
+"""R-IV.1614(c)1 -- build 25: the overnight line says NO READING when its route fails. (Its second half,
+the ETF sub-lines of the desktop's futures cells, went with the futures: R-IV.1690.)
 
 Run:  python tests/test_r1614_b25_overnight_no_reading.py
 
@@ -11,10 +11,8 @@ The browser clock is SET, never waited for.
    "Overnight line: NO READING · the stored reads could not be read", desktop and phone (card + Home).
 2. The route failing outright (500) in the overnight session: the same line with "the hub answered 500".
 3. The route failing in the REGULAR session: no line on either page (in session there is none).
-4. Desktop futures tile, overnight session: ES/NQ/RTY's sub-lines are the overnight read
-   ("SPY overnight -0.40% · 2:13 AM"), a failed read says NO READING, a stale one gives its age;
-   YM's DIA keeps Yahoo's 7:55 PM after-hours bar.
-5. Desktop futures tile, after-hours session: every sub-line is Yahoo's bar, as before.
+4. Desktop funds' cells (R-IV.1690), overnight session: one cell a fund, its own percent and the time of
+   its own price; no second reading under it. A fund that could not be read says UNAVAILABLE.
 """
 import json
 import os
@@ -68,20 +66,16 @@ ROUTE_ERROR = {'session': 'overnight', 'as_of': NIGHT.isoformat(), 'display_only
                'lines': [], 'closed_text': None, 'next_session': None,
                'error': 'the stored reads could not be read'}
 
-FUT = [('ES=F', 'SPY', 'S&P 500'), ('NQ=F', 'QQQ', 'Nasdaq 100'), ('RTY=F', 'IWM', 'Russell 2000'),
-       ('YM=F', 'DIA', 'Dow')]
+FUNDS = [('SPY', 'S&P 500', -0.4, '2026-12-10T07:08:00Z'), ('QQQ', 'Nasdaq 100', None, None),
+         ('IWM', 'Russell 2000', 1.0, '2026-12-10T06:47:00Z'), ('SLV', 'Silver', 0.1, '2026-12-10T00:55:00Z')]
 
 
-def futures(session):
-    bar = '2026-12-10T00:55:00Z'     # 19:55 ET Wed: Yahoo's last ETF bar of the evening
-    ext = 'after_hours'
-    return {'market_session': session, 'session': 'closed', 'data_delay_minutes': 10, 'data_age_seconds': 300,
-            'degraded': False, 'flatline': False, 'base_session_expected': '2026-12-09', 'stale_base': [],
-            'futures': [{'symbol': s, 'label': lab, 'pct': 0.25, 'last': 1000.0, 'base': 997.5,
-                         'base_session': '2026-12-09', 'bar_ts': '2026-12-10T07:10:00Z', 'leads': etf, 'spark': [1, 2, 3]}
-                        for s, etf, lab in FUT],
-            'etfs': [{'symbol': etf, 'pct': 0.1, 'last': 10.0, 'base': 9.99, 'ext_session': ext, 'bar_ts': bar}
-                     for _, etf, _ in FUT]}
+def funds(session):
+    return {'market_session': session, 'session': 'open', 'data_delay_minutes': 0, 'data_age_seconds': 300,
+            'degraded': False, 'flatline': False, 'base_session_expected': '2026-12-09', 'stale_base': [], 'etfs': [],
+            'futures': [{'symbol': s, 'kind': 'fund', 'label': lab, 'pct': pct, 'last': None if pct is None else 1000.0,
+                         'base': 997.5, 'base_session': '2026-12-09', 'bar_ts': bar, 'spark': [1, 2, 3],
+                         'reason': 'the vendor returned no bars' if pct is None else None} for s, lab, pct, bar in FUNDS]}
 
 
 STATE = {}
@@ -103,7 +97,7 @@ def route(r):
                   'incoherent': [], 'as_of': '2026-12-09T21:00:00Z', 'data_age_seconds': 600, 'degraded': False,
                   'flatline': False, 'market_session': s, 'session': 'open' if s == 'regular' else 'closed'})
     if '/api/stable/futures' in u:
-        return j(futures(s) if STATE.get('fut') else {'futures': [], 'etfs': [], 'market_session': s, 'session': 'closed'})
+        return j(funds(s) if STATE.get('fut') else {'futures': [], 'etfs': [], 'market_session': s, 'session': 'closed'})
     if '/api/layout' in u:
         return j({'layout': [], 'updated_at': None})
     return j({}, 404)
@@ -177,31 +171,17 @@ with sync_playwright() as p:
             check(tag + ': no page error', not errs, errs)
             ctx.close()
 
-    # 4: the futures tile's sub-lines in the overnight session
+    # 4: the funds' cells in the overnight session
     ctx, pg, errs = page(1280, 900, NIGHT, 'overnight', ol.payload(NIGHT, rows=rows_at(NIGHT, date(2026, 12, 9))), fut=True)
     s = {x['sym']: x for x in pg.evaluate(SUBS)}
-    check('overnight: four futures cells drawn', set(s) == {'ES', 'NQ', 'RTY', 'YM'}, s)
-    check('overnight: ES carries SPY\'s overnight read with its time',
-          re.match(r'^SPY overnight -0\.40% · 2:13 AM$', s.get('ES', {}).get('sub', '')), s.get('ES'))
-    check('overnight: NQ says QQQ has no overnight reading',
-          s.get('NQ', {}).get('sub') == 'QQQ overnight NO READING' and 'vendor' in s['NQ']['title'], s.get('NQ'))
-    check('overnight: RTY carries IWM\'s stale read with its age',
-          re.match(r'^IWM overnight \+1\.00% · 1:52 AM · 22 min old$', s.get('RTY', {}).get('sub', '')), s.get('RTY'))
-    check('overnight: YM keeps DIA\'s Yahoo after-hours bar',
-          s.get('YM', {}).get('sub') == 'DIA after +0.10% · 7:55 PM', s.get('YM'))
-    check('overnight: the tooltip names the regular close the read is measured from',
-          'regular close' in s.get('ES', {}).get('title', ''), s.get('ES'))
-    check('overnight futures: no page error', not errs, errs)
-    ctx.close()
-
-    # 5: after hours, Yahoo's bar for every sub-line, as before
-    ctx, pg, errs = page(1280, 900, AFTER, 'after_hours', ol.payload(AFTER, rows=rows_at(AFTER, date(2026, 12, 9))), fut=True)
-    s = {x['sym']: x for x in pg.evaluate(SUBS)}
-    check('after hours: every sub-line is Yahoo\'s bar',
-          [s.get(k, {}).get('sub') for k in ('ES', 'NQ', 'RTY', 'YM')]
-          == ['SPY after +0.10% · 7:55 PM', 'QQQ after +0.10% · 7:55 PM', 'IWM after +0.10% · 7:55 PM',
-              'DIA after +0.10% · 7:55 PM'], s)
-    check('after hours futures: no page error', not errs, errs)
+    check('overnight: one cell a fund', list(s) == ['SPY', 'QQQ', 'IWM', 'SLV'], s)
+    check('overnight: each says what it stands for and when its own price is from',
+          [s.get(k, {}).get('sub') for k in ('SPY', 'IWM', 'SLV')] == ['S&P 500 · 2:08 AM', 'Russell 2000 · 1:47 AM', 'Silver · 7:55 PM'], s)
+    check('overnight: a fund that could not be read says so and why',
+          s.get('QQQ', {}).get('sub') == 'Nasdaq 100'
+          and pg.evaluate("() => { const c = [...document.querySelectorAll('#indexStrip .fut-cell .ix-unavail')]; return c.map(x => [x.textContent, x.title]); }")
+          == [['UNAVAILABLE', 'the vendor returned no bars']], s)
+    check('overnight funds: no page error', not errs, errs)
     ctx.close()
     b.close()
 

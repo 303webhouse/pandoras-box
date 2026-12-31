@@ -93,6 +93,7 @@ def test_read_all_makes_one_tagged_call_per_name(monkeypatch):
         return 100.0, "2026-12-09"
 
     monkeypatch.setattr(ol, "regular_close", close)
+    monkeypatch.setitem(ol._night_only, "at", NOW - timedelta(minutes=5))       # the four of R-IV.1690 are not due
     rows = asyncio.run(ol.read_all(NOW, request=req))
     assert calls == [(f"/api/stock/{t}/stock-state", "overnight_line") for t in ("SPY", "QQQ", "IWM")]
     assert [r["pct"] for r in rows] == [1.0, 1.0, 1.0]
@@ -161,7 +162,7 @@ def test_the_strip_labels_overnight_bars_overnight(bar_et, want):
 
 
 def test_nothing_downstream_reads_the_line():
-    """#42: the rows are read by the API route only."""
+    """#42: the rows are read by the API route and, since R-IV.1690, by the funds' rows; both only show."""
     import pathlib
     root = pathlib.Path(__file__).resolve().parents[1]
     users = [p for p in root.rglob("*.py") if "tests" not in p.parts
@@ -169,5 +170,6 @@ def test_nothing_downstream_reads_the_line():
     assert sorted(p.relative_to(root).as_posix() for p in users) == [
         "api/stable.py", "integrations/uw_governor.py", "jobs/stable_jobs.py", "main.py", "stable_engine/db.py",
         # Build 30 (R-IV.1635(d)4): the phone's Home read calls the ROUTE handler
-        # (api.stable.get_overnight_line) for display; it reads no row itself.
-        "stable_engine/overnight_line.py", "stable_engine/phone_home.py"]
+        # (api.stable.get_overnight_line) for display; it reads no row itself. R-IV.1690: ext_hours puts
+        # the night's reads into the funds' rows, which are display only too.
+        "stable_engine/ext_hours.py", "stable_engine/overnight_line.py", "stable_engine/phone_home.py"]

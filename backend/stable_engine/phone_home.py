@@ -317,10 +317,8 @@ def _strip_row(ix: Optional[dict], sym: str) -> Optional[dict]:
 
 
 def _fut_row(fut: Optional[dict], sym: str) -> Optional[dict]:
-    for r in ((fut or {}).get("futures") or []) + ((fut or {}).get("etfs") or []):
-        if (r or {}).get("symbol") == sym:
-            return r
-    return None
+    """The row of a fund or of bitcoin in /api/stable/futures (R-IV.1690: funds in the futures' places)."""
+    return next((r for r in (fut or {}).get("futures") or [] if (r or {}).get("symbol") == sym), None)
 
 
 def _overnight_line(ol: Optional[dict], etf: str) -> Optional[dict]:
@@ -334,12 +332,12 @@ def _session_state(src: Optional[dict]) -> str:
     return (src or {}).get("market_session") or (src or {}).get("session") or "unknown"
 
 
-def _tile_from_future(name, row, fut, now, unit="", reason_missing=None) -> Dict[str, Any]:
+def _tile_from_row(name, row, fut, now, unit="", reason_missing=None) -> Dict[str, Any]:
     if not row:
-        return no_reading(reason_missing or "not in the futures read", name=name)
+        return no_reading(reason_missing or "not among the funds that were read", name=name)
     last, pct = _f(row.get("last")), _f(row.get("pct"))
     if last is None:
-        return no_reading(row.get("reason") or "no price in the futures read", name=name,
+        return no_reading(row.get("reason") or "no price among the funds that were read", name=name,
                           symbol=row.get("symbol"))
     late = (fut or {}).get("data_delay_minutes")
     from stable_engine import ext_hours
@@ -362,9 +360,10 @@ def _tile_from_future(name, row, fut, now, unit="", reason_missing=None) -> Dict
     return out
 
 
-def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str, Any]:
-    """In the regular session the ETF from the index strip; outside it the future, plus the
-    ETF's own live overnight price from build 23's overnight line."""
+def index_tile(name: str, etf: str, ix, fut, ol, now) -> Dict[str, Any]:
+    """The index by its fund, at every hour (R-IV.1690). In the regular session from the index strip;
+    outside it the overnight line's newest read, which is five minutes old at most, with the path since
+    the close from the funds' loop; without a current one, the loop's own row, late or closed as it is."""
     if _session_state(ix) == "regular":
         r = _strip_row(ix, etf)
         if not r or _f(r.get("value")) is None:
@@ -376,24 +375,14 @@ def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str,
                 "from": "the prior regular close %s" % (r.get("prior_close") or ""),
                 "spark": [], "spark_reason": "the index strip carries no intraday series",
                 "as_of": _iso(as_of), "minutes_late": age}
-    out = _tile_from_future(name, _fut_row(fut, fut_sym), fut, now)
-    ln = _overnight_line(ol, etf)
-    if out.get("state") in (STALE, NO_READING) and ln and ln.get("state") == OK and _f(ln.get("last")) is not None:
-        # R-IV.1646(c)3: the future is late, or its vendor has not one bar of it (2026-12-31), and the
-        # ETF's own overnight price is not, so the tile IS the ETF -- its symbol, price, percent and
-        # time, never the future's name on the ETF's price.
+    out = _tile_from_row(name, _fut_row(fut, etf), fut, now)
+    ln = _overnight_line(ol, etf) or {}
+    if ln.get("state") == OK and _f(ln.get("last")) is not None:
         return {"state": OK, "name": name, "symbol": etf, "last": _f(ln["last"]),
                 "pct": None if _f(ln.get("pct")) is None else round(_f(ln["pct"]), 3),
                 "from": "the %s close" % ln["base_date"] if ln.get("base_date") else "the last close",
-                "spark": [], "spark_reason": "the overnight line carries no intraday series",
-                "as_of": _iso(ln.get("price_at")), "minutes_late": _age_min(ln.get("price_at"), now),
-                "instead_of": fut_sym}
-    if ln:
-        out["etf_overnight"] = {k: ln.get(k) for k in ("symbol", "state", "last", "pct", "base",
-                                                       "session", "reason") if k in ln}
-    elif isinstance(ol, dict) and (ol.get("next_session") or {}).get("words"):
-        out["etf_overnight"] = {"symbol": etf, "state": CLOSED,
-                                "reason": ol["next_session"]["words"]}
+                "spark": out.get("spark") or [], "as_of": _iso(ln.get("price_at")),
+                "minutes_late": _age_min(ln.get("price_at"), now)}
     return out
 
 
@@ -489,7 +478,7 @@ def ten_year_tile(yc, err, now, live: Optional[dict] = None) -> Dict[str, Any]:
         return {"state": live["state"], "name": "10-year yield", "symbol": "^TNX",
                 "last": _f(live["pct"]), "unit": "%", "change_bp": _f(live.get("change_bp")),
                 "pct": None, "approx": bool(live.get("approx")),
-                "from": "the last yield, carried by the note future" if live.get("approx")
+                "from": "the last yield, carried by a Treasury fund" if live.get("approx")
                         else "the prior day's close",
                 "spark": spark(bars, key="pct"), "as_of": live.get("as_of"),
                 "minutes_late": _age_min(live.get("as_of"), now)}
@@ -637,20 +626,20 @@ def tiles(src: Dict[str, Any], errs: Dict[str, Optional[str]], now: datetime) ->
     ix, fut, ol = src.get("index_strip"), src.get("futures"), src.get("overnight")
     regular = _session_state(ix) == "regular"
     last = (credit_tile(src.get("credit"), now, src.get("sections")) if regular else
-            _tile_from_future("Bitcoin", _fut_row(fut, "BTC-USD"), fut, now,
-                              reason_missing="bitcoin is not in the futures read"))
+            _tile_from_row("Bitcoin", _fut_row(fut, "BTC-USD"), fut, now, reason_missing="bitcoin was not read"))
     out = [
-        index_tile("S&P", "SPY", "ES=F", ix, fut, ol, now),
-        index_tile("Nasdaq", "QQQ", "NQ=F", ix, fut, ol, now),
-        index_tile("Russell", "IWM", "RTY=F", ix, fut, ol, now),
+        index_tile("S&P", "SPY", ix, fut, ol, now),
+        index_tile("Nasdaq", "QQQ", ix, fut, ol, now),
+        index_tile("Russell", "IWM", ix, fut, ol, now),
         vix_tile(src.get("premium"), errs.get("premium"), now, src.get("vix_live"), regular),
         ten_year_tile(src.get("yields"), errs.get("yields"), now,
                       (src.get("live_yields") or {}).get("10Y")),
         dxy_tile(src.get("fx"), errs.get("fx"), now, (src.get("currencies") or {}).get("DXY"),
                  (src.get("usual") or {}).get("DXY")),
-        _tile_from_future("Crude", _fut_row(fut, "CL=F"), fut, now),
-        _tile_from_future("Gold", _fut_row(fut, "GC=F"), fut, now,
-                          reason_missing="gold is not in the futures read"),
+        # The fund's percent IS the reading; its price is its own, and the page never shows it as a barrel's
+        # or an ounce's (R-IV.1690).
+        _tile_from_row("Crude", _fut_row(fut, "USO"), fut, now),
+        _tile_from_row("Gold", _fut_row(fut, "GLD"), fut, now),
         last,
     ]
     return [attach_usual(t, src.get("iv"), src.get("usual")) for t in out]
@@ -1147,7 +1136,7 @@ def _live_yields(src: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     try:
         return pd_.live_yields(src.get("yields"), (src.get("daily") or {}).get("closes") or {}, now,
                                regular=_session_state(src.get("index_strip")) == "regular",
-                               note=_fut_row(src.get("futures"), pd_.ZN))
+                               note=_fut_row(src.get("futures"), pd_.NOTE))
     except Exception as exc:                                        # noqa: BLE001
         logger.warning("[phone_home] live yields failed: %s", type(exc).__name__)
         return {}

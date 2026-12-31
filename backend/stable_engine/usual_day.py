@@ -2,7 +2,7 @@
 
 Two rules, and every tile says which one it used:
 
-  options   SPY, QQQ, IWM (and ES, NQ, RTY, which are measured with their ETF's figure): what
+  options   SPY, QQQ, IWM: what
             options price for one day -- the stored 30-day at-the-money implied volatility
             (iv_snapshots.iv_30d, the newest session) divided by the square root of 252, in percent.
   history   VIX, the 10-year, the dollar, crude, gold, bitcoin and credit: the standard deviation
@@ -10,7 +10,7 @@ Two rules, and every tile says which one it used:
             for the rest; credit is HYG's total-return percent minus IEI's).
 
 The daily closes are fetched from Yahoo ONCE PER ET DAY, in one request for all eight symbols,
-and held in process memory. Nothing is fetched while build 31's futures loop is backing off from a
+and held in process memory. Nothing is fetched while the funds' loop (ext_hours) is backing off from a
 Yahoo rate limit (that back-off protects the nightly run and the registered shadow first), and a
 failed fetch is not retried for 30 minutes. A tile with no figure says why; nothing is guessed.
 """
@@ -32,8 +32,8 @@ HISTORY: Dict[str, Tuple[str, str]] = {
     "VIX": ("^VIX", "points"),
     "TNX": ("^TNX", "bp"),          # Yahoo's ^TNX is the yield in percent: a change x100 is bp
     "DXY": ("DX-Y.NYB", "pct"),
-    "CL": ("CL=F", "pct"),
-    "GC": ("GC=F", "pct"),
+    "CL": ("USO", "pct"),           # the funds the tiles are measured with (R-IV.1690)
+    "GC": ("GLD", "pct"),
     "BTC": ("BTC-USD", "pct"),
 }
 CREDIT = ("HYG", "IEI")

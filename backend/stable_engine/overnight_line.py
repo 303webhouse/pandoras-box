@@ -20,6 +20,11 @@ row per read there would overwrite itself. Same family, its own history table be
 
 STALE / FAILED. A price whose own time is more than 15 minutes old is served `stale` with its
 age (the page dims it). A read that produced no price is served `no_reading` with the reason.
+
+FOUR MORE FUNDS AT NIGHT (R-IV.1690). DIA, USO, GLD and IEF are read here too, in the overnight session
+alone (21:00-04:00 ET) and every ten minutes, under a tag of their own (`overnight_funds`, 168 calls a
+night): Yahoo has bars of them from 4:00 to 20:00 and none at night, and its futures are gone. They are
+stored beside the three and never drawn on this line; ext_hours puts them into its rows (reads_since).
 """
 from __future__ import annotations
 
@@ -35,6 +40,10 @@ logger = logging.getLogger(__name__)
 NAMES = ("SPY", "QQQ", "IWM")
 CALLER = "overnight_line"
 READ_EVERY_SECONDS = 300
+NIGHT_ONLY = ("DIA", "USO", "GLD", "IEF")
+NIGHT_NAMES = NAMES + NIGHT_ONLY
+NIGHT_ONLY_CALLER = "overnight_funds"
+NIGHT_ONLY_EVERY = timedelta(minutes=9)      # every second read of the five-minute loop
 STALE_AFTER_SECONDS = 15 * 60
 LIVE_SESSIONS = (PRE_MARKET, AFTER_HOURS, OVERNIGHT)
 
@@ -121,6 +130,18 @@ def _ts(v) -> Optional[datetime]:
 
 
 _CLOSES: Dict[tuple, tuple] = {}
+_night_only: Dict[str, Optional[datetime]] = {"at": None}
+
+
+def names_now(now: datetime) -> List[tuple]:
+    """[(name, caller tag)] of this read. The four more funds join in the overnight session, when their
+    last read is ten minutes old."""
+    out = [(t, CALLER) for t in NAMES]
+    at = _night_only["at"]
+    if sessions.session_at(now) == OVERNIGHT and (at is None or now - at >= NIGHT_ONLY_EVERY):
+        _night_only["at"] = now
+        out += [(t, NIGHT_ONLY_CALLER) for t in NIGHT_ONLY]
+    return out
 
 
 async def regular_close(tkr: str, now: datetime) -> tuple:
@@ -175,9 +196,9 @@ async def read_all(now: datetime, request: Optional[Callable[..., Awaitable[Any]
     if request is None:
         from integrations.uw_api import _uw_request as request
     rows = []
-    for tkr in NAMES:
+    for tkr, caller in names_now(now):
         try:
-            resp = await request(f"/api/stock/{tkr}/stock-state", caller=CALLER)
+            resp = await request(f"/api/stock/{tkr}/stock-state", caller=caller)
         except Exception as exc:  # noqa: BLE001 -- a failed read is a row that says so
             resp = None
             logger.warning("[overnight_line] %s read failed: %s", tkr, type(exc).__name__)
@@ -222,6 +243,24 @@ def latest_rows() -> List[Dict[str, Any]]:
                 (list(NAMES),),
             )
             return [dict(r) for r in cur.fetchall()]
+
+
+def reads_since(start: datetime) -> Dict[str, List[tuple]]:
+    """{fund: [(read_at, traded_at, price)]} of every read since `start`, oldest first (R-IV.1690)."""
+    from . import db
+
+    out: Dict[str, List[tuple]] = {}
+    with db.connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT symbol, read_at, last_trade_at, last FROM stable_ext_quote_reads
+                    WHERE symbol = ANY(%s) AND read_at >= %s AND last IS NOT NULL AND last_trade_at >= %s
+                    ORDER BY symbol, read_at""",
+                (list(NIGHT_NAMES), start, start),
+            )
+            for sym, read_at, traded_at, last in cur.fetchall():
+                out.setdefault(sym, []).append((read_at, traded_at, float(last)))
+    return out
 
 
 # ------------------------------------------------------------------ what the pages draw

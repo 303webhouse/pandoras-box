@@ -141,11 +141,9 @@ def test_credit_adds_back_hyg_dividend_on_its_ex_day():
     assert cr["pct"] == pytest.approx(0.0)
 
 
-def test_credit_rides_the_one_futures_request_in_the_regular_session(monkeypatch):
-    monkeypatch.setattr(ext_hours, "include_etfs", lambda now: False)
+def test_credit_rides_the_one_request_in_the_regular_session():
     plan = ext_hours.request_plan(datetime(2026, 12, 23, 16, 5, tzinfo=timezone.utc))
-    assert "HYG" in plan["intraday"] and "IEI" in plan["intraday"] and plan["daily"] == []
-    monkeypatch.setattr(ext_hours, "include_etfs", lambda now: True)
+    assert "HYG" in plan["intraday"] and "IEI" in plan["intraday"] and "HYG" not in plan["daily"]
     plan = ext_hours.request_plan(datetime(2026, 12, 23, 23, 5, tzinfo=timezone.utc))
     assert "HYG" not in plan["intraday"]
 

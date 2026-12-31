@@ -375,7 +375,7 @@ def _weekend_crypto_work() -> dict:
 
 
 async def run_weekend_crypto() -> dict:
-    """R-IV.1649(c)1: bitcoin alone while the futures loop rests, one request."""
+    """R-IV.1649(c)1: bitcoin alone while nothing else trades, one request."""
     return await asyncio.to_thread(_weekend_crypto_work)
 
 
@@ -389,17 +389,15 @@ async def run_world_indexes() -> dict:
     return res
 
 
-# Futures, metals, energy, bitcoin and pre/after-hours ETFs (stable_engine/ext_hours.py), zero UW.
-# R-IV.1635(e): it reads in EVERY session now, the regular one included (in the weekend window it
-# reads bitcoin alone, one request, R-IV.1649(c)1), on its OWN clock of EXT_HOURS_REFRESH_SECONDS. 360 s, not the old 300 s, is what
-# keeps Yahoo's hourly count at or under what this loop sent before: per read it sends ONE
-# yf.download of 15 symbols (11 in the regular session, when the ETFs are left out), and yfinance
-# makes one chart request per symbol inside that call. Before: 2 calls of 10 + 4 symbols every
-# 300 s = 12 x 14 = 168 symbol requests (24 calls) an hour. After: at most 10 reads an hour =
-# 10 x 15 = 150, plus the ETFs' daily frame only when due (at most 2 x 4 = 8) = 158 (12 calls);
-# 10 x 11 = 110 (10 calls) in the regular session. On a rate-limit answer this loop backs off
-# (ext_hours.note_rate_limit) -- the futures read AND the world indexes beside it -- so the
-# nightly run and the registered shadow keep the vendor.
+# Nine funds and bitcoin (stable_engine/ext_hours.py), zero UW. R-IV.1635(e): it reads in EVERY
+# session, the regular one included (while nothing trades it reads bitcoin alone, one request,
+# R-IV.1649(c)1), on its OWN clock of EXT_HOURS_REFRESH_SECONDS. Per read it sends ONE yf.download of
+# 11 symbols in the pre-market and the evening, 13 in the regular session (credit's two and the VIX)
+# and one or two at night, when Yahoo has no fund bars; yfinance makes one chart request per symbol
+# inside that call. At most 10 reads an hour = 130 requests, plus the funds' daily frame only when due
+# (at most 2 x 9 = 18). Before R-IV.1690, with ten futures: 150 an hour, day and night. On a rate-limit
+# answer this loop backs off (ext_hours.note_rate_limit) -- the funds' read AND the world indexes
+# beside it -- so the nightly run and the registered shadow keep the vendor.
 EXT_HOURS_REFRESH_SECONDS = 360
 # Build 27's world indexes keep their own 300 s check, unchanged.
 WORLD_INDEXES_REFRESH_SECONDS = 300
@@ -447,7 +445,7 @@ async def _ext_hours_tick(state: dict, now: datetime, mono: float) -> dict:
 
 
 async def stable_ext_hours_loop():
-    """Refresh futures, metals, energy and bitcoin every 6 min; at the weekend, bitcoin alone."""
+    """Refresh the funds and bitcoin every 6 min; while nothing else trades, bitcoin alone."""
     import time as _time
 
     await asyncio.sleep(90)  # let the DB pool settle after boot
@@ -461,7 +459,8 @@ async def stable_ext_hours_loop():
 
 
 # Build 23 (R-IV.1613(c)): the overnight line. One UW /stock-state read per name (SPY, QQQ,
-# IWM) every 5 minutes, ONLY in pre-market, after hours and overnight (THE calendar). Display only.
+# IWM) every 5 minutes, ONLY in pre-market, after hours and overnight (THE calendar), and overnight of
+# DIA, USO, GLD and IEF every ten (R-IV.1690). Display only.
 async def _overnight_tick() -> dict:
     """One read of the line, stored, then build 24's SPY rule over the same reads (no second
     vendor call), then SPY's volume record (R-IV.1655(a)): a row, never a push. Neither check can

@@ -68,10 +68,10 @@ def test_value_area_is_that_sessions_eod_snapshot_so_it_survives_the_bell():
     assert pl.value_area(ev, date(2026, 12, 21)) is None
 
 
-def test_the_night_bracket_is_carried_in_percent_never_points():
-    fut = {"base": 6000.0, "levels": {"overnight_low": 5940.0, "overnight_high": 6030.0, "overnight_mid": 5985.0}}
-    br = pl.night_bracket(700.0, fut)
-    assert br == {"on_low": 693.0, "on_high": 703.5, "on_mid": 698.25}
+def test_the_night_bracket_is_the_funds_own():
+    fund = {"base": 700.0, "levels": {"overnight_low": 693.004, "overnight_high": 703.5, "overnight_mid": 698.252}}
+    assert pl.night_bracket(fund) == {"on_low": 693.0, "on_high": 703.5, "on_mid": 698.25}
+    assert set(pl.night_bracket({"base": 700.0, "levels": None}).values()) == set(pl.night_bracket(None).values()) == {None}
 
 
 # ── range used, first hour ──────────────────────────────────────────────────────────────────
@@ -221,12 +221,12 @@ def _sources():
         return x
 
     fut = {"futures": [
-        {"symbol": "ES=F", "last": 6010.0, "base": 6000.0, "pct": 0.167, "bar_ts": "2026-12-24T02:00:00+00:00",
-         "minutes_late": 10.2, "spark": [0.0, 0.1, 0.2],
-         "levels": {"overnight_low": 5990.0, "overnight_high": 6020.0, "overnight_mid": 6005.0,
-                    "prior_rth_low": 5950.0, "prior_rth_high": 6040.0}},
-        {"symbol": "GC=F", "last": 2400.0, "base": 2390.0, "pct": 0.418, "spark": list(range(100))},
-    ], "etfs": [], "data_delay_minutes": 10, "market_session": "closed"}
+        {"symbol": "SPY", "last": 735.23, "base": 734.0, "pct": 0.167, "bar_ts": "2026-12-24T02:00:00+00:00",
+         "minutes_late": 5.2, "spark": [0.0, 0.1, 0.2],
+         "levels": {"overnight_low": 732.8, "overnight_high": 736.4, "overnight_mid": 734.6,
+                    "prior_rth_low": 727.0, "prior_rth_high": 737.0}},
+        {"symbol": "GLD", "last": 401.7, "base": 400.0, "pct": 0.418, "spark": list(range(100))},
+    ], "etfs": [], "data_delay_minutes": 0, "market_session": "closed"}
     src = {
         "index_strip": {"market_session": "closed", "indices": [], "last_close_date": "2026-12-23"},
         "futures": fut, "overnight": {"lines": []}, "fx": {"fx": [{"symbol": "USDJPY", "level": 150.0,
@@ -259,8 +259,8 @@ def test_build_serves_the_screens_and_home_additions():
     assert "r2" not in payload["source_errors"], payload["source_errors"]
     om = payload["open_map"]
     assert om["state"] == "ok" and om["y_date"] == "2026-12-23"
-    assert om["now"] == pytest.approx(round(734.0 * 1.00167, 2))       # ES's percent carried to SPY
-    assert om["word"] == "ABOVE VALUE" and om["on_low"] == pytest.approx(round(734.0 * 5990 / 6000, 2))
+    assert om["now"] == 735.23                                         # the loop's own price of SPY
+    assert om["word"] == "ABOVE VALUE" and om["on_low"] == 732.8
     assert payload["world"]["rows"][0] == {"name": "NIKKEI", "city": "Tokyo", "pct": 0.5, "open": True, "state": "ok"}
     assert payload["alarm"] == {"on": False}
     assert payload["tape"]["breadth"]["d20"] == 70.0
@@ -270,9 +270,9 @@ def test_build_serves_the_screens_and_home_additions():
         import json
         assert len(json.dumps(s)) < 20_000, name
     fut = ph.screen("futures", now)
-    es = fut["indexes"]["rows"][0]
-    assert es["symbol"] == "ES" and es["y_high"] == 6040.0 and es["night_low"] == 5990.0
-    gold = next(r for r in fut["others"]["rows"] if r["symbol"] == "GC")
+    spy = fut["indexes"]["rows"][0]
+    assert spy["symbol"] == "SPY" and spy["y_high"] == 737.0 and spy["night_low"] == 732.8
+    gold = next(r for r in fut["others"]["rows"] if r["symbol"] == "GLD")
     assert len(gold["spark"]) == 40
     assert ph.screen("rates", now)["credit"]["bp"] == 347.0
     assert ph.screen("rates", now)["s2s10"]["word"] == "flat"

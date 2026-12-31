@@ -1,9 +1,9 @@
 """R-IV.1649(c)1 and 3: bitcoin stays live at the weekend, and IWM's premium row is left out while
 its index has no value.
 
-Bitcoin never closes, but the futures loop rests from Friday 20:05 to Sunday 17:55 ET, so its tile
-read late all weekend. In those hours it is now read ALONE: one request on the same 360 s clock.
-Nothing else in the rest hours changes. Every number here is made up; no test reaches Yahoo.
+Bitcoin never closes, but the loop rests while nothing else trades (from Friday 20:10 to Sunday 21:00
+ET, since R-IV.1690), so its tile read late all weekend. In those hours it is read ALONE: one request on
+the same 360 s clock. Nothing else in the rest hours changes. Every number here is made up; no test reaches Yahoo.
 """
 
 import asyncio
@@ -19,7 +19,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from stable_engine import ext_hours as eh  # noqa: E402
-from stable_engine import futures_quote as fq  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 
@@ -56,10 +55,9 @@ class FakeYF:
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    fq.reset_for_tests()
-    monkeypatch.setattr(fq, "latest", lambda symbol: pytest.fail("a header was read"))
-    held = {"ES=F": {"overnight_high": 5.0}}
-    monkeypatch.setattr(eh, "_levels", dict(held))
+    monkeypatch.setattr(eh, "night_reads", lambda *a: pytest.fail("the night's reads were asked for"))
+    monkeypatch.setattr(eh, "_levels", {"SPY": {"overnight_high": 5.0}})
+    monkeypatch.setattr(eh, "_held", {"session": "x", "read_at": "y", "bars": {"SPY": "kept"}})
     monkeypatch.setattr(eh, "_levels_at", et(2026, 12, 18, 20, 0))
     monkeypatch.setattr(eh, "_credit", {"state": "ok"})
     monkeypatch.setattr(eh, "_daily_cache", {"session": None, "frame": None, "fetched_at": None})
@@ -85,15 +83,15 @@ def test_bitcoin_alone_in_one_request(flat):
 
 def test_nothing_else_the_module_holds_is_touched():
     eh.fetch_crypto(now=SATURDAY, yf=FakeYF(frame()))
-    assert eh._levels == {"ES=F": {"overnight_high": 5.0}} and eh._levels_at == et(2026, 12, 18, 20, 0)
+    assert eh._levels == {"SPY": {"overnight_high": 5.0}} and eh._levels_at == et(2026, 12, 18, 20, 0)
     assert eh._credit == {"state": "ok"} and eh._daily_cache["fetched_at"] is None
-    assert fq._held["on"] is False and fq._held["tried"] is None
+    assert eh._held == {"session": "x", "read_at": "y", "bars": {"SPY": "kept"}}
 
 
-def test_the_row_is_current_on_a_saturday_and_the_futures_are_closed():
+def test_the_row_is_current_on_a_saturday_and_the_funds_are_closed():
     r = eh.fetch_crypto(now=SATURDAY, yf=FakeYF(frame()))["rows"][0]
     assert eh.row_state("BTC-USD", r["bar_ts"], SATURDAY) == "ok"
-    assert eh.row_state("ES=F", et(2026, 12, 18, 16, 55).astimezone(timezone.utc), SATURDAY) == "closed"
+    assert eh.row_state("SPY", et(2026, 12, 18, 19, 55).astimezone(timezone.utc), SATURDAY) == "closed"
 
 
 def test_a_rate_limit_backs_the_loop_off_and_an_empty_answer_stores_nothing():
@@ -133,8 +131,8 @@ def test_the_loop_reads_bitcoin_at_the_weekend_and_everything_in_the_week(monkey
 
 
 def test_the_rest_hours_edges():
-    for t, everything in ((et(2026, 12, 18, 20, 4), True), (et(2026, 12, 18, 20, 5), False),
-                          (et(2026, 12, 20, 17, 54), False), (et(2026, 12, 20, 17, 55), True)):
+    for t, everything in ((et(2026, 12, 18, 20, 9), True), (et(2026, 12, 18, 20, 10), False),
+                          (et(2026, 12, 20, 20, 59), False), (et(2026, 12, 20, 21, 0), True)):
         assert eh.should_fetch(t) is everything, t
 
 

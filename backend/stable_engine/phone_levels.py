@@ -5,10 +5,9 @@ Pure functions over reads that already exist; display only. Nothing here calls a
 
 YESTERDAY is ext_hours.base_session(now): in the session and before it, the previous session; from
 the close on, the session that just ended. Its high, low and close come from regime_daily_bars when
-that day is stored, else from the ETF's own 5-minute bars held by the futures loop. PYTHIA's value
+that day is stored, else from the fund's own 5-minute bars held by the loop of ext_hours. PYTHIA's value
 area is the eod_snapshot for that same session, so it stays good all day (it used to drop at the
-9:30 bell). The night's bracket is the future's night range carried to the ETF IN PERCENT
-(ES -> SPY, NQ -> QQQ, RTY -> IWM), never in points.
+9:30 bell). The night's bracket is the fund's own range since the close (R-IV.1690; the future's until then).
 """
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
-FUT_OF = {"SPY": "ES=F", "QQQ": "NQ=F", "IWM": "RTY=F"}
+NAMES = ("SPY", "QQQ", "IWM")
 FIRST_HOUR_ENDS = dtime(10, 30)
 ATR_N = 14
 NEXT_N = 10
@@ -131,15 +130,11 @@ def value_days(events: Sequence[dict], session: date, n: int = VALUE_DAYS) -> Li
     return out if sum(1 for r in out if r["val"] is not None) >= 2 else []
 
 
-def night_bracket(close: Optional[float], fut_row: Optional[dict]) -> Dict[str, Optional[float]]:
-    """The future's night high and low, carried to the ETF by percent from the same base close."""
-    lv = (fut_row or {}).get("levels") or {}
-    base, c = _f((fut_row or {}).get("base")), _f(close)
-    if not base or c is None:
-        return {"on_low": None, "on_high": None, "on_mid": None}
-    conv = lambda x: None if _f(x) is None else round(c * _f(x) / base, 2)   # noqa: E731
-    return {"on_low": conv(lv.get("overnight_low")), "on_high": conv(lv.get("overnight_high")),
-            "on_mid": conv(lv.get("overnight_mid"))}
+def night_bracket(fund: Optional[dict]) -> Dict[str, Optional[float]]:
+    """The fund's own high and low since the close, and halfway between."""
+    lv = (fund or {}).get("levels") or {}
+    return {k: _r(_f(lv.get(v))) for k, v in (("on_low", "overnight_low"), ("on_high", "overnight_high"),
+                                              ("on_mid", "overnight_mid"))}
 
 
 # ── range used and the first hour ────────────────────────────────────────────────────────────
@@ -156,11 +151,11 @@ def atr_pct(bars: Sequence[dict], n: int = ATR_N) -> Optional[float]:
     return sum(trs) / len(trs) if len(trs) == n else None
 
 
-def range_used_pct(fut_row: Optional[dict], atr: Optional[float]) -> Optional[int]:
+def range_used_pct(fund: Optional[dict], atr: Optional[float]) -> Optional[int]:
     """Today's high to low so far, counting the prior close, as a share of a normal day (the 14-day
-    ATR). Measured on the future's regular-hours bars in percent of its base close."""
-    lv = (fut_row or {}).get("levels") or {}
-    hi, lo, base = _f(lv.get("today_rth_high")), _f(lv.get("today_rth_low")), _f((fut_row or {}).get("base"))
+    ATR). Measured on the fund's regular-hours bars in percent of its base close."""
+    lv = (fund or {}).get("levels") or {}
+    hi, lo, base = _f(lv.get("today_rth_high")), _f(lv.get("today_rth_low")), _f((fund or {}).get("base"))
     if hi is None or lo is None or not base or not atr:
         return None
     tr = (max(hi, base) - min(lo, base)) / base * 100.0
@@ -183,16 +178,16 @@ def first_hour(events: Sequence[dict], now: datetime) -> Optional[str]:
 # ── one row ──────────────────────────────────────────────────────────────────────────────────
 
 def level_row(symbol: str, *, now: datetime, session: date, in_session: bool, bars, etf_lv,
-              events, fut_row, live_price: Optional[float]) -> Dict[str, Any]:
+              events, fund, live_price: Optional[float]) -> Dict[str, Any]:
     y = yesterday_bar(session, bars, etf_lv)
     if y is None:
         return {"symbol": symbol, "state": "no_reading",
                 "reason": "no stored high and low for the %s session" % session}
     va = value_area(events, session) or {}
-    br = night_bracket(y["close"], fut_row)
+    br = night_bracket(fund)
     price = _f(live_price)
-    if price is None and _f((fut_row or {}).get("pct")) is not None and y["close"] is not None:
-        price = round(y["close"] * (1 + _f(fut_row["pct"]) / 100.0), 2)
+    if price is None and _f((fund or {}).get("pct")) is not None:
+        price = _f(fund.get("last"))
     return {"symbol": symbol, "state": "ok", "word": where_word(price, y["low"], y["high"],
                                                                 va.get("val"), va.get("vah")),
             "now": _r(price), "y_low": y["low"], "y_high": y["high"], "close": y["close"],
@@ -202,7 +197,7 @@ def level_row(symbol: str, *, now: datetime, session: date, in_session: bool, ba
             "on_low": None if in_session else br["on_low"],
             "on_high": None if in_session else br["on_high"],
             "on_mid": None if in_session else br["on_mid"],
-            "range_used_pct": range_used_pct(fut_row, atr_pct(bars)) if in_session else None,
+            "range_used_pct": range_used_pct(fund, atr_pct(bars)) if in_session else None,
             "first_hour": first_hour(events, now) if in_session else None,
             "as_of": now.isoformat()}
 

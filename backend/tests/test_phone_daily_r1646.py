@@ -22,6 +22,8 @@ NIGHT = datetime(2026, 12, 24, 3, 0, tzinfo=UTC)         # Wed 22:00 ET
 
 @pytest.fixture(autouse=True)
 def _clean():
+    from stable_engine import ext_hours
+    ext_hours.note_clear()                  # test_auth calls every open route; without a network one leaves the pause on
     ph.reset_for_tests()
     pd_.reset_for_tests()
     ps.reset_for_tests()
@@ -63,21 +65,21 @@ def test_the_change_never_uses_a_close_from_the_bars_own_day():
     assert y["change_bp"] == 3.0
 
 
-def test_at_night_the_note_future_carries_the_last_yield_and_says_it_is_an_estimate():
+def test_at_night_the_fund_carries_the_last_yield_and_says_it_is_an_estimate():
     b = {"last_pct": 5.03, "as_of": "2026-12-23T19:50:00+00:00"}
     note = {"pct": 0.10, "bar_ts": "2026-12-24T02:45:00+00:00", "base_session": "2026-12-23"}
     y = pd_.live_yield(b, TNX, NIGHT, regular=False, note=note)
     assert y["approx"] is True and y["state"] == "ok"
-    assert y["change_bp"] == -1.7 and y["pct"] == pytest.approx(5.013)      # the note up, the yield down
+    assert y["change_bp"] == -1.4 and y["pct"] == pytest.approx(5.016)      # the fund up, the yield down
     assert y["as_of"] == "2026-12-24T02:45:00+00:00"
 
 
-def test_a_note_measured_from_an_earlier_close_starts_from_that_days_yield():
-    # Wed morning before the index opens: the future is measured from Tuesday's close.
+def test_a_fund_measured_from_an_earlier_close_starts_from_that_days_yield():
+    # Wed morning before the index opens: the fund is measured from Monday's close.
     b = {"last_pct": 4.99, "as_of": "2026-12-22T19:50:00+00:00"}
     note = {"pct": -0.20, "bar_ts": "2026-12-23T12:40:00+00:00", "base_session": "2026-12-21"}
     y = pd_.live_yield(b, TNX, datetime(2026, 12, 23, 13, 0, tzinfo=UTC), regular=False, note=note)
-    assert y["pct"] == pytest.approx(4.95 + 0.034)
+    assert y["pct"] == pytest.approx(4.95 + 0.028)
 
 
 @pytest.mark.parametrize("note", [None, {"pct": 0.1, "bar_ts": "2026-12-24T00:55:00+00:00",

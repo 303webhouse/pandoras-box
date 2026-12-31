@@ -4,7 +4,7 @@ Yahoo daily download a day.
   10-YEAR (Home, RATES)  the LIVE yield (^TNX, the yield-curve box's own 15-minute bars) with its
             change since the prior close. FRED's daily series, which the tile used to show, is one
             or two sessions behind by nature; it is now only the fallback, and says so. Outside
-            the yield index's hours the 10-year note future carries the last yield forward: that
+            the yield index's hours a Treasury fund (IEF) carries the last yield forward: that
             figure is an estimate and is marked `approx`.
   SECTORS   each sector's 20-session return against SPY's (`vs_spy`), and WHO LEADS (`leads`),
             which is the regime card's own leadership_block on the same five ratios.
@@ -17,7 +17,7 @@ Everything here is display only. The arithmetic is pure and tested without a net
 closes are held in process memory, never stored.
 
 YAHOO LOAD. One yf.download of SYMBOLS (21) a day, from 06:30 ET, so it stays clear of the nightly
-run; at once when nothing is held (a restart); never while the futures loop is backing off from a
+run; at once when nothing is held (a restart); never while the funds' loop is backing off from a
 rate limit; and again at most every three hours while the newest settled session is still missing
 from Yahoo's daily bars (it was late on 11-19, 12-15 and 12-22).
 """
@@ -36,8 +36,9 @@ UTC = timezone.utc
 
 SECTORS = ("XLK", "XLF", "XLV", "XLY", "XLP", "XLE", "XLI", "XLB", "XLU", "XLRE", "XLC")
 LEADER_LEGS = ("SPY", "RSP", "IWM", "SMH", "CPER", "GLD")       # XLY and XLP are sectors already
-TNX, TYX, ZN, JPY = "^TNX", "^TYX", "ZN=F", "USDJPY=X"
-SYMBOLS: List[str] = list(LEADER_LEGS) + list(SECTORS) + [TNX, TYX, ZN, JPY]
+#: NOTE is the fund that carries the 10-year while its index sleeps (R-IV.1690; the note future until then).
+TNX, TYX, NOTE, JPY = "^TNX", "^TYX", "IEF", "USDJPY=X"
+SYMBOLS: List[str] = list(LEADER_LEGS) + list(SECTORS) + [TNX, TYX, NOTE, JPY]
 
 LOOKBACK = 20              # sessions, the regime card's own leadership window
 N_CHANGES = 60             # one ordinary day = the deviation of the last 60 daily changes
@@ -51,10 +52,10 @@ RETRY_LATE = timedelta(hours=3)
 #: long and the box holds it for 15 more.
 YIELD_FRESH = timedelta(minutes=60)
 YIELD_INDEX_SHUTS = dtime(15, 0)        # the CBOE yield indexes stop at 3 PM ET
-NOTE_FRESH = timedelta(minutes=35)      # the note future: a 5-minute bar, about 10 minutes late
-#: Basis points of 10-year yield for a 1% move in the note future. Measured from the last 60
-#: sessions; this value (a 0.06-point move per basis point) when they cannot be read.
-NOTE_BP_PER_PCT, NOTE_BP_RANGE = -17.0, (-25.0, -10.0)
+NOTE_FRESH = timedelta(minutes=35)      # the fund: read every ten minutes at night, and it need not trade in each
+#: Basis points of 10-year yield for a 1% move in the fund. Measured from the last 60 sessions; this
+#: value (it holds notes of 7 to 10 years, which lose about 7% a point) when they cannot be read.
+NOTE_BP_PER_PCT, NOTE_BP_RANGE = -14.0, (-20.0, -9.0)
 
 OK, STALE, CLOSED, NO_READING = "ok", "stale", "closed", "no_reading"
 Closes = Dict[str, List[Tuple[date, float]]]
@@ -248,10 +249,23 @@ def fred_moves(series: Dict[str, Sequence[Tuple[date, Optional[float]]]]) -> Dic
 
 # ── the live yields ─────────────────────────────────────────────────────────
 
-def note_bp_per_pct(tnx: Sequence[Tuple[date, float]], zn: Sequence[Tuple[date, float]]) -> float:
-    """How many basis points the 10-year yield has moved for a 1% move in the note future, from
+def fund_goes_ex(now: datetime) -> bool:
+    """Is this the trading day on which the fund usually pays, the first of a month but January? From the
+    evening before, its price is lower by the payout (about 0.3%) while Yahoo's close is not yet, and the
+    10-year would read 4 bp too high. The night's own trading date decides."""
+    from stable_engine import sessions
+    from stable_engine.market_calendar import previous_trading_day
+    try:
+        day = sessions.trade_date_of(now)
+        return day is not None and day.month != 1 and previous_trading_day(day).month != day.month
+    except Exception:                                               # noqa: BLE001
+        return False
+
+
+def note_bp_per_pct(tnx: Sequence[Tuple[date, float]], note: Sequence[Tuple[date, float]]) -> float:
+    """How many basis points the 10-year yield has moved for a 1% move in the fund, from
     the last 60 sessions both closed (least squares through zero); the fixed figure otherwise."""
-    a, b = dict(tnx or []), dict(zn or [])
+    a, b = dict(tnx or []), dict(note or [])
     days = sorted(set(a) & set(b))[-(N_CHANGES + 1):]
     if len(days) < N_CHANGES + 1:
         return NOTE_BP_PER_PCT
@@ -278,8 +292,8 @@ def live_yield(block: Optional[dict], daily: Sequence[Tuple[date, float]], now: 
     """{state, pct, change_bp, as_of, approx} for one Treasury yield index, or None with no bar.
 
     A bar from the last hour is the live yield; its change is since the prior day's close. With no
-    such bar, and only when `note` (the note future's row) is given and fresh, the yield at the
-    close the future is measured from is carried forward by the future's move: `approx`, and the
+    such bar, and only when `note` (the fund's row) is given and fresh, the yield at the
+    close the fund is measured from is carried forward by the fund's move: `approx`, and the
     change is since that close. Otherwise the last bar is a close: `closed`, or `stale` when the
     index should be trading (a regular session before 3 PM ET)."""
     last, at = _f((block or {}).get("last_pct")), _ts((block or {}).get("as_of"))
@@ -324,15 +338,17 @@ def yield_block(tenor: str, block: Dict[str, Any], daily: Sequence[Tuple[date, f
 
 def live_yields(yields: Optional[dict], cl: Closes, now: datetime, *, regular: bool,
                 note: Optional[dict] = None) -> Dict[str, Any]:
-    """{"5Y", "10Y", "30Y"} from the yield-curve box's intraday bars. Only the 10-year has a future
-    to carry it through the night."""
+    """{"5Y", "10Y", "30Y"} from the yield-curve box's intraday bars. Only the 10-year has a fund
+    to carry it through the night, and not on the day that fund pays."""
     ten = ((((yields or {}).get("intraday") or {}).get("tenors")) or {})
+    if note and fund_goes_ex(now):
+        note = None
     out: Dict[str, Any] = {}
     for tenor, sym in (("10Y", TNX), ("30Y", TYX), ("5Y", None)):
         rows = cl.get(sym) or [] if sym else []
         got = live_yield(yield_block(tenor, ten.get(tenor) or {}, rows), rows, now, regular=regular,
                          note=note if tenor == "10Y" else None,
-                         bp_per_pct=note_bp_per_pct(cl.get(TNX) or [], cl.get(ZN) or [])
+                         bp_per_pct=note_bp_per_pct(cl.get(TNX) or [], cl.get(NOTE) or [])
                          if tenor == "10Y" else NOTE_BP_PER_PCT)
         if got:
             out[tenor] = got

@@ -223,25 +223,23 @@ async def get_index_strip():
 
 @router.get("/futures")
 async def get_futures():
-    """Futures, metals, energy and bitcoin (all day, R-IV.1635(e)) + pre/after-hours ETF moves,
-    each measured from the close of `base_session` -- 4 PM ET, 1 PM ET on a half day; the words
-    are served as `base_label` / `base_close_words` (stable_engine/ext_hours.py).
-    ~10 minutes delayed: each row's `minutes_late` is that lateness as read (fetch time minus
-    the end of the newest bar). Bitcoin rides in `futures` with kind 'crypto'.
+    """Nine funds and bitcoin at every hour, each measured from the close of `base_session` -- 4 PM ET,
+    1 PM ET on a half day; the words are served as `base_label` / `base_close_words`
+    (stable_engine/ext_hours.py). The address is from when the rows were futures: Yahoo closed those on
+    2026-12-29 and the funds took their places (R-IV.1690). `kind` is 'fund' or 'crypto'; a fund's price
+    is its own and never the market's. `etfs` is empty and stays for old readers.
 
-    ES=F, NQ=F, RTY=F and YM=F also carry `levels`: the night's high, low and halfway point since
-    18:00 ET and the prior regular session's high and low (ext_hours.compute_levels states each
-    rule). They are not stored -- the table has no column for them -- so they come from the
-    loop's memory (`levels_source`) and are null until its first read after a restart.
+    SPY, QQQ, IWM and DIA also carry `levels`: the night's high, low and halfway point since the close
+    and the prior regular session's high and low (ext_hours.compute_levels states each rule). They are
+    not stored -- the table has no column for them -- so they come from the loop's memory
+    (`levels_source`) and are null until its first read after a restart.
 
     `market_session` is THE calendar's answer (sessions.session_at) for right now;
-    the Agora index strip flips to this read whenever it is not 'regular'. `session`
-    is the futures market's own open/closed (weekend, daily halt), which is what
-    this feed's health dot should grey on -- the equity session being closed is the
-    reason this feed exists, not a reason to call it quiet.
+    the Agora index strip flips to this read whenever it is not 'regular'. `session` is
+    open while anything but bitcoin trades: that is what this feed's health dot should grey on.
     """
     from stable_engine import ext_hours
-    from stable_engine.sessions import envelope_session_fields
+    from stable_engine.sessions import CLOSED, envelope_session_fields
 
     now = datetime.now(timezone.utc)
     market_session = envelope_session_fields(now)["market_session"]
@@ -259,7 +257,7 @@ async def get_futures():
     extra = {
         **base_words,
         "market_session": market_session,
-        "session": "open" if ext_hours.futures_open(now) else "closed",
+        "session": "closed" if market_session == CLOSED else "open",
         "data_delay_minutes": ext_hours.DATA_DELAY_MINUTES,
         "base_session_expected": expected_base,
         "levels_source": "computed by the loop from its 5-minute bars; held in memory, not stored",
@@ -271,7 +269,8 @@ async def get_futures():
             rows = await conn.fetch(
                 """SELECT symbol, kind, label, leads, last, base, pct, bar_ts, base_session,
                           ext_session, reason, spark, fetched_at
-                   FROM stable_ext_quotes"""
+                   FROM stable_ext_quotes WHERE symbol = ANY($1)""",
+                list(ext_hours.SHOWN),
             )
     except Exception as e:
         # Includes the table not existing yet (created by the job's first run).
@@ -279,7 +278,7 @@ async def get_futures():
         return _envelope(None, None, True, feed="ext_hours", futures=[], etfs=[], **extra)
 
     import json as _json
-    order = {s: i for i, s in enumerate(list(ext_hours.FUTURES) + ext_hours.ETFS)}
+    order = {s: i for i, s in enumerate(ext_hours.SHOWN)}
     out = []
     for r in sorted(rows, key=lambda r: order.get(r["symbol"], 99)):
         d = dict(r)
@@ -299,17 +298,13 @@ async def get_futures():
         if d["symbol"] in ext_hours.LEVEL_SYMBOLS:
             d["levels"] = ext_hours.levels_for(d["symbol"])
         out.append(d)
-    futures = [d for d in out if d["kind"] in ("future", "crypto")]
-    etfs = [d for d in out if d["kind"] == "etf"]
-    # The feed's age is its newest FUTURES bar -- the data's own time, not the fetch.
-    stamps = [r["bar_ts"] for r in rows if r["kind"] == "future" and r["bar_ts"]]
+    # The feed's age is its newest FUND's price -- the data's own time, not the fetch.
+    stamps = [r["bar_ts"] for r in rows if r["symbol"] in ext_hours.FUNDS and r["bar_ts"]]
     as_of = max(stamps) if stamps else None
-    # A symbol still waiting for its first post-close bar is not a failure.
-    unresolved = [d["symbol"] for d in futures
-                  if d["pct"] is None and not (d["reason"] or "").startswith(ext_hours.WAITING)]
-    stale_base = [d["symbol"] for d in futures if expected_base and d["base_session"] != expected_base]
-    return _envelope(as_of, "provisional", (not futures) or bool(unresolved), feed="ext_hours",
-                     futures=futures, etfs=etfs, unresolved=unresolved, stale_base=stale_base,
+    unresolved = [d["symbol"] for d in out if d["pct"] is None]
+    stale_base = [d["symbol"] for d in out if expected_base and d["base_session"] != expected_base]
+    return _envelope(as_of, "provisional", (not out) or bool(unresolved), feed="ext_hours",
+                     futures=out, etfs=[], unresolved=unresolved, stale_base=stale_base,
                      **extra)
 
 

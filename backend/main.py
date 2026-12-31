@@ -1369,7 +1369,7 @@ async def lifespan(app: FastAPI):
         )
         stable_engine_task = asyncio.create_task(stable_engine_loop())
         stable_strip_task = asyncio.create_task(stable_strip_loop())
-        stable_ext_hours_task = asyncio.create_task(stable_ext_hours_loop())  # overnight futures
+        stable_ext_hours_task = asyncio.create_task(stable_ext_hours_loop())  # funds and bitcoin at every hour
         stable_overnight_line_task = asyncio.create_task(stable_overnight_line_loop())  # build 23
         stable_movers_task = asyncio.create_task(stable_movers_loop())
         stable_tide_task = asyncio.create_task(stable_tide_warmer_loop())

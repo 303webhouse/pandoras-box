@@ -151,7 +151,8 @@ def test_no_sentence_outside_the_key():
 
 def test_the_key_covers_every_screen_and_ends_in_close():
     for name in ("home", "futures", "flow", "sectors", "rates", "vol", "levels", "next"):
-        assert re.search(r"\b%s: \{ title: 'HOW TO READ %s'" % (name, name.upper()), JS), name
+        title = {"futures": "MARKETS"}.get(name, name.upper())             # R-IV.1690: its address kept the old name
+        assert re.search(r"\b%s: \{ title: 'HOW TO READ %s'" % (name, title), JS), name
     assert ">CLOSE</button>" in JS
 
 

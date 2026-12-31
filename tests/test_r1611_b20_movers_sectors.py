@@ -1,5 +1,5 @@
 """R-IV.1611(e) -- build 20: Movers is not a fault because the market shut; Sectors name the close's
-date; the futures sub-line says when its bar is from.
+date; the funds' small line says when its price is from.
 
 Run:  python tests/test_r1611_b20_movers_sectors.py
 
@@ -68,11 +68,11 @@ def route(r):
     if '/api/stable/futures' in u:
         if STATE.get('nofut'):
             return j({'futures': [], 'etfs': [], 'market_session': f['market_session'], 'session': 'closed'})
-        return j({'futures': [{'symbol': 'ES=F', 'label': 'S&P 500', 'leads': 'SPY', 'last': 100.0, 'base': 99.5, 'pct': 0.5,
-                               'bar_ts': '2026-12-10T07:05:00Z', 'base_session': '2026-12-09', 'spark': []}],
-                  'etfs': [{'symbol': 'SPY', 'pct': 0.3, 'last': 100.3, 'base': 100.0, 'ext_session': 'after_hours',
-                            'bar_ts': '2026-12-10T00:55:00Z', 'base_session': '2026-12-09'}],
-                  'base_session_expected': '2026-12-09', 'data_delay_minutes': 10, 'as_of': '2026-12-10T07:10:00Z',
+        return j({'futures': [{'symbol': 'SPY', 'kind': 'fund', 'label': 'S&P 500', 'last': 100.0, 'base': 99.5, 'pct': 0.5,
+                               'bar_ts': '2026-12-10T07:05:00Z', 'base_session': '2026-12-09', 'spark': []},
+                              {'symbol': 'UNG', 'kind': 'fund', 'label': 'Natural gas', 'last': 10.03, 'base': 10.0, 'pct': 0.3,
+                               'bar_ts': '2026-12-10T00:55:00Z', 'base_session': '2026-12-09', 'spark': []}],
+                  'etfs': [], 'base_session_expected': '2026-12-09', 'data_delay_minutes': 0, 'as_of': '2026-12-10T07:10:00Z',
                   'data_age_seconds': 240, 'degraded': False, 'flatline': False,
                   'market_session': f['market_session'], 'session': 'open'})
     if '/api/layout' in u:
@@ -129,14 +129,17 @@ with sync_playwright() as p:
     leg = pg.evaluate("() => (document.querySelector('.sv-leg') || {}).textContent || ''")
     check('1280 night: the Sectors legend reads "bar = Wed 12/9 close vs SPY"', leg.startswith('bar = Wed 12/9 close vs SPY'), leg)
     sub = pg.evaluate("() => [...document.querySelectorAll('.fut-cell .ext')].map(e => e.textContent)")
-    check('1280 night: the futures sub-line says when its ETF bar is from', sub == ['SPY after +0.30% · 7:55 PM'], sub)
+    check('1280 night: each fund says when its price is from', sub == ['S&P 500 · 2:05 AM', 'Natural gas · 7:55 PM'], sub)
+    head = [pg.evaluate(T, 'indexTitle'), pg.evaluate(T, 'indexSub')]
+    check('1280 night: the bar is called Funds and says what it is measured from, with no delay',
+          head[0].startswith('Funds') and 'since' in head[1] and 'delayed' not in head[1], head)
     tip = pg.evaluate("() => (document.querySelector('.fut-cell') || {}).title || ''")
-    check('1280 night: the futures tooltip times its bars in ET', 'last bar 2:05 AM ET' in tip and 'bar of 7:55 PM ET' in tip, tip)
+    check('1280 night: the tooltip times its price in ET', 'last price 2:05 AM ET' in tip and tip.startswith('SPY, S&P 500'), tip)
     check('1280 night: no page error', not errs, errs)
     ctx.close()
 
     ctx, pg, errs = load(b, 1280, 900, NIGHT, when='night', nofut=True)
-    check('1280 night, no futures rows: the frozen strip says so in its header',
+    check('1280 night, no rows: the frozen strip says so in its header',
           pg.evaluate(T, 'indexSub') == 'regular session closed · Wed 12/9 close', pg.evaluate(T, 'indexSub'))
     ctx.close()
 

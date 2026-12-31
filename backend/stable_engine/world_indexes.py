@@ -8,8 +8,8 @@ on the phone's Market screen under the overnight lines:
 Each is measured from ITS OWN previous close, in its own exchange's session, never from a US
 close. DISPLAY ONLY (#42) while the alerts are off.
 
-SOURCE. Yahoo through yfinance, the library the futures strip uses: one batched 5-minute request
-for all five, on the futures loop (stable_jobs.stable_ext_hours_loop), ZERO UW calls. Yahoo's
+SOURCE. Yahoo through yfinance, the library the funds' rows use: one batched 5-minute request
+for all five, on the funds' loop (stable_jobs.stable_ext_hours_loop), ZERO UW calls. Yahoo's
 index bars arrive late; how late is MEASURED on every read (fetch time minus the end of the
 newest bar) and shown on the line, never assumed.
 

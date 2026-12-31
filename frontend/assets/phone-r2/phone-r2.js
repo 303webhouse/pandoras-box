@@ -26,7 +26,7 @@
   var TRACK2 = '#1b2947', NAVY = '#33466e';
 
   var SCREENS = ['home', 'futures', 'flow', 'sectors', 'rates', 'vol', 'levels', 'next'];
-  var PILLS = ['', 'FUTURES', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'LEVELS', 'NEXT'];
+  var PILLS = ['', 'MARKETS', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'LEVELS', 'NEXT'];
   var GO = { home: 0, futures: 1, flow: 2, sectors: 3, rates: 4, vol: 5, levels: 6, next: 7 };
 
   /* ── The ? key: the only sentences on the phone (KEY-WORDS.txt, Key.html) ───────────────── */
@@ -41,9 +41,9 @@
       { pic: 'flow', text: 'FLOW. Money into calls minus money into puts' },
       { pic: 'breadth', text: 'BREADTH. Share of stocks above those three averages' }
     ] },
-    futures: { title: 'HOW TO READ FUTURES', rows: [
-      { pic: 'night', text: 'Navy bar: the last session\u2019s regular-hours range. Teal: tonight\u2019s range. Thin line: the last close. Dot: now.', card: 'indexes' },
-      { pic: 'spark', text: 'Prices run about 10 minutes late.' }
+    futures: { title: 'HOW TO READ MARKETS', rows: [
+      { pic: 'night', text: 'Navy bar: the last session\u2019s regular-hours range. Teal: the range since the close. Thin line: the last close. Dot: now.', card: 'indexes' },
+      { pic: 'spark', text: 'A fund stands in for each market. Go by its percent; the price is the fund\u2019s own.' }
     ] },
     flow: { title: 'HOW TO READ FLOW', rows: [
       { pic: 'tide', text: 'TIDE. Money going into calls and into puts across the whole market. The number is calls minus puts.', card: 'tide' },
@@ -108,7 +108,7 @@
     if (v == null) return '\u2014';
     return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString('en-US') : v.toFixed(2);
   }
-  function price2(v) {      // the futures screen keeps two places up to 10,000
+  function price2(v) {      // MARKETS keeps two places up to 10,000
     if (v == null) return '\u2014';
     var dp = Math.abs(v) >= 10000 ? 0 : 2;
     return v.toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
@@ -308,7 +308,6 @@
   var TILE_KEYS = { 'S&P': 'spx', 'Nasdaq': 'ndx', 'Russell': 'rut', 'VIX': 'vix', '10-year yield': 'tnx',
     'Dollar index': 'dxy', 'Crude': 'oil', 'Gold': 'gold', 'Bitcoin': 'btc', 'Credit': 'credit' };
   var ETF_OF = { spx: 'SPY', ndx: 'QQQ', rut: 'IWM' };
-  var FUT_OF = { spx: 'ES', ndx: 'NQ', rut: 'RTY' };
   var LABEL = { vix: 'VIX', tnx: '10-YEAR', dxy: 'DOLLAR', oil: 'OIL', gold: 'GOLD', btc: 'BITCOIN', credit: 'CREDIT' };
   var TILE_GO = { vix: 'vol', tnx: 'rates', credit: 'rates', dxy: 'rates', oil: 'futures', gold: 'futures', btc: 'futures' };
 
@@ -326,9 +325,7 @@
   function tileHtml(k, t, home, alarmOn) {
     var regular = inSession(home);
     var isIndex = !!ETF_OF[k];
-    /* (b)12: outside the session the label is whatever the server priced, the future or its ETF. */
-    var sent = has(t) && t.symbol ? String(t.symbol).replace(/=F$/, '') : null;
-    var label = isIndex ? (regular ? ETF_OF[k] : sent || FUT_OF[k]) : LABEL[k];
+    var label = isIndex ? ETF_OF[k] : LABEL[k];
     var go = isIndex ? (regular ? 'levels' : 'futures') : TILE_GO[k];
     var right = isIndex ? squares(((home.trend || {}).rows || {})[ETF_OF[k]]) : '';
     var ud = has(t) ? num(t.ud) : null;
@@ -369,6 +366,11 @@
       } else if (k === 'tnx') {
         big = last == null ? '\u2014' : (t.approx ? '\u2248' : '') + last.toFixed(2) + '%';
         small = bpStr(num(t.change_bp));
+      } else if (k === 'oil' || k === 'gold') {
+        /* R-IV.1690: a fund stands in, and its price is not a barrel's or an ounce's: the percent is the
+           reading, and the small line says whose price it is. */
+        big = pct == null ? '\u2014' : signedPct(pct, 2);
+        small = esc(t.symbol || '') + ' ' + price(last);
       } else {
         big = price(last);
         small = pct != null ? smallPct(pct) : '';
@@ -580,7 +582,7 @@
     var down = a.side === 'down';
     var bg = down ? RED : LIME, ink = down ? '#1a0500' : '#061a00';
     var p = num(a.pct), x = num(a.usual_x);
-    var top = '<span class="r2-hd"><span class="r2-ab">' + (a.what === 'ES' ? 'ES' : 'S&amp;P') + ' ' + (p == null ? '' : signedPct(p, 1)) + '</span>'
+    var top = '<span class="r2-hd"><span class="r2-ab">' + 'S&amp;P' + ' ' + (p == null ? '' : signedPct(p, 1)) + '</span>'
       + '<span class="r2-ax">' + (x == null ? '' : x.toFixed(1) + '\u00d7 A NORMAL DAY') + '</span></span>';
     var ruler = '';
     if (down && p != null) {
@@ -660,16 +662,17 @@
   }
   function rowsOf(o) { return has(o) && Array.isArray(o.rows) ? o.rows.filter(has) : []; }
 
-  var FUT_NAMES = { ES: 'S&amp;P', NQ: 'Nasdaq', RTY: 'Russell', YM: 'Dow', CL: 'Oil', GC: 'Gold', SI: 'Silver',
-    NG: 'Nat gas', ZN: '10-yr note', BTC: 'Bitcoin', HG: 'Copper' };
+  /* R-IV.1690: each market by the fund that stands in for it. */
+  var MARKET_NAMES = { SPY: 'S&amp;P', QQQ: 'Nasdaq', IWM: 'Russell', DIA: 'Dow', USO: 'Oil', GLD: 'Gold', SLV: 'Silver',
+    UNG: 'Nat gas', IEF: '10-yr note', BTC: 'Bitcoin' };
   function futRow(r, mid) {
-    var sym = String(r.symbol || '').replace(/=F$/, '').replace(/-USD$/, '');
+    var sym = String(r.symbol || '');
     var p = num(r.pct), last = num(r.last);
     var bad = r.state === 'no_reading';
     var right = bad ? '<span class="r2-rn">\u2014</span><span class="r2-rs" style="color:' + AMBER + '">no reading</span>'
       : '<span class="r2-rn" style="color:' + (r.state === 'stale' ? GREY : WHITE) + '">' + (p == null ? '\u2014' : signedPct(p, 2)) + '</span>'
         + '<span class="r2-rs"' + (r.state === 'stale' ? ' style="color:' + AMBER + '">' + esc(lateTime(r.as_of)) : '>' + (shut(r) ? CLOSE : price2(last))) + '</span>';
-    return '<div class="r2-frow' + asleep(r) + '"><span class="r2-fname"><span>' + (FUT_NAMES[sym] || esc(sym)) + '</span><span class="m r2-fsym">' + esc(sym) + '</span></span>'
+    return '<div class="r2-frow' + asleep(r) + '"><span class="r2-fname"><span>' + (MARKET_NAMES[sym] || esc(sym)) + '</span><span class="m r2-fsym">' + esc(sym) + '</span></span>'
       + '<span class="r2-fmid">' + (bad ? '' : mid) + '</span><span class="r2-fval">' + right + '</span></div>';
   }
   function nightBar(r) {
@@ -1304,7 +1307,7 @@
       + '<span class="r2-age"><i class="r2-dot"></i><span class="r2-agew m"></span></span>'
       + '<button type="button" class="r2-q" data-r2-key aria-label="?"><span class="m">?</span></button>'
       + '</header>'
-      /* Home has no buttons. The row begins at FUTURES and stays put from there on (position: sticky), so the
+      /* Home has no buttons. The row begins at MARKETS and stays put from there on (position: sticky), so the
          browser itself brings it in from Home, together with the screen. */
       + '<div class="r2-main"><div class="r2-track">' + screens[0] + '<div class="r2-rest"><div class="r2-bar">' + pillsHtml() + '</div>' + screens.slice(1).join('') + '</div></div>'
       + '<span class="r2-dots" role="img">' + times(8, '<i></i>') + '</span><div class="r2-keybox" hidden></div></div>'

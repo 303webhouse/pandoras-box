@@ -126,7 +126,7 @@ with sync_playwright() as p:
     check('five columns, every part of the phone in one of them', pg.evaluate(COLUMNS) == [
         ['levels', 'next'], ['futures', 'rates'], ['flow', 'sectors', 'breadth', 'world'], ['vol', 'calendar'], ['book']], pg.evaluate(COLUMNS))
     strip = words(pg, '.r2w-strip')
-    check('the four calls and the nine tiles on top', all(x in strip for x in ('BIAS 63 TORO MINOR', 'REGIME DAY 4 UPTREND', 'CROWD 1 OF 2 BULLS CROWDED', 'PREMIUM 17.7 / 12.9 RICH', 'SPY +2.31%', 'GOLD 2,511'))
+    check('the four calls and the nine tiles on top', all(x in strip for x in ('BIAS 63 TORO MINOR', 'REGIME DAY 4 UPTREND', 'CROWD 1 OF 2 BULLS CROWDED', 'PREMIUM 17.7 / 12.9 RICH', 'SPY +2.31%', 'OIL +1.60% USO 78.12', 'GOLD +0.52% GLD 401.70'))
           and pg.evaluate("() => document.querySelectorAll('.r2w-strip .r2-call').length + '/' + document.querySelectorAll('.r2w-strip .r2-tile').length") == '4/9', strip)
     look = pg.evaluate(LOOK)
     check('nothing past its box, nothing under 11 px, no sideways scroll', look == {'past': [], 'tiny': [], 'wide': False}, look)
@@ -150,7 +150,7 @@ with sync_playwright() as p:
     # ── the key, the window's width ──
     pg.click('#r2 [data-r2-key]')
     k = words(pg, '.r2w-key')
-    check('the ? sheet has every screen\'s key and BOOK\'s', all(('HOW TO READ ' + x) in k for x in ('HOME', 'LEVELS', 'FUTURES', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'NEXT', 'BOOK')) and k.count('CLOSE') >= 1, k[:300])
+    check('the ? sheet has every screen\'s key and BOOK\'s', all(('HOW TO READ ' + x) in k for x in ('HOME', 'LEVELS', 'MARKETS', 'FLOW', 'SECTORS', 'RATES', 'VOL', 'NEXT', 'BOOK')) and k.count('CLOSE') >= 1, k[:300])
     pg.keyboard.press('Escape')
     check('Escape closes it', pg.evaluate("() => document.querySelector('.r2w-key').hidden"))
     for width, n in ((1440, 4), (1100, 3), (800, 2), (1920, 5)):

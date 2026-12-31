@@ -52,8 +52,8 @@ def answers():
             'tiles': [tile('spx', 'S&P', 'SPY', 612.4, 2.31, 2.4), tile('ndx', 'Nasdaq', 'QQQ', 531.8, -1.12, -0.9),
                       tile('rut', 'Russell', 'IWM', 233.1, 0.44, 0.4), tile('vix', 'VIX', '^VIX', 17.6, None, 0.5, change_pts=0.8, curve_ratio=0.9),
                       tile('tnx', '10-year yield', '^TNX', 4.44, None, -2.3, change_bp=-9.1), tile('credit', 'Credit', 'HYG', None, 0.14, 0.6, spread_bp=301),
-                      tile('oil', 'Crude', 'CL=F', 70.3, 1.6, 0.8), tile('dxy', 'Dollar index', 'DXY', 101.2, -0.31, -0.7),
-                      tile('gold', 'Gold', 'GC=F', 2511.0, 0.52, 0.5)],
+                      tile('oil', 'Crude', 'USO', 78.12, 1.6, 0.8), tile('dxy', 'Dollar index', 'DXY', 101.2, -0.31, -0.7),
+                      tile('gold', 'Gold', 'GLD', 401.7, 0.52, 0.5)],
             'tape': {'tide': {'state': 'ok', 'word': 'BULL FLOW', 'net': 143e6, 'as_of': AT},
                      'breadth': {'state': 'ok', 'd20': 74, 'd50': 58, 'd200': 33, 'date': '2026-12-15'},
                      'sectors': {'state': 'ok', 'spy': 0.6, 'beating': 5, 'of': 11, 'as_of': AT,
@@ -68,8 +68,8 @@ def answers():
         return dict({'symbol': s, 'state': 'ok', 'last': 100.0 + p, 'pct': p, 'night_low': 99.2, 'night_high': 101.4, 'y_low': 98.8, 'y_high': 101.9,
                      'close': 100.0, 'spark': [0, 0.2, 0.1, p], 'as_of': AT}, **kw)
     scr = {
-        'futures': dict(env, indexes={'state': 'ok', 'rows': [fut(s, p) for s, p in (('ES', 0.6), ('NQ', -0.7), ('RTY', 0.4), ('YM', 0.5))]},
-                        others={'state': 'ok', 'rows': [fut(s, p) for s, p in (('CL', 1.6), ('GC', 0.5), ('SI', -0.8), ('NG', 2.2), ('ZN', 0.1), ('BTC', -1.9))]}),
+        'futures': dict(env, indexes={'state': 'ok', 'rows': [fut(s, p) for s, p in (('SPY', 0.6), ('QQQ', -0.7), ('IWM', 0.4), ('DIA', 0.5))]},
+                        others={'state': 'ok', 'rows': [fut(s, p) for s, p in (('USO', 1.6), ('GLD', 0.5), ('SLV', -0.8), ('UNG', 2.2), ('IEF', 0.1), ('BTC', -1.9))]}),
         'flow': dict(env, tide={'state': 'ok', 'word': 'BULL FLOW', 'net': 143e6, 'calls': [0, 4e7, 9e7], 'puts': [0, -2e7, -5e7], 'as_of': AT}),
         'sectors': dict(env, today={'state': 'ok', 'spy': {'pct': 0.6}, 'as_of': AT, 'rows': [
             {'symbol': s, 'pct': round(1.7 - 0.31 * i, 2), 'vs_spy_20d': 'ahead' if i < 5 else 'behind'} for i, s in enumerate(
@@ -307,16 +307,15 @@ with sync_playwright() as p:
     check('(b)9 a two-line regime word leaves Home no taller than its screen', tall == 0, tall)
     ctx.close()
 
-    # (b)7 FAIR is white; (b)8 a big day still has shades; (b)10 no dots, no legend; (b)12 the tile names what was priced; (b)13 the key
+    # (b)7 FAIR is white; (b)8 a big day still has shades; (b)10 no dots, no legend; (b)12 the tile's name; (b)13 the key
     a = answers()
     a['screens']['vol']['premium']['word'] = 'PREMIUM FAIR'
     for i, r in enumerate(a['screens']['sectors']['today']['rows']):
         r.update(pct=round(-6.6 + 0.52 * i, 2), vs_spy_20d=None)
     a['home'].update(session='overnight')
-    a['home']['tiles'][1]['symbol'] = 'NQ=F'
     pg, ctx, errs = open_page(b, a)
     labels = [t.split(' ')[0] for t in text(pg, el('home') + ' .r2-tl')[:3]]
-    check('(b)12 outside the session an index tile is named for what the server priced', labels == ['SPY', 'NQ', 'IWM'], labels)
+    check('(b)12 an index tile has its fund\'s name at every hour (R-IV.1690)', labels == ['SPY', 'QQQ', 'IWM'], labels)
     swipe(pg, 'vol')
     word = pg.evaluate("(s) => { const n = document.querySelector(s); return [n.textContent, getComputedStyle(n).color]; }", el('vol') + ' .r2-big')
     check('(b)7 FAIR is white', word[0] == 'FAIR' and rgb(word[1]) == WHITE, word)
@@ -339,7 +338,7 @@ with sync_playwright() as p:
     swipe(pg, 'futures')
     got = pg.evaluate("(s) => [...document.querySelectorAll(s)].slice(0, 4).map(n => [n.querySelectorAll('.r2-nbar').length, n.innerText.replace(/\\s+/g, ' ')])", el('futures') + ' .r2-frow')
     check('R-IV.1650(d) with neither range an index row has no bar and keeps its name, change and price',
-          len(got) == 4 and got[1][0] == 0 and 'NQ' in got[1][1] and '0.70%' in got[1][1] and '99.30' in got[1][1], got)
+          len(got) == 4 and got[1][0] == 0 and 'QQQ' in got[1][1] and '0.70%' in got[1][1] and '99.30' in got[1][1], got)
     check('R-IV.1650(d) one range is enough for the bar', [x[0] for x in got] == [1, 0, 1, 1], got)
     check('R-IV.1650(d) no page error', not errs, errs)
     ctx.close()
@@ -406,6 +405,19 @@ with sync_playwright() as p:
     check('R-IV.1661 PREMIUM SELLING and its number: one line, apart, inside the card', box['lines'] < 34 and box['apart'] >= 4 and box['inside'] >= 8, box)
     ctx.close()
 
+    # R-IV.1690: a fund stands in for oil and gold: its percent is the reading, its price is said to be its own
+    pg, ctx, errs = open_page(b, answers())
+    tiles = [' '.join(x.split()) for x in text(pg, '#r2 .r2-tile')]
+    oil, gold = [next((x for x in tiles if x.startswith(n)), '') for n in ('OIL', 'GOLD')]
+    check('R-IV.1690 oil and gold show the percent, and the price under the fund\'s name',
+          oil == 'OIL +1.60% USO 78.12' and gold == 'GOLD +0.52% GLD 401.70', (oil, gold))
+    swipe(pg, 'futures')
+    names = [' '.join(x.split())[:14] for x in text(pg, el('futures') + ' .r2-fname')]
+    check('R-IV.1690 the screen is MARKETS and names each market beside its fund',
+          names[:2] == ['S&P SPY', 'Nasdaq QQQ'] and 'Oil USO' in names and '10-yr note IEF' in names and 'Bitcoin BTC' in names, names)
+    check('R-IV.1690 no page error', not errs, errs)
+    ctx.close()
+
     # a small line needs eight points; two points all draw the same rise
     a = answers()
     rows = a['screens']['futures']['others']['rows']
@@ -426,9 +438,9 @@ with sync_playwright() as p:
             ('open, prices two minutes old', 'regular', 'ok', AT, '2026-12-16T17:59:55+00:00', LIME, None),
             ('open, prices hours old', 'regular', 'ok', OLD, '2026-12-16T17:59:55+00:00', (245, 165, 36), None),
             ('closed for a holiday', 'closed', 'closed', '2026-12-14T18:09:00+00:00', '2026-12-16T17:59:30+00:00', GREY, 's'),
-            ('after a half day, futures shut', 'after_hours', 'closed', OLD, '2026-12-16T17:59:30+00:00', GREY, 's'),
+            ('after a half day, nothing trades', 'after_hours', 'closed', OLD, '2026-12-16T17:59:30+00:00', GREY, 's'),
             ('closed, and the hub has gone quiet', 'closed', 'closed', OLD, OLD, (245, 165, 36), None),
-            ('overnight, futures trading but late', 'overnight', 'ok', OLD, '2026-12-16T17:59:55+00:00', (245, 165, 36), None)):
+            ('overnight, the funds trading but late', 'overnight', 'ok', OLD, '2026-12-16T17:59:55+00:00', (245, 165, 36), None)):
         a = answers()
         a['home'].update(session=session, built_at=built_at)
         a['home']['header']['index_as_of'] = index_as_of

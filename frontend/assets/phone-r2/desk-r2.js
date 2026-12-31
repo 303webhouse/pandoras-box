@@ -14,7 +14,7 @@
   var NARROW = window.matchMedia('(max-width: 768px)');
   var html = document.documentElement, root, strip, cols, key, at = {}, shape = 0;
 
-  var TITLES = { levels: 'LEVELS', next: 'NEXT', breadth: 'BREADTH', futures: 'FUTURES', rates: 'RATES', flow: 'FLOW', sectors: 'SECTORS', vol: 'VOL',
+  var TITLES = { levels: 'LEVELS', next: 'NEXT', breadth: 'BREADTH', futures: 'MARKETS', rates: 'RATES', flow: 'FLOW', sectors: 'SECTORS', vol: 'VOL',
     calendar: 'CALENDAR', world: 'WORLD', book: 'BOOK' };
   /* One answer can fill two places: its first card, and the others. */
   var PLACES = { levels: ['levels'], next: ['next', 'calendar'], sectors: ['sectors', 'breadth'], futures: ['futures'], rates: ['rates'], flow: ['flow'], vol: ['vol'] };

@@ -1,62 +1,46 @@
-"""Futures, metals, energy and bitcoin all day, plus pre/after-hours ETF moves, measured
-from the stock close (4 PM ET; 1 PM ET on a listed half day, R-IV.1637(a)).
+"""What the markets do outside the stock market's hours: nine funds and bitcoin, each measured from
+the stock close (4 PM ET; 1 PM ET on a listed half day, R-IV.1637(a)).
 
-yfinance-only (zero UW calls). Feeds the Agora index strip outside regular hours, when the
-regular strip (strip.py) is correctly frozen at the close -- and, since R-IV.1635(e), reads
-through the REGULAR session too, so the futures, gold, silver, copper, natural gas and bitcoin
-lines never go dark at 09:30.
+WHERE THE FUTURES WENT (R-IV.1690). Until 2026-12-29 this module read ten CME futures from Yahoo. Then
+Yahoo closed them to readers who are not signed in: hourly prices up to an hour late, and no bar at all
+for a request that spans seven days or less (Yahoo help SLN37732; yfinance issue 3208). The licence is the
+exchange's, so it will not pass, and the hub signs in nowhere. Since 2026-12-06 the funds trade 23 hours a
+day themselves, so FUNDS stand in the futures' places: SPY, QQQ, IWM and DIA for the four indexes, USO for
+oil, GLD and SLV for gold and silver, UNG for natural gas, IEF for the 10-year note. A fund's PERCENT
+follows its market closely; its PRICE is the fund's own and is never shown as the market's.
 
-WHAT THE BASE IS, and why it is not the exchange settlement. Day traders read
-"futures are up 0.4%" as the move since the stock market closed, so every percent
-here is divided by the price AT THE CLOSE of the last completed regular session -- 16:00 ET,
-or 13:00 ET on a listed half day (close_time; R-IV.1637(a): on Thu 2026-12-24 index futures
-stop early and there is no 4 PM bar, so a fixed 16:00 left every row blank until Monday's close).
-In the regular session that is YESTERDAY's close; from the close on it is today's. Where this
-docstring says "4 PM" or "15:55", read "1 PM" and "12:55" on a half day:
+TWO SOURCES, ONE ROW. Yahoo's 5-minute bars cover 4:00 to 20:00 ET. In the overnight session (21:00 to
+4:00) it has none, and the overnight line's reads of Unusual Whales stand in for them: SPY, QQQ and IWM
+every five minutes, DIA, USO, GLD and IEF every ten (overnight_line.NIGHT_NAMES). Silver and natural gas
+are not read at night and say so ("closed"). The reads are stored, so a restart loses nothing.
 
-    futures  the close of the 5-minute bar that ENDS at 16:00 (Yahoo labels bars
-             by their start, so that is the bar stamped 15:55). Measured
-             2026-09-29: ES 15:55-bar close 7732.50; the CME settlement Yahoo
-             reports as chartPreviousClose was 7732.00 -- close, and not the same
-             number, which is why the base is named on the surface.
-    bitcoin  BTC-USD trades 24/7 and has no close of its own (Yahoo's daily bar ends at
-             00:00 UTC). Its base is taken exactly like a future's: the close of ITS
-             5-minute bar stamped 15:55 ET on the same last completed US regular session
-             -- the bitcoin price at that 4 PM, so its percent is "since the stock market
-             closed", like every other line. It never closes, so while the rest is not read
-             (window_open False: Friday 20:05 ET to Sunday 17:55 ET) it is read ALONE, one
-             request on the same 360 s clock (fetch_crypto, R-IV.1649(c)1).
-    ETFs     the official daily close; the same 15:55-bar close only when the
-             vendor's daily frame skipped the session (strip.py documents that gap).
+WHAT THE BASE IS. Day traders read "up 0.4%" as the move since the stock market closed, so every percent
+is divided by the price AT THE CLOSE of the last completed regular session (base_session): in the regular
+session that is YESTERDAY's close, from the close on it is today's.
 
-The futures base is recomputed from the bars on EVERY tick rather than stored, so a
-restart, a missed tick or a late-arriving 15:55 bar cannot leave a stale base.
+    funds    the official daily close; the close of the 5-minute bar that ENDS at 16:00 (Yahoo labels bars
+             by their start, so the one stamped 15:55) only when the daily frame skipped the session.
+    bitcoin  trades 24/7 and has no close of its own: the close of ITS bar stamped 15:55 ET on the same
+             session, so its percent is "since the stock market closed" like every other line. While
+             nothing else trades (window_open False: 20:10 to 21:00 ET, weekends, holidays) it is read
+             ALONE, one request on the same 360 s clock (fetch_crypto, R-IV.1649(c)1).
 
-DELAY. Yahoo's futures bars run ~10 minutes behind (measured 2026-09-30 02:38Z:
-newest bar stamped 02:28Z). `bar_ts` is the newest bar's own time, never the fetch
-time, so the age the screen shows is the real one; the route also serves each row's
-`minutes_late` (fetch time minus the END of the newest bar, see minutes_late()).
+The base is worked out from the bars on EVERY read rather than stored, so a restart, a missed read or a
+late bar cannot leave a stale one.
 
-LATE, CLOSED OR CURRENT (R-IV.1646(c)2). A row is judged when it is SERVED, not when it was read:
-see row_state(). Measured 2026-12-24 08:26Z: Yahoo returned no futures bar past 23:55 ET, to a
-5-day, a 1-day or a dated request alike, while every row was still being served as current.
+LATE, CLOSED OR CURRENT (R-IV.1646(c)2). A row is judged when it is SERVED, not when it was read: see
+row_state(). `bar_ts` is the newest price's own time, never the fetch time.
 
-LEVELS (R-IV.1635(e)2), for ES, NQ, RTY and YM, from the same 5-minute bars -- see
-night_window(), prior_rth_window() and compute_levels() for the exact rules. The stored
-table has no JSON/detail column (`spark` is the sparkline's list and is read as one), so
-the levels are NOT stored: the loop holds the latest set in memory (levels_for()) and
-/api/stable/futures serves them. After a restart there are none until the first read.
+LEVELS (R-IV.1635(e)2), for the four index funds: the night's range, yesterday's regular hours and today's
+so far -- see night_window(), prior_rth_window() and compute_levels(). The stored table has no column for
+them, so the loop holds the newest set in memory (levels_for()). After a restart there are none until the
+first read, about two minutes later, at the weekend too (should_fetch).
 
-YAHOO LOAD (R-IV.1635(e)3). One yf.download per cycle for the 5-minute bars (all symbols in
-one call; yfinance itself still sends one chart request per symbol inside it), and the ETFs'
-daily frame only when it is due (daily_due()), not every cycle. In the regular session the
-four ETFs are left out of the read: their extended-hours rows mean nothing then and keep
-their last pre-market reading. The loop runs this every EXT_HOURS_REFRESH_SECONDS (360 s),
-on its own clock (jobs/stable_jobs.py). On a rate-limit answer this loop BACKS OFF
-(note_rate_limit()) so the nightly run and the registered shadow keep their share.
-
-NOT HANDLED, stated: a quarterly contract roll inside the window (ES=F switches
-contract) shows up as a jump of about the calendar spread, four times a year.
+YAHOO LOAD (R-IV.1635(e)3). One yf.download per read for the 5-minute bars (all symbols in one call;
+yfinance itself sends one chart request per symbol inside it) every EXT_HOURS_REFRESH_SECONDS (360 s): 11
+or 12 symbols outside the session, 13 in it, and at night, when the funds' bars stand still, bitcoin alone
+(and the VIX from 3:15 ET). The funds' daily frame only when it is due (daily_due()). On a rate-limit
+answer the loop BACKS OFF (note_rate_limit()) so the nightly run and the registered shadow keep their share.
 """
 
 from __future__ import annotations
@@ -68,34 +52,23 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from . import futures_quote
 from .market_calendar import CalendarHorizonError, is_trading_day, previous_trading_day
 
 logger = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 
-# Yahoo symbol -> (label, the regular-hours ETF it leads). Order is display order.
-FUTURES = {
-    "ES=F": ("S&P 500", "SPY"),
-    "NQ=F": ("Nasdaq 100", "QQQ"),
-    "RTY=F": ("Russell 2000", "IWM"),
-    "YM=F": ("Dow", "DIA"),
-    "CL=F": ("Crude oil", None),
-    "ZN=F": ("10Y note", None),
-    # R-IV.1635(e)1: metals, natural gas and bitcoin, on the same read.
-    "GC=F": ("Gold", None),
-    "SI=F": ("Silver", None),
-    "HG=F": ("Copper", None),
-    "NG=F": ("Natural gas", None),
-    "BTC-USD": ("Bitcoin", None),
+#: R-IV.1690: symbol -> what it stands for. Order is display order.
+FUNDS = {
+    "SPY": "S&P 500", "QQQ": "Nasdaq 100", "IWM": "Russell 2000", "DIA": "Dow",
+    "USO": "Crude oil", "IEF": "10Y note", "GLD": "Gold", "SLV": "Silver", "UNG": "Natural gas",
 }
-# Not a future: stored with kind 'crypto' so nothing reads it as one. Its base is the
-# same 4 PM bar (module docstring, "bitcoin").
-CRYPTO = {"BTC-USD"}
-ETFS = ["SPY", "QQQ", "IWM", "DIA"]
+# Not a fund: stored with kind 'crypto' so nothing reads it as one.
+CRYPTO = {"BTC-USD": "Bitcoin"}
+#: Every row the loop keeps. The stored table still holds the ten futures' last rows; nothing serves them.
+SHOWN = tuple(FUNDS) + tuple(CRYPTO)
 # R-IV.1637(b)2: live credit, HYG against IEI, in the regular session only (the credit tile takes
-# bitcoin's place then). They ride the SAME one yf.download as the futures, so they add no request.
+# bitcoin's place then). They ride the SAME one yf.download as the funds, so they add no request.
 # Held in memory (credit_now()), never stored: no column holds them and nothing records them.
 CREDIT_SYMBOLS = ("HYG", "IEI")
 # R-IV.1678: the VIX's own bars. Cboe publishes the index from 3:15 ET, six hours before the stock
@@ -105,23 +78,19 @@ CREDIT_SYMBOLS = ("HYG", "IEI")
 VIX = "^VIX"
 VIX_FROM = time(3, 15)
 VIX_AFTER_CLOSE = timedelta(minutes=45)      # its last print is 15 minutes after the close; then Yahoo's delay
-# The four index futures that get the night's range and yesterday's regular-hours range (the Dow
-# joined under R-IV.1646(c)5, so its row on the phone has its bar).
-LEVEL_SYMBOLS = ("ES=F", "NQ=F", "RTY=F", "YM=F")
-DATA_DELAY_MINUTES = 10
+#: The four index funds that get the night's range and yesterday's regular-hours range.
+LEVEL_SYMBOLS = ("SPY", "QQQ", "IWM", "DIA")
+DATA_DELAY_MINUTES = 0     # Yahoo's fund bars run with the market (its futures ran ten minutes behind)
 BAR_MINUTES = 5            # Yahoo's 5-minute bars, labelled by their START
-# A reason that starts with this is a wait, not a failure: the delayed feed has not
-# reached the close yet. The read does not degrade on it (it clears within a tick).
-WAITING = "waiting for the first bar"
 SPARK_POINTS = 48          # sparkline resolution; the series is downsampled to at most this
 CLOSE = time(16, 0)        # the ordinary close; a listed half day closes at 13:00 (close_time)
-BASE_BAR = time(15, 55)    # the 5-min bar that ends at 16:00 on an ordinary day (base_bar_time)
 FALLBACK_SPAN = timedelta(minutes=15)   # how far before the close a missing base bar may fall back
-NIGHT_OPEN = time(18, 0)   # CME Globex reopens after the 17:00-18:00 ET halt
 RTH_OPEN = time(9, 30)
+OVERNIGHT_FROM, OVERNIGHT_TO = time(21, 0), time(4, 0)      # where Yahoo has no bars (sessions.py)
+NIGHT_HOLE = timedelta(minutes=60)      # longer than this without a read overnight: not a whole night
 
-# Yahoo load (R-IV.1635(e)3). The daily frame (ETF official closes) is re-read only when due:
-# never more often than DAILY_MIN_GAP, and not at all once it holds every ETF's close for the
+# Yahoo load (R-IV.1635(e)3). The daily frame (the funds' official closes) is re-read only when due:
+# never more often than DAILY_MIN_GAP, and not at all once it holds every fund's close for the
 # base session read at least DAILY_SETTLE_DELAY after that session's close (16:30 ET; 13:30 ET
 # on a half day).
 DAILY_MIN_GAP = timedelta(minutes=30)
@@ -135,8 +104,7 @@ RATE_LIMIT_MARKERS = ("yfratelimiterror", "too many requests", "rate limited", "
 
 def close_time(session) -> time:
     """The close of `session` (R-IV.1637(a)): market_calendar.session_close -- 16:00 ET, or 13:00
-    ET on a listed half day (Thu 2026-12-24, Fri 2026-11-27). Index futures stop early on a half
-    day too, so there is no 4 PM bar to measure from; the base is the bar ending at THIS close."""
+    ET on a listed half day (Thu 2026-12-24, Fri 2026-11-27). The base is the price at THIS close."""
     from .market_calendar import session_close
 
     return session_close(session) or CLOSE
@@ -177,110 +145,69 @@ def base_session(now: datetime):
     return previous_trading_day(d)
 
 
+AFTER_LATE = timedelta(minutes=10)      # one more read after 20:00 ET, for the evening's last bars
+
+
 def window_open(now: datetime) -> bool:
-    """Is there anything to fetch? False only while BOTH futures and the ETF
-    extended sessions are shut: Friday 20:05 ET through Sunday 17:55 ET."""
-    et = now.astimezone(ET)
-    wd, t = et.weekday(), et.time()
-    if wd == 5:
-        return False
-    if wd == 4 and t >= time(20, 5):
-        return False
-    if wd == 6 and t < time(17, 55):
-        return False
-    return True
+    """Does anything but bitcoin trade? False only while THE calendar says closed (sessions.session_at):
+    20:10 to 21:00 ET, weekends, holidays and the evenings before them. A calendar that cannot answer
+    counts as open: a read too many, never a dark screen."""
+    from .sessions import CLOSED, session_at
 
-
-def futures_open(now: datetime) -> bool:
-    """CME equity-index futures trading hours: Sunday 18:00 ET to Friday 17:00 ET,
-    less the daily 17:00-18:00 ET halt. Exchange holiday schedules are not modelled;
-    on those days the reading's own age says the feed is quiet."""
-    et = now.astimezone(ET)
-    wd, t = et.weekday(), et.time()
-    if wd == 5:
-        return False
-    if wd == 6:
-        return t >= time(18, 0)
-    if wd == 4 and t >= time(17, 0):
-        return False
-    return not (time(17, 0) <= t < time(18, 0))
+    return session_at(now) != CLOSED or session_at(now - AFTER_LATE) != CLOSED
 
 
 # ── what a row is at the moment it is served (R-IV.1646(c)2) ─────────────────────────────────
 ROW_FRESH = timedelta(minutes=30)          # the newest bar's END is at most this old: "ok"
-HALF_DAY_GRACE = timedelta(minutes=15)     # CME index futures stop 15 minutes after a half day's close
-#: After a reopening the first bar needs its own 5 minutes, the feed's 10 and one read of the loop.
-#: Until then the closing price is all there can be, so it is still "closed", never "late".
+#: After a reopening the first price needs a trade, its bar and one read of the loop. Until then the
+#: closing price is all there can be, so it is still "closed", never "late".
 REOPEN_GRACE = timedelta(minutes=20)
 
 
-def _no_evening_session(next_day: date) -> bool:
-    """The evenings futures do not reopen: before New Year's Day, Christmas Day (or the day either
-    is observed) and Good Friday. `next_day` is the day after the evening asked about."""
-    from .market_calendar import is_market_holiday
+def night_names() -> tuple:
+    """The funds the overnight line reads between 21:00 and 4:00 ET; no other row has a price then."""
+    from .overnight_line import NIGHT_NAMES
 
-    if not is_market_holiday(next_day):
+    return NIGHT_NAMES
+
+
+def asleep(symbol: str | None, now: datetime) -> bool:
+    """Is there no price to be late for? The market is closed, or it is the overnight session and
+    nobody reads this fund then; and for REOPEN_GRACE after either."""
+    from .sessions import CLOSED, OVERNIGHT, session_at
+
+    if symbol in CRYPTO:
         return False
-    if (next_day.month, next_day.day) in ((12, 24), (12, 25), (12, 26), (12, 31), (1, 1), (1, 2)):
-        return True
-    return next_day.weekday() == 4 and next_day.month in (3, 4)
-
-
-def futures_shut(now: datetime) -> bool:
-    """Is there no futures trading to be late for? The weekend and the 17:00-18:00 ET halt
-    (futures_open), a full market holiday, a half day from 15 minutes after its close, and the
-    evenings of _no_evening_session. A holiday on which futures do trade for part of the day reads
-    as current while its bars are fresh: row_state asks for freshness first."""
-    from .market_calendar import early_close_time, is_market_holiday
-
-    if not futures_open(now) or not futures_open(now - REOPEN_GRACE):
-        return True
-    et = now.astimezone(ET)
-    d = et.date()
-    if is_market_holiday(d):
-        return True
-    early = early_close_time(d)
-    if early and et >= datetime.combine(d, early, tzinfo=ET) + HALF_DAY_GRACE:
-        return True
-    return et.time() >= NIGHT_OPEN and _no_evening_session(d + timedelta(days=1))
+    quiet = (CLOSED,) if symbol in night_names() else (CLOSED, OVERNIGHT)
+    return session_at(now) in quiet or session_at(now - REOPEN_GRACE) in quiet
 
 
 def row_state(symbol: str | None, bar_ts: datetime | None, now: datetime) -> str:
-    """"ok", "closed" or "stale" for a futures row at `now`, the moment it is served.
+    """"ok", "closed" or "stale" for a row at `now`, the moment it is served.
 
     ok      the newest bar ENDED at most 30 minutes ago
-    closed  older than that, and the market is shut (futures_shut); bitcoin never closes
+    closed  older than that, and it cannot be otherwise (asleep); bitcoin never closes
     stale   older than that while it should be trading, or a price that carries no time
     """
     if bar_ts is not None and now - (bar_ts + timedelta(minutes=BAR_MINUTES)) <= ROW_FRESH:
         return "ok"
-    if symbol not in CRYPTO and futures_shut(now):
-        return "closed"
-    return "stale"
+    return "closed" if asleep(symbol, now) else "stale"
 
 
 def should_fetch(now: datetime) -> bool:
-    """Does the loop read now? R-IV.1635(e)1: in EVERY session, the regular one included --
-    the only gate left is window_open (the weekend, when only bitcoin trades: fetch_crypto)."""
-    return window_open(now)
-
-
-def include_etfs(now: datetime) -> bool:
-    """Are the four ETFs part of this read? Not in the regular session (THE calendar): their
-    rows are extended-hours moves, the regular strip is the live read then, and leaving them
-    out keeps the Yahoo count down. None (the calendar cannot answer) includes them."""
-    from .sessions import REGULAR, session_at
-
-    return session_at(now) != REGULAR
+    """Does the loop read everything now? In EVERY session, the regular one included (R-IV.1635(e)1), and
+    once after a restart at any other hour, so that no screen stands empty for a weekend. Otherwise it reads
+    bitcoin alone (fetch_crypto)."""
+    return window_open(now) or _held["read_at"] is None
 
 
 def minutes_late(bar_ts: datetime | None, fetched_at: datetime | None) -> float | None:
-    """How late Yahoo's newest bar was when it was read: the fetch time minus the END of that
-    bar (its start + 5 minutes), in minutes to one decimal. ~10 for the futures."""
+    """How old the newest price was when it was read: the fetch time minus the END of its bar (its
+    start + 5 minutes), in minutes to one decimal; 0 while that bar is still running."""
     if bar_ts is None or fetched_at is None:
         return None
     end = bar_ts + timedelta(minutes=BAR_MINUTES)
-    return round((fetched_at - end).total_seconds() / 60.0, 1)
+    return max(0.0, round((fetched_at - end).total_seconds() / 60.0, 1))
 
 
 def _series(data, symbol: str, single: bool) -> pd.Series:
@@ -326,26 +253,64 @@ def _high_low(data, symbol: str, single: bool) -> pd.DataFrame:
     return df.sort_index().astype(float)
 
 
+def _bars(data, symbol: str, single: bool = False) -> pd.DataFrame:
+    """close, high and low per 5-minute bar for one symbol, in ET, oldest first; empty without bars."""
+    if data is None:
+        return pd.DataFrame(columns=["close", "high", "low"], dtype=float)
+    out = _high_low(data, symbol, single)
+    out["close"] = _series(data, symbol, single)
+    return out.dropna()[["close", "high", "low"]]
+
+
+def _as_bar(t: datetime) -> datetime:
+    """The start of the 5-minute bar a trade at `t` ends: a bar's time is its START. But never before the
+    bell the trade came after, or the evening's first trades would count for the regular hours."""
+    t = t.astimezone(ET)
+    start, close = t - timedelta(minutes=BAR_MINUTES), datetime.combine(t.date(), close_time(t.date()), tzinfo=ET)
+    return close if start < close <= t else start
+
+
+def with_reads(bars: pd.DataFrame, reads) -> pd.DataFrame:
+    """The overnight line's reads beside Yahoo's bars. `reads` is [(read_at, traded_at, price)]; each
+    becomes a bar of one price (_as_bar). The same trade read twice is one bar, and Yahoo's own bar of the
+    same start stands."""
+    seen = {_as_bar(t): float(p) for _, t, p in reads or []}
+    if not seen:
+        return bars
+    extra = pd.DataFrame({"close": list(seen.values())}, index=pd.DatetimeIndex(list(seen)))
+    extra["high"] = extra["low"] = extra["close"]
+    out = (extra if bars.empty else pd.concat([extra, bars])).sort_index(kind="stable")
+    return out[~out.index.duplicated(keep="last")]
+
+
 def night_window(now: datetime) -> tuple[datetime, datetime]:
-    """The overnight session the levels read: [start, end) in ET.
+    """The night the levels read: [the close of base_session(now), 9:30 ET of the next trading day), so
+    after hours, the overnight session and the pre-market, across a weekend or a holiday too. In the
+    regular session that is the night that ended this morning; from the close on, the one in progress."""
+    from .market_calendar import next_trading_day
 
-    start  the most recent 18:00 ET at or before `now` on a SUNDAY-to-THURSDAY evening -- the
-           evenings CME equity-index futures reopen (Friday 17:00 to Sunday 18:00 they are
-           shut). So Monday's night starts SUNDAY 18:00; Friday evening, Saturday and Sunday
-           before 18:00 all read the night that started THURSDAY 18:00 (the last one).
-    end    09:30 ET the next calendar morning (the regular open), so the night spans midnight.
+    session = base_session(now)
+    return (datetime.combine(session, close_time(session), tzinfo=ET),
+            datetime.combine(next_trading_day(session), RTH_OPEN, tzinfo=ET))
 
-    Before 18:00 on a weekday (the regular session, the afternoon) that is the night that
-    ended at 09:30 this morning; from 18:00 it is the night in progress. Exchange holidays are
-    not modelled (as in futures_open): a window with no bars says so rather than guessing.
-    """
-    et = now.astimezone(ET)
-    d = et.date() if et.time() >= NIGHT_OPEN else et.date() - timedelta(days=1)
-    while d.weekday() in (4, 5):          # Friday, Saturday evening: no session opens
-        d -= timedelta(days=1)
-    start = datetime.combine(d, NIGHT_OPEN, tzinfo=ET)
-    end = datetime.combine(d + timedelta(days=1), RTH_OPEN, tzinfo=ET)
-    return start, end
+
+def night_hole(reads, end: datetime, now: datetime):
+    """(from, to) of the longest stretch over NIGHT_HOLE of the overnight session before `end` that no
+    read covers, or None. Only 21:00 to 4:00 ET needs reads: Yahoo's bars cover the rest. It goes by the
+    time of the READ: a fund that did not trade for an hour was read all the same."""
+    morning = end.date()
+    start = datetime.combine(morning - timedelta(days=1), OVERNIGHT_FROM, tzinfo=ET)
+    until = min(now.astimezone(ET), datetime.combine(morning, OVERNIGHT_TO, tzinfo=ET))
+    worst, at = None, start
+    for t in sorted(r.astimezone(ET) for r, _, _ in reads or [] if start <= r < until) + [until]:
+        if t - at > NIGHT_HOLE and (worst is None or t - at > worst[1] - worst[0]):
+            worst = (at, t)
+        at = max(at, t)
+    return worst
+
+
+def _clock(t: datetime) -> str:
+    return "%d:%02d %s" % (t.hour % 12 or 12, t.minute, "AM" if t.hour < 12 else "PM")
 
 
 def prior_rth_window(now: datetime) -> tuple[date, datetime, datetime]:
@@ -360,24 +325,20 @@ def prior_rth_window(now: datetime) -> tuple[date, datetime, datetime]:
             datetime.combine(session, close, tzinfo=ET))
 
 
-def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> dict:
-    """The night's range and yesterday's regular-hours range for one symbol, from the 5-minute
-    bars already fetched. A bar counts when its START (Yahoo's label) is inside the window, so
-    the night takes the 18:00 bar through the 09:25 bar, and the regular hours the 09:30 bar
-    through the 15:55 bar (12:55 on a half day) -- each bar's whole 5 minutes inside.
+def compute_levels(bars: pd.DataFrame, now: datetime, reads=None) -> dict:
+    """The night's range, yesterday's regular hours and today's so far for one fund, from its bars
+    (_bars, with_reads). A bar counts when its START is inside the window.
 
-      overnight_high  the highest bar HIGH in night_window(now), up to the newest bar Yahoo
-                      has delivered (~10 min late; `overnight_complete` is False while the
-                      night is still running). Yahoo leaves hours out: futures_quote.night_ranges
-                      serves no range for a night that is not whole
-      overnight_low   the lowest bar LOW in that window
-      overnight_mid   (overnight_high + overnight_low) / 2 -- the halfway point
-      prior_rth_high  the highest bar HIGH in prior_rth_window(now)
-      prior_rth_low   the lowest bar LOW in that window
+      overnight_high/low/mid  the highest and lowest CLOSE of a 5-minute bar in night_window(now), and
+                              halfway between. Closes, not the bars' highs and lows: outside the regular
+                              hours those carry single odd prints. `overnight_complete` is False while
+                              the night runs. A night with a hole (night_hole) has no range at all, with
+                              the hours in `overnight_reason`: a range from part of a night is not served
+      prior_rth_high/low      the highest bar HIGH and the lowest bar LOW in prior_rth_window(now)
+      today_rth_high/low      the same for today's regular hours so far, for RANGE USED (None outside them)
 
     A window with no bars gives None with a reason, never a zero.
     """
-    hl = _high_low(intra, symbol, single) if intra is not None else pd.DataFrame()
     n_start, n_end = night_window(now)
     session, r_start, r_end = prior_rth_window(now)
     out = {
@@ -388,30 +349,34 @@ def compute_levels(intra, symbol: str, now: datetime, single: bool = False) -> d
         "prior_rth_from": r_start.isoformat(), "prior_rth_to": r_end.isoformat(),
         "prior_rth_high": None, "prior_rth_low": None, "prior_rth_bars": 0,
         "prior_rth_reason": None,
-        # R-IV.1638(i)4: today's regular hours so far, for RANGE USED (None outside them).
         "today_rth_high": None, "today_rth_low": None, "today_rth_bars": 0,
     }
-    night = hl[(hl.index >= n_start) & (hl.index < n_end)] if not hl.empty else hl
+
+    def within(a, b):
+        return bars[(bars.index >= a) & (bars.index < b)] if not bars.empty else bars
+
+    night, hole = within(n_start, n_end), night_hole(reads, n_end, now)
     if night.empty:
-        out["overnight_reason"] = "no bars since %s 18:00 ET" % n_start.date()
+        out["overnight_reason"] = "no price since the %s close" % session
+    elif hole:
+        out.update(overnight_complete=False,
+                   overnight_reason="no prices from %s to %s ET" % (_clock(hole[0]), _clock(hole[1])))
     else:
-        hi, lo = float(night["high"].max()), float(night["low"].min())
+        hi, lo = float(night["close"].max()), float(night["close"].min())
         out.update(overnight_high=round(hi, 4), overnight_low=round(lo, 4),
                    overnight_mid=round((hi + lo) / 2.0, 4), overnight_bars=int(len(night)))
-    out[futures_quote.NIGHT_AT] = [t.to_pydatetime() for t in night.index]
-    rth = hl[(hl.index >= r_start) & (hl.index < r_end)] if not hl.empty else hl
+    rth = within(r_start, r_end)
     if rth.empty:
         out["prior_rth_reason"] = "no bars in the %s regular session" % session
     else:
         out.update(prior_rth_high=round(float(rth["high"].max()), 4),
                    prior_rth_low=round(float(rth["low"].min()), 4), prior_rth_bars=int(len(rth)))
     t_start, t_end = today_rth_window(now)
-    if t_start is not None and not hl.empty:
-        today = hl[(hl.index >= t_start) & (hl.index < t_end)]
+    if t_start is not None:
+        today = within(t_start, t_end)
         if not today.empty:
             out.update(today_rth_high=round(float(today["high"].max()), 4),
-                       today_rth_low=round(float(today["low"].min()), 4),
-                       today_rth_bars=int(len(today)))
+                       today_rth_low=round(float(today["low"].min()), 4), today_rth_bars=int(len(today)))
     return out
 
 
@@ -500,59 +465,45 @@ def _row(symbol, kind, label, leads, last, base, bar_ts, base_session_d, reason,
     }
 
 
-def compute_rows(intra, daily, now: datetime, with_etfs: bool = True, only=None) -> dict:
+def compute_rows(intra, daily, now: datetime, only=None, held=None, reads=None) -> dict:
     """Pure: build the stored rows from a 5-minute prepost frame and a daily frame.
 
-    Separated from the fetch so it can be exercised on recorded frames. `with_etfs` False
-    (the regular session, include_etfs()) builds no ETF rows at all, so store() leaves their
-    last extended-hours rows as they are instead of overwriting them with "no bars".
+    Separated from the fetch so it can be exercised on recorded frames. `held` is {fund: _bars} of an
+    earlier read, used for a fund this frame does not hold (at night the funds are not asked for);
+    `reads` is {fund: [(read_at, traded_at, price)]}, the overnight line's own.
     `levels` maps LEVEL_SYMBOLS to compute_levels(); it is not stored (no column holds it).
-    `only` keeps the read to those symbols of FUTURES, with no levels (fetch_crypto).
+    `only` keeps the read to those symbols, with no levels (fetch_crypto).
     """
     session = base_session(now)
     close_at = datetime.combine(session, close_time(session), tzinfo=ET)
-    words = close_words(session)
-    rows = []
-    syms = list(FUTURES) + ETFS
-    single = len(syms) == 1
-
-    for sym, (label, leads) in FUTURES.items():
+    rows, levels = [], {}
+    for sym in SHOWN:
         if only is not None and sym not in only:
             continue
-        kind = "crypto" if sym in CRYPTO else "future"
-        c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
+        kind, label = ("crypto", CRYPTO[sym]) if sym in CRYPTO else ("fund", FUNDS[sym])
+        bars = _bars(intra, sym)
+        if bars.empty and held:
+            bars = held.get(sym, bars)
+        bars = with_reads(bars, (reads or {}).get(sym))
+        c = bars["close"]
         if c.empty:
-            rows.append(_row(sym, kind, label, leads, None, None, None, session,
-                             "the vendor returned no bars"))
+            rows.append(_row(sym, kind, label, None, None, None, None, session, "the vendor returned no bars"))
             continue
-        base = _bar_close_at_close(c, session)
-        last, last_ts = float(c.iloc[-1]), c.index[-1]
-        reason = None if base else "no bar at the %s %s close to measure from" % (session, words)
-        if base and last_ts < datetime.combine(session, base_bar_time(session), tzinfo=ET):
-            # The delayed feed has not reached the close yet: a percent here would be
-            # an afternoon move served under an overnight label.
-            base, reason = None, (WAITING + " at or after the %s %s close "
-                                  "(the feed runs ~%d min behind)"
-                                  % (session, words, DATA_DELAY_MINUTES))
-        rows.append(_row(sym, kind, label, leads, last, base,
-                         last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
-                         spark=_spark(c, base, close_at) if base else []))
-
-    for sym in (ETFS if with_etfs else []):
-        c = _series(intra, sym, single) if intra is not None else pd.Series(dtype=float)
-        official = _daily_close(daily, sym, session) if daily is not None else None
-        base = official if official else _bar_close_at_close(c, session)
-        after = c[c.index >= close_at] if not c.empty else c
+        official = _daily_close(daily, sym, session) if daily is not None and sym in FUNDS else None
+        base = official or _bar_close_at_close(c, session)
+        after = c[c.index >= close_at]
         if after.empty:
-            rows.append(_row(sym, "etf", sym, None, None, base, None, session,
-                             "no extended-hours trade since the %s close" % session))
-            continue
-        last_ts = after.index[-1]
-        reason = None if base else "no %s close to measure from" % session
-        rows.append(_row(sym, "etf", sym, None, float(after.iloc[-1]), base,
-                         last_ts.to_pydatetime().astimezone(timezone.utc), session, reason,
-                         ext_session=_ext_session(last_ts, session)))
-    levels = {sym: compute_levels(intra, sym, now, single) for sym in LEVEL_SYMBOLS if only is None}
+            # Nothing traded since the close yet: the price IS the close, with the time of its own bar.
+            before = c[c.index.date == session]
+            last, at = (base, before.index[-1]) if base and not before.empty else (float(c.iloc[-1]), c.index[-1])
+        else:
+            last, at = float(after.iloc[-1]), after.index[-1]
+        rows.append(_row(sym, kind, label, None, last, base, at.to_pydatetime().astimezone(timezone.utc), session,
+                         None if base else "no price at the %s %s close to measure from" % (session, close_words(session)),
+                         ext_session=_ext_session(at, session) if kind == "fund" and not after.empty else None,
+                         spark=_spark(c, base, close_at) if base else []))
+        if sym in LEVEL_SYMBOLS and only is None:
+            levels[sym] = dict(compute_levels(bars, now, (reads or {}).get(sym)), prior_rth_close=base)
     return {"rows": rows, "base_session": session, "levels": levels,
             "base_label": base_label(session)}
 
@@ -565,15 +516,8 @@ _backoff = {"level": 0, "until": None, "last_hit": None}
 _daily_cache = {"session": None, "frame": None, "fetched_at": None}
 _credit: dict = {}
 _vix: dict = {}
-_etf_levels: dict = {}
-
-
-def etf_levels_for(symbol: str) -> dict | None:
-    """SPY/QQQ/IWM/DIA's prior regular session high, low and close from their own 5-minute bars,
-    held from the last read outside the regular session (R-IV.1638(i)3, the phone's LEVELS when
-    the daily bar for the session that just closed is not stored yet)."""
-    lv = _etf_levels.get(symbol)
-    return dict(lv) if lv else None
+#: The funds' bars of the last read that asked for them: at night Yahoo has nothing newer.
+_held: dict = {"session": None, "read_at": None, "bars": {}}
 
 
 def levels_for(symbol: str) -> dict | None:
@@ -627,7 +571,7 @@ def backoff_state() -> dict:
 def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
     """Is the ETFs' daily frame worth another request? No if one was made within DAILY_MIN_GAP.
     Otherwise yes when none is held, when it was read for a different base session, when it
-    lacks any ETF's close for this session, or when it was read less than DAILY_SETTLE_DELAY after
+    lacks any fund's close for this session, or when it was read less than DAILY_SETTLE_DELAY after
     the session's close (16:30 ET; 13:30 ET on a half day -- Yahoo's first daily close can be
     provisional)."""
     cache = _daily_cache if cache is None else cache
@@ -639,7 +583,7 @@ def daily_due(now: datetime, session, cache: dict | None = None) -> bool:
     frame = cache.get("frame")
     if cache.get("session") != session or frame is None:
         return True
-    if any(_daily_close(frame, s, session) is None for s in ETFS):
+    if any(_daily_close(frame, s, session) is None for s in FUNDS):
         return True
     return at < datetime.combine(session, close_time(session), tzinfo=ET) + DAILY_SETTLE_DELAY
 
@@ -649,28 +593,15 @@ def _answered(frame, syms: list) -> int:
     return 0 if frame is None else sum(not _series(frame, s, False).empty for s in syms)
 
 
-def _parts(frame, syms: list) -> tuple:
-    """(parts of the answer that came, parts asked for). The futures are ONE part, there when at least half
-    of them came; every other symbol is a part of its own.
-
-    Yahoo loses its futures all together: on 2026-12-31 from 0:05 ET it had not one bar of any of the ten,
-    for the hub and for a PC at home alike, while bitcoin and the funds kept coming. Counted singly they
-    were most of the answer, so it passed for a refusal, was thrown away whole, and the back-off held
-    everything else on the same clock too: bitcoin, the funds' levels, the VIX, the dollar and the yen."""
-    futures = [s for s in syms if s in FUTURES and s not in CRYPTO]
-    others = [s for s in syms if s not in futures]
-    came = _answered(frame, others) + (1 if futures and _answered(frame, futures) * 2 >= len(futures) else 0)
-    return came, len(others) + (1 if futures else 0)
-
-
 def _download(yf, syms: list, **kw):
     """One yf.download call for `syms` (all of them in the one call). Returns (frame or None,
     rate_limited).
 
     R-IV.1658(c): from yfinance 1.4.0 a refused symbol is an empty column and a log line; nothing a
-    caller can read says why. So with no reason given, an answer with fewer than half its parts (_parts)
-    is taken as a refusal too: the caller keeps what it holds and backs off. (Every read asks for at
-    least five days, so an ordinary answer is never empty, on a holiday or at the weekend either.)"""
+    caller can read says why. So with no reason given, an answer with fewer than half its symbols is
+    taken as a refusal too: the caller keeps what it holds and backs off. (Every read asks for at
+    least five days, so an ordinary answer is never empty, on a holiday or at the weekend either; and
+    nothing asks for a CME future, which is, module docstring.)"""
     try:
         frame = yf.download(syms, **kw)
     except Exception as e:  # noqa: BLE001
@@ -683,9 +614,9 @@ def _download(yf, syms: list, **kw):
     except Exception:  # noqa: BLE001
         limited = False
     if not limited and not errs and frame is not None:
-        came, of = _parts(frame, syms)
-        if came * 2 < of:
-            logger.warning("[stable_ext] %d of %d symbols came back: taken as a refusal", _answered(frame, syms), len(syms))
+        got = _answered(frame, syms)
+        if got * 2 < len(syms):
+            logger.warning("[stable_ext] %d of %d symbols came back: taken as a refusal", got, len(syms))
             limited = True
     return frame, limited
 
@@ -702,22 +633,46 @@ def vix_hours(now: datetime) -> bool:
         return False
 
 
+def _night_held(now: datetime, session) -> bool:
+    """Are the funds' bars left out of this read? In the overnight session only, once a read made after
+    Yahoo's last bar (20:00 ET) holds them for the same base session."""
+    from .sessions import CLOSED, OVERNIGHT, session_at
+
+    return (session_at(now) == OVERNIGHT and _held["session"] == session and _held["read_at"] is not None
+            and session_at(_held["read_at"]) in (CLOSED, OVERNIGHT))
+
+
 def request_plan(now: datetime, cache: dict | None = None) -> dict:
     """What one read will ask Yahoo for: the 5-minute symbols, and whether the daily frame is
     due (and for which symbols). Exposed so the hourly count can be checked without a fetch."""
-    etfs = include_etfs(now)
-    intra = list(FUTURES) + (ETFS if etfs else list(CREDIT_SYMBOLS)) + ([VIX] if vix_hours(now) else [])
+    from .sessions import REGULAR, session_at
+
     try:
         session = base_session(now)
     except CalendarHorizonError:
         session = None
-    daily = list(ETFS) if (etfs and session is not None and daily_due(now, session, cache)) else []
+    funds = [] if _night_held(now, session) else list(FUNDS)
+    intra = (funds + list(CRYPTO) + (list(CREDIT_SYMBOLS) if session_at(now) == REGULAR else [])
+             + ([VIX] if vix_hours(now) else []))
+    daily = list(FUNDS) if (session is not None and daily_due(now, session, cache)) else []
     return {"intraday": intra, "daily": daily}
+
+
+def night_reads(session, now: datetime) -> dict:
+    """{fund: [(read_at, traded_at, price)]} of the overnight line since the close, oldest first. A
+    database that cannot answer costs the night's prices, never the read."""
+    from . import overnight_line
+
+    try:
+        return overnight_line.reads_since(datetime.combine(session, close_time(session), tzinfo=ET))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[stable_ext] the night's reads could not be read: %s", type(e).__name__)
+        return {}
 
 
 def fetch(now: datetime | None = None, yf=None) -> dict:
     """One read: the 5-minute bars (extended hours) for every symbol in ONE yf.download call,
-    and the ETFs' daily frame only when daily_due(). Nothing at all while backing off from a
+    and the funds' daily frame only when daily_due(). Nothing at all while backing off from a
     rate-limit answer; on one, back off and keep the last stored reading."""
     if yf is None:
         import yfinance as yf
@@ -733,12 +688,6 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
         return {"rows": [], "base_session": None, "fetched_at": now}
 
     plan = request_plan(now)
-    with_etfs = include_etfs(now)
-    # R-IV.1647(b): Yahoo's futures bars stop at midnight ET. While they are stopped they are asked
-    # for every half hour, and futures_quote brings the rows up to date in between.
-    rested = futures_quote.resting(now, session)
-    if rested:
-        plan["intraday"] = [s for s in plan["intraday"] if s not in FUTURES]
     intra, limited = _download(yf, plan["intraday"], period="5d", interval="5m", prepost=True,
                                auto_adjust=True, group_by="ticker", progress=False, threads=True,
                                actions=False)
@@ -755,32 +704,23 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
             _daily_cache["frame"], _daily_cache["session"] = daily, session
         if limited:
             note_rate_limit(now)
-    else:
-        limited = False
     if not limited:
         note_clear()
     if intra is None or getattr(intra, "empty", True):
         # Keep the last stored reading (with its honest age) rather than blanking it.
         return {"rows": [], "base_session": None, "fetched_at": now}
-    out = compute_rows(intra, _daily_cache["frame"] if with_etfs else None, now, with_etfs=with_etfs)
-    if rested:
-        out = futures_quote.restore(out)
-    out = futures_quote.fill(out, now, session=session, symbols=list(FUTURES), rested=rested,
-                             is_open=futures_open(now), on_limit=note_rate_limit)
+    if FUNDS.keys() & set(plan["intraday"]):
+        got = {s: _bars(intra, s) for s in FUNDS}
+        # A fund that came back empty keeps the bars it had rather than going dark.
+        _held.update(session=session, read_at=now, bars={s: b if not b.empty else _held["bars"].get(s, b)
+                                                         for s, b in got.items()})
+    out = compute_rows(intra, _daily_cache["frame"], now, held=_held["bars"], reads=night_reads(session, now))
     out["fetched_at"] = now
-    _levels.update(out.get("levels") or {})
+    _levels.update(out["levels"])
     _levels_at = now
-    if with_etfs:
-        single = len(plan["intraday"]) == 1
-        for sym in ETFS:
-            lv = compute_levels(intra, sym, now, single)
-            lv.pop(futures_quote.NIGHT_AT)
-            lv["prior_rth_close"] = next((r["base"] for r in out.get("rows") or []
-                                          if r["symbol"] == sym), None)
-            _etf_levels[sym] = lv
-    if not with_etfs:
+    if CREDIT_SYMBOLS[0] in plan["intraday"]:
         _credit.clear()
-        _credit.update(compute_credit(intra, now, len(plan["intraday"]) == 1))
+        _credit.update(compute_credit(intra, now))
     got = compute_vix(intra, now) if VIX in plan["intraday"] else None
     if got:
         _vix.clear()
@@ -789,10 +729,10 @@ def fetch(now: datetime | None = None, yf=None) -> dict:
 
 
 def fetch_crypto(now: datetime | None = None, yf=None) -> dict:
-    """R-IV.1649(c)1: bitcoin alone, for the hours the rest is not read (window_open False). ONE
+    """R-IV.1649(c)1: bitcoin alone, for the hours nothing else trades (window_open False). ONE
     request. Its row is the only one that can move then, and the only one this returns, so store()
     leaves the others with their own prices and ages; the levels, the daily frame, live credit and
-    what futures_quote holds are not touched. A rate-limit answer backs the loop off as in fetch()."""
+    the funds' bars are not touched. A rate-limit answer backs the loop off as in fetch()."""
     if yf is None:
         import yfinance as yf
 
@@ -805,7 +745,7 @@ def fetch_crypto(now: datetime | None = None, yf=None) -> dict:
     except CalendarHorizonError as e:
         logger.error("[stable_ext] market calendar horizon exceeded: %s", e)
         return empty
-    intra, limited = _download(yf, sorted(CRYPTO), period="5d", interval="5m", prepost=True,
+    intra, limited = _download(yf, list(CRYPTO), period="5d", interval="5m", prepost=True,
                                auto_adjust=True, group_by="ticker", progress=False, threads=False,
                                actions=False)
     if limited:
@@ -813,7 +753,7 @@ def fetch_crypto(now: datetime | None = None, yf=None) -> dict:
     note_clear()
     if intra is None or getattr(intra, "empty", True):
         return empty
-    return dict(compute_rows(intra, None, now, with_etfs=False, only=CRYPTO), fetched_at=now)
+    return dict(compute_rows(intra, None, now, only=CRYPTO), fetched_at=now)
 
 
 def compute_credit(intra, now: datetime, single: bool = False, divs: dict | None = None) -> dict:
@@ -900,5 +840,5 @@ def run_ext_hours_update(read=None) -> dict:
     logger.info("[stable_ext] stored %d rows (base=%s, unresolved=%s)",
                 stored, result.get("base_session"), unresolved)
     return {"stored": stored, "base_session": str(result.get("base_session")),
-            "unresolved": unresolved, "quoted": result.get("quoted") or 0,
+            "unresolved": unresolved,
             "rate_limited": bool(result.get("rate_limited") or result.get("backing_off"))}

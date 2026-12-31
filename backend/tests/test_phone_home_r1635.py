@@ -38,12 +38,12 @@ def _payloads(session="regular"):
             # ten minutes old at NOW, and at NIGHT: a late row is another tile (R-IV.1646(c)2-3)
             "bar_ts": "2026-12-23T17:45:00+00:00" if session == "regular" else "2026-12-24T02:45:00+00:00",
             "spark": list(range(40)), "reason": None}
-           for s, l, p in (("ES=F", 6900.0, 0.4), ("NQ=F", 25000.0, 0.9), ("RTY=F", 2600.0, -0.1),
-                           ("CL=F", 61.2, -1.0))]
+           for s, l, p in (("SPY", 734.9, 0.09), ("QQQ", 675.0, 0.9), ("IWM", 266.0, -0.1),
+                           ("USO", 78.12, -1.0))]
     return {
         "index_strip": {"indices": strip_rows, "as_of": "2026-12-23T17:59:00+00:00",
                         "market_session": session, "incoherent": []},
-        "futures": {"futures": fut, "etfs": [], "session": "open", "data_delay_minutes": 10},
+        "futures": {"futures": fut, "etfs": [], "session": "open", "data_delay_minutes": 0},
         "overnight": {"session": session, "lines": [{"symbol": "SPY", "state": "ok", "last": 735.0,
                                                      "pct": 0.1, "session": "overnight"}]},
         "fx": {"fx": [{"symbol": "DXY", "level": 106.3, "day_change_pct": 0.07,
@@ -190,15 +190,17 @@ def test_in_session_the_index_tiles_are_the_etfs():
     assert t["S&P"]["symbol"] == "SPY" and t["S&P"]["pct"] == 0.5 and t["S&P"]["last"] == 734.2
 
 
-def test_outside_the_session_they_are_the_futures_plus_the_etf_overnight():
+def test_outside_the_session_they_are_the_same_funds_by_the_newest_read():
     t = {x["name"]: x for x in _build(now=NIGHT, session="closed")["tiles"]}
-    assert t["S&P"]["symbol"] == "ES=F" and t["S&P"]["etf_overnight"]["last"] == 735.0
-    assert len(t["S&P"]["spark"]) == ph.SPARK_POINTS
+    assert (t["S&P"]["symbol"], t["S&P"]["last"], t["S&P"]["pct"]) == ("SPY", 735.0, 0.1)      # the overnight line's
+    assert (t["Nasdaq"]["symbol"], t["Nasdaq"]["last"]) == ("QQQ", 675.0)                       # no read of it: the loop's
+    assert len(t["S&P"]["spark"]) == len(t["Nasdaq"]["spark"]) == ph.SPARK_POINTS
+    assert (t["Crude"]["symbol"], t["Crude"]["last"], t["Crude"]["pct"]) == ("USO", 78.12, -1.0)
 
 
 def test_gold_and_bitcoin_say_why_when_missing():
     t = {x["name"]: x for x in _build()["tiles"]}
-    assert t["Gold"]["state"] == ph.NO_READING and "not in the futures read" in t["Gold"]["reason"]
+    assert t["Gold"]["state"] == ph.NO_READING and "not among the funds that were read" in t["Gold"]["reason"]
     # R-IV.1637(b)2: in the session credit takes bitcoin's tile; bitcoin has it outside.
     assert t["Credit"]["state"] == ph.NO_READING and "Bitcoin" not in t
     night = {x["name"]: x for x in _build(now=NIGHT, session="closed")["tiles"]}
@@ -384,10 +386,10 @@ def test_fear_price_serves_implied_realized_and_its_average():
     assert "'implied'" in code and "'realized'" in code and "'average_gap_pts'" in code
 
 
-def test_a_futures_tile_names_its_base_from_the_feed():
-    row = {"symbol": "ES=F", "last": 1.0, "pct": 0.1, "base_session": "2026-12-24",
+def test_a_funds_tile_names_its_base_from_the_feed():
+    row = {"symbol": "SPY", "last": 1.0, "pct": 0.1, "base_session": "2026-12-24",
            "base_close_words": "1 PM ET", "minutes_late": 12, "bar_ts": "2026-12-24T19:00:00+00:00"}
-    t = ph._tile_from_future("S&P", row, {}, NOW)
+    t = ph._tile_from_row("S&P", row, {}, NOW)
     assert t["from"] == "the 2026-12-24 1 PM ET close" and t["minutes_late"] == 12
     assert "4 PM" not in json.dumps(t)
 

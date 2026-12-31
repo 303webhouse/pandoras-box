@@ -63,7 +63,7 @@ def test_the_loop_keeps_the_newest_bar_and_stores_no_row_for_it():
     now, end = at(8, 3).astimezone(UTC), at(7, 45)
     y = Yahoo(lambda syms: frame(syms, end))
     out = eh.fetch(now, y)
-    assert len(y.asked[0]) == 16 and eh.VIX in y.asked[0]
+    assert len(y.asked[0]) == 11 and eh.VIX in y.asked[0]
     assert eh.vix_now() == {"last": 17.27, "day": "2026-12-28", "bar_ts": end.astimezone(UTC).isoformat(), "fetched_at": now.isoformat()}
     assert eh.VIX not in [r["symbol"] for r in out["rows"]]
 
