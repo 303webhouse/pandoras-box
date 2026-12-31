@@ -49,6 +49,56 @@ def test_fewer_than_half_the_symbols_is_a_refusal():
         assert got is limited, good
 
 
+class Gone(YF):
+    """Every symbol asked for has its bars, except those named: an empty column each."""
+
+    def __init__(self, gone, end=NOW - timedelta(minutes=15)):
+        super().__init__(0, end)
+        self.gone, self.asked = set(gone), []
+
+    def download(self, syms, **kw):
+        self.asked.append((list(syms), kw.get("interval")))
+        idx = pd.date_range(self.end - timedelta(days=2), self.end, freq="5min")
+        out = {}
+        for s in syms:
+            c = pd.Series(float("nan") if s in self.gone else 100.0, index=idx)
+            out[s] = pd.DataFrame({"Close": c, "High": c + 1, "Low": c - 1})
+        return pd.concat(out, axis=1)
+
+
+TEN = [s for s in eh.FUTURES if s not in eh.CRYPTO]
+HOURS = {"at night": datetime(2026, 12, 31, 6, 5, tzinfo=timezone.utc), "before the open": datetime(2026, 12, 31, 13, 0, tzinfo=timezone.utc),
+         "in the session": datetime(2026, 12, 30, 16, 0, tzinfo=timezone.utc)}
+
+
+@pytest.mark.parametrize("when", HOURS)
+def test_yahoo_without_its_futures_is_no_refusal_and_the_rest_goes_on(monkeypatch, when):
+    """2026-12-31 from 0:05 ET: not one bar of any of the ten, everything else as always."""
+    monkeypatch.setattr(eh, "_etf_levels", {})
+    monkeypatch.setattr(eh, "_vix", {})
+    monkeypatch.setattr(eh, "_daily_cache", {"session": None, "frame": None, "fetched_at": None})
+    now = HOURS[when]
+    out = eh.fetch(now, Gone(TEN, end=now - timedelta(minutes=15)))
+    assert not eh.backoff_active(now + timedelta(minutes=1)) and not out.get("rate_limited")
+    rows = {r["symbol"]: r for r in out["rows"]}
+    assert rows["BTC-USD"]["last"] == 100.0 and rows["ES=F"]["last"] is None and rows["ES=F"]["reason"] == "the vendor returned no bars"
+    if when == "in the session":
+        assert eh.credit_now() is not None and eh.vix_now()["last"] == 100.0
+    else:
+        assert rows["SPY"]["bar_ts"] is not None and eh.etf_levels_for("SPY")["prior_rth_high"] == 101.0
+        assert (eh.vix_now() is not None) == (when == "before the open")
+
+
+@pytest.mark.parametrize("gone,refused", [
+    (TEN[:5], False), (TEN[:6], False), (TEN + ["SPY"], False), (TEN + ["SPY", "QQQ"], False), (TEN + ["SPY", "QQQ", "IWM"], True),
+    (TEN[:6] + ["SPY", "QQQ", "IWM"], True), (["SPY", "QQQ", "IWM", "DIA"], True), (TEN + ["BTC-USD", "SPY", "QQQ", "IWM", "DIA"], True)])
+def test_the_ten_futures_count_as_one_part_of_the_answer(gone, refused):
+    """At night six parts are asked for: the futures, bitcoin and the four funds."""
+    syms = list(eh.FUTURES) + eh.ETFS
+    assert eh._download(Gone(gone), syms)[1] is refused
+    assert eh._parts(None, syms) == (0, 6)
+
+
 def test_an_empty_answer_is_one_too_and_a_dead_line_is_not():
     class Empty(YF):
         def download(self, syms, **kw):

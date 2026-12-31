@@ -649,13 +649,27 @@ def _answered(frame, syms: list) -> int:
     return 0 if frame is None else sum(not _series(frame, s, False).empty for s in syms)
 
 
+def _parts(frame, syms: list) -> tuple:
+    """(parts of the answer that came, parts asked for). The futures are ONE part, there when at least half
+    of them came; every other symbol is a part of its own.
+
+    Yahoo loses its futures all together: on 2026-12-31 from 0:05 ET it had not one bar of any of the ten,
+    for the hub and for a PC at home alike, while bitcoin and the funds kept coming. Counted singly they
+    were most of the answer, so it passed for a refusal, was thrown away whole, and the back-off held
+    everything else on the same clock too: bitcoin, the funds' levels, the VIX, the dollar and the yen."""
+    futures = [s for s in syms if s in FUTURES and s not in CRYPTO]
+    others = [s for s in syms if s not in futures]
+    came = _answered(frame, others) + (1 if futures and _answered(frame, futures) * 2 >= len(futures) else 0)
+    return came, len(others) + (1 if futures else 0)
+
+
 def _download(yf, syms: list, **kw):
     """One yf.download call for `syms` (all of them in the one call). Returns (frame or None,
     rate_limited).
 
     R-IV.1658(c): from yfinance 1.4.0 a refused symbol is an empty column and a log line; nothing a
-    caller can read says why. So with no reason given, an answer with fewer than half its symbols is
-    taken as a refusal too: the caller keeps what it holds and backs off. (Every read asks for at
+    caller can read says why. So with no reason given, an answer with fewer than half its parts (_parts)
+    is taken as a refusal too: the caller keeps what it holds and backs off. (Every read asks for at
     least five days, so an ordinary answer is never empty, on a holiday or at the weekend either.)"""
     try:
         frame = yf.download(syms, **kw)
@@ -669,9 +683,9 @@ def _download(yf, syms: list, **kw):
     except Exception:  # noqa: BLE001
         limited = False
     if not limited and not errs and frame is not None:
-        got = _answered(frame, syms)
-        if got * 2 < len(syms):
-            logger.warning("[stable_ext] %d of %d symbols came back: taken as a refusal", got, len(syms))
+        came, of = _parts(frame, syms)
+        if came * 2 < of:
+            logger.warning("[stable_ext] %d of %d symbols came back: taken as a refusal", _answered(frame, syms), len(syms))
             limited = True
     return frame, limited
 
