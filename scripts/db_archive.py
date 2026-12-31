@@ -58,7 +58,10 @@ THE STATES OF A POSITION (R-IV.1634(c)3). position_sync_audit's before_state and
 out of its own archive, because some of their cells carry an account number. They are kept by a
 second archive, `position_sync_audit_state` (VIEWS): the row's id and the two states, with the VALUE of
 every key in REDACT_KEYS replaced by "[removed]" at any depth. Postgres does the replacing in the
-SELECT, so the day hash is over the redacted text on both sides. The removed keys are named in the
+SELECT, so the day hash is over the redacted text on both sides. A key of REDACT_WHERE_HIT (`notes`,
+R-IV.1687(d)) is replaced only in the cells in which the guard finds a number under it: the days are
+read once for that, the ids found go into the same SELECT, and every other value of the key stays as
+it is. The finished rows then pass the guard once more. The removed keys are named in the
 ledger's `excluded` column as `keys:...`. Every written row is parsed again: it must still be JSON,
 and no removed key may hold anything else. The guard runs on it like on every table, and a hit there
 STOPS the run (it means a key is missing from REDACT_KEYS); --discover names such keys, never a value.
@@ -148,6 +151,10 @@ VIEWS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 REDACT_KEYS: Dict[str, Tuple[str, ...]] = {
     "position_sync_audit_state": ("account",),
 }
+#: The keys whose value is replaced only where the guard finds a number under them (R-IV.1687(d)).
+REDACT_WHERE_HIT: Dict[str, Tuple[str, ...]] = {
+    "position_sync_audit_state": ("notes",),
+}
 REMOVED = "[removed]"
 #: Tables not archived until SPINE says so (none: position_sync_audit released, R-IV.1616(c)1).
 HELD: Dict[str, str] = {}
@@ -234,17 +241,26 @@ def redact_pattern(keys: Sequence[str]) -> str:
     return r'"(%s)": ("([^"\\]|\\.)*"|[^][{},"]+)' % "|".join(keys)
 
 
-def _val(column: str, table: Optional[str] = None) -> str:
-    """The column's text, with the removed keys' values replaced where the archive is a redacted one."""
+def _val(column: str, table: Optional[str] = None, hide: Optional[Dict[str, Iterable[int]]] = None) -> str:
+    """The column's text, with the removed keys' values replaced where the archive is a redacted one.
+    `hide` is {column: ids}: in those rows REDACT_WHERE_HIT's keys are replaced in that column too."""
     text = "%s::text" % _q(column)
-    if table in REDACT_KEYS and column != "id":
-        return "regexp_replace(%s, '%s', '\"\\1\": \"%s\"', 'g')" % (
-            text, redact_pattern(REDACT_KEYS[table]), REMOVED)
-    return text
+    if table not in REDACT_KEYS or column == "id":
+        return text
+
+    def without(keys) -> str:
+        return "regexp_replace(%s, '%s', '\"\\1\": \"%s\"', 'g')" % (text, redact_pattern(keys), REMOVED)
+
+    ids = sorted({int(i) for i in (hide or {}).get(column, ())})
+    if not ids:
+        return without(REDACT_KEYS[table])
+    return "CASE WHEN %s.\"id\" = ANY(ARRAY[%s]::bigint[]) THEN %s ELSE %s END" % (
+        _q(_src(table)), ", ".join(map(str, ids)), without(REDACT_KEYS[table] + REDACT_WHERE_HIT[table]),
+        without(REDACT_KEYS[table]))
 
 
-def row_text_sql(columns: Sequence[str], table: Optional[str] = None) -> str:
-    items = ", ".join("coalesce(%s, E'\\x1d')" % _val(c, table) for c in columns)
+def row_text_sql(columns: Sequence[str], table: Optional[str] = None, hide=None) -> str:
+    items = ", ".join("coalesce(%s, E'\\x1d')" % _val(c, table, hide) for c in columns)
     return "array_to_string(ARRAY[%s], E'\\x1f')" % items
 
 
@@ -256,7 +272,7 @@ def _order(table: str, pk: Sequence[str]) -> str:
     return ", ".join("%s.%s" % (_q(_src(table)), _q(c)) for c in pk)
 
 
-def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str]) -> str:
+def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str], hide=None) -> str:
     """Each row's md5 is computed in the scan (OFFSET 0 keeps the subquery from being flattened),
     so the sort under string_agg carries a day, a 32-character hash and the key -- never the row.
     The key is ordered as its own type (k0, k1 ...), never as text."""
@@ -265,7 +281,7 @@ def day_hash_sql(table: str, part: str, columns: Sequence[str], pk: Sequence[str
     return ("SELECT d, count(*) AS n, md5(string_agg(h, '' ORDER BY %s)) AS h FROM ("
             "SELECT (%s)::date AS d, md5(%s) AS h, %s FROM %s WHERE %s >= %%s AND %s < %%s "
             "OFFSET 0) s GROUP BY 1 ORDER BY 1"
-            % (order, _q(part), row_text_sql(columns, table), keys, _q(_src(table)), _q(part), _q(part)))
+            % (order, _q(part), row_text_sql(columns, table, hide), keys, _q(_src(table)), _q(part), _q(part)))
 
 
 def keys_sql(table: str, part: str, pk: Sequence[str]) -> str:
@@ -275,11 +291,11 @@ def keys_sql(table: str, part: str, pk: Sequence[str]) -> str:
             % (keys, _q(_src(table)), _q(part), _q(part), _order(table, pk)))
 
 
-def batch_sql(table: str, columns: Sequence[str], pk: Sequence[str], n: int) -> str:
+def batch_sql(table: str, columns: Sequence[str], pk: Sequence[str], n: int, hide=None) -> str:
     """n rows by primary key, with NO ORDER BY: Postgres sorts nothing; the caller puts the rows
     back in the keys' order. The key comes back first, as its own type, to match on."""
     keys = ", ".join("%s.%s" % (_q(_src(table)), _q(c)) for c in pk)
-    cols = ", ".join(_val(c, table) for c in columns)
+    cols = ", ".join(_val(c, table, hide) for c in columns)
     one = "(" + ", ".join(["%s"] * len(pk)) + ")"
     return ("/* rows */ SELECT %s, %s FROM %s WHERE (%s) IN (%s)"
             % (keys, cols, _q(_src(table)), keys, ", ".join([one] * n)))
@@ -394,7 +410,8 @@ def excluded_for(root: str, table: str) -> Dict[str, str]:
 def left_out(table: str, excluded: Dict[str, str]) -> str:
     """The ledger's `excluded` cell: the columns left out, or the keys whose values were removed."""
     if table in REDACT_KEYS:
-        return "keys:" + "+".join(REDACT_KEYS[table])
+        return "keys:" + "+".join(REDACT_KEYS[table] + tuple(
+            k + "-with-a-number" for k in REDACT_WHERE_HIT.get(table, ())))
     return ",".join(sorted(excluded)) or "-"
 
 
@@ -427,24 +444,27 @@ class NotRedacted(Exception):
     """A redacted row that is not JSON any more, or still holds a removed key's value."""
 
 
-def check_redacted(table: str, columns: Sequence[str], rows: Sequence[Sequence[Optional[str]]]) -> None:
-    """Every state of a redacted archive parses, and its removed keys hold REMOVED and nothing else.
-    Raises NotRedacted(column); prints nothing."""
-    keys = set(REDACT_KEYS.get(table, ()))
-    if not keys:
+def check_redacted(table: str, columns: Sequence[str], rows: Sequence[Sequence[Optional[str]]], hide=None) -> None:
+    """Every state of a redacted archive parses, and its removed keys hold REMOVED and nothing else, the
+    keys of `hide` in the cells it names. Raises NotRedacted(column); prints nothing."""
+    if table not in REDACT_KEYS:
         return
+    ids = {c: {int(i) for i in v} for c, v in (hide or {}).items()}
 
-    def clean(node) -> bool:
+    def clean(node, keys=()) -> bool:
         if isinstance(node, dict):
-            return all((v == REMOVED if k in keys else clean(v)) for k, v in node.items())
-        return all(clean(v) for v in node) if isinstance(node, list) else True
+            return all((v == REMOVED if k in keys else clean(v, keys)) for k, v in node.items())
+        return all(clean(v, keys) for v in node) if isinstance(node, list) else True
 
     for r in rows:
         for c, v in zip(columns, r):
             if c == "id" or v is None:
                 continue
+            keys = set(REDACT_KEYS[table])
+            if ids.get(c) and int(r[list(columns).index("id")]) in ids[c]:
+                keys |= set(REDACT_WHERE_HIT[table])
             try:
-                ok = clean(json.loads(v))
+                ok = clean(json.loads(v), keys)
             except ValueError:
                 ok = False
             if not ok:
@@ -564,6 +584,57 @@ CATALOG_PK_SQL = ("SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.att
                   "ORDER BY array_position(i.indkey, a.attnum)")
 
 
+def _batches(cur, table: str, part: str, cols, pk, start: date, end: date, hide=None):
+    """The rows of [start, end) in batches, by key, as they would be written."""
+    cur.execute(keys_sql(table, part, pk), (start.isoformat(), end.isoformat()))
+    keys = [tuple(r) for r in cur.fetchall()]
+    for i in range(0, len(keys), BATCH_ROWS):
+        batch = keys[i:i + BATCH_ROWS]
+        cur.execute(batch_sql(table, cols, pk, len(batch), hide), [v for key in batch for v in key])
+        yield [tuple(r[len(pk):]) for r in cur.fetchall()]
+
+
+def cells_to_hide(cur, table: str, part: str, cols, pk, start: date, end: date, matcher,
+                  now=None) -> Dict[str, List[int]]:
+    """{column: ids} of the cells in which the guard finds a number under one of REDACT_WHERE_HIT's keys.
+    A number under any other key is not looked for here: the guard on the finished rows stops the run."""
+    out: Dict[str, List[int]] = {}
+    keys = set(REDACT_WHERE_HIT.get(table, ()))
+    if not keys:
+        return out
+    at = cols.index("id")
+    d = start
+    while d < end:
+        if in_market_window(now() if now else None):
+            raise WindowOpen()
+        for rows in _batches(cur, table, part, cols, pk, d, d + timedelta(days=1)):
+            for r in rows:
+                for c, v in zip(cols, r):
+                    if c != "id" and tripping_keys(matcher, v) & keys:
+                        out.setdefault(c, []).append(int(r[at]))
+        d += timedelta(days=1)
+    return out
+
+
+def hidden_cells(table: str, cols: Sequence[str], rows: Sequence[Sequence[Optional[str]]]) -> Dict[str, List[int]]:
+    """The same, read back from a written file: it says itself where a value was replaced."""
+    out: Dict[str, List[int]] = {}
+    keys = REDACT_WHERE_HIT.get(table, ())
+
+    def has(node) -> bool:
+        if isinstance(node, dict):
+            return any((k in keys and v == REMOVED) or has(v) for k, v in node.items())
+        return any(has(v) for v in node) if isinstance(node, list) else False
+
+    if keys:
+        at = list(cols).index("id")
+        for r in rows:
+            for c, v in zip(cols, r):
+                if c != "id" and v is not None and REMOVED in v and has(json.loads(v)):
+                    out.setdefault(c, []).append(int(r[at]))
+    return out
+
+
 def table_shape(cur, table: str, excluded: Dict[str, str]):
     cur.execute(CATALOG_COLS_SQL, ("public." + _src(table),))
     all_cols = [(r[0], r[1]) for r in cur.fetchall()]
@@ -590,7 +661,8 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
     with conn:                                    # one transaction, one snapshot
         cur = conn.cursor()
         cols, types, pk = table_shape(cur, table, excluded)
-        cur.execute(day_hash_sql(table, part, cols, pk), (start.isoformat(), end.isoformat()))
+        hide = cells_to_hide(cur, table, part, cols, pk, start, end, matcher, now)
+        cur.execute(day_hash_sql(table, part, cols, pk, hide), (start.isoformat(), end.isoformat()))
         want = {r[0]: (int(r[1]), r[2]) for r in cur.fetchall()}
         if at_least is not None and sum(n for n, _h in want.values()) < max(at_least, 1):
             return dict(tally, FEWER_ROWS=1)
@@ -600,7 +672,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
                 raise WindowOpen()          # the days already written stay VERIFIED
             n_pg, h_pg = want.get(d, (0, None))
             guard_rows(matcher, cols, rows)
-            check_redacted(table, cols, rows)
+            check_redacted(table, cols, rows, hide)
             path = (file_path(root, table, d) if at_least is None else
                     version_path(root, table, d, (now() if now else datetime.now(UTC)).date()))
             meta = {"table": table, "day": d.isoformat(), "partition": part, "pk": pk,
@@ -626,7 +698,7 @@ def archive_chunk(conn, root: str, table: str, part: str, start: date, end: date
             rows = []
             for i in range(0, len(keys), BATCH_ROWS):
                 batch = keys[i:i + BATCH_ROWS]
-                cur.execute(batch_sql(table, cols, pk, len(batch)), [v for key in batch for v in key])
+                cur.execute(batch_sql(table, cols, pk, len(batch), hide), [v for key in batch for v in key])
                 got = {tuple(r[:k]): tuple(r[k:]) for r in cur.fetchall()}
                 rows.extend(got[key] for key in batch if key in got)   # a gap is a MISMATCH
             flush(d, rows)
@@ -762,9 +834,11 @@ def rearchive(conn, root: str, matcher, minutes: float, run: str,
 
 def discover(conn, table: str, matcher, minutes: float, say=print, now=None,
              clock=_time.monotonic) -> Dict[str, int]:
-    """Read a VIEWS archive's rows as they would be written, and count the KEYS under which the guard
-    still finds an account number. Writes nothing anywhere; prints key names and counts only."""
-    t0, found = clock(), {}
+    """Read a VIEWS archive's rows with REDACT_KEYS replaced, and count the KEYS under which the guard
+    still finds an account number: those of REDACT_WHERE_HIT apart, which a run replaces in those very
+    cells. Returns the others, which would stop it. Writes nothing anywhere; prints key names and
+    counts only."""
+    t0, found, replaced = clock(), {}, {}
     part = TABLES[table]
     with conn:
         cur = conn.cursor()
@@ -778,19 +852,20 @@ def discover(conn, table: str, matcher, minutes: float, say=print, now=None,
             if clock() - t0 > minutes * 60:
                 say("  time budget spent at %s: run it again with more --minutes" % d)
                 break
-            cur.execute(keys_sql(table, part, pk), (d.isoformat(), (d + timedelta(days=1)).isoformat()))
-            keys = [tuple(r) for r in cur.fetchall()]
-            for i in range(0, len(keys), BATCH_ROWS):
-                batch = keys[i:i + BATCH_ROWS]
-                cur.execute(batch_sql(table, cols, pk, len(batch)), [v for key in batch for v in key])
-                for r in cur.fetchall():
+            for rows in _batches(cur, table, part, cols, pk, d, d + timedelta(days=1)):
+                for r in rows:
                     rows_read += 1
-                    for c, v in zip(cols, r[len(pk):]):
+                    for c, v in zip(cols, r):
                         for k in (tripping_keys(matcher, v) if c != "id" else ()):
-                            found["%s.%s" % (c, k)] = found.get("%s.%s" % (c, k), 0) + 1
+                            into = replaced if k in REDACT_WHERE_HIT.get(table, ()) else found
+                            into["%s.%s" % (c, k)] = into.get("%s.%s" % (c, k), 0) + 1
             d += timedelta(days=1)
-    say("  %d rows read from %s; keys still tripping the guard: %s"
-        % (rows_read, first, ", ".join("%s x%d" % kv for kv in sorted(found.items())) or "none"))
+
+    def named(d) -> str:
+        return ", ".join("%s x%d" % kv for kv in sorted(d.items())) or "none"
+
+    say("  %d rows read from %s; keys still tripping the guard: %s; replaced where it finds a number: %s"
+        % (rows_read, first, named(found), named(replaced)))
     return found
 
 
@@ -858,7 +933,7 @@ def recheck(conn, root: str, run: str, drive_root: Optional[str], now=None,
                 excl = excluded_for(root, table)
                 _c, _t, pk = table_shape(cur, table, excl)
                 d = date.fromisoformat(day)
-                cur.execute(day_hash_sql(table, TABLES[table], cols, pk),
+                cur.execute(day_hash_sql(table, TABLES[table], cols, pk, hidden_cells(table, cols, rows)),
                             (d.isoformat(), (d + timedelta(days=1)).isoformat()))
                 got = {x[0]: (int(x[1]), x[2]) for x in cur.fetchall()}.get(d, (0, None))
                 if got[0] == 0 and int(r["rows"]) > 0:
