@@ -9,21 +9,71 @@ the 52w fields are returned as None; the rest of the quote is still valid.
 
 Staleness rule: if the UW tape_time is more than 5 minutes old during
 regular market hours, the quote is flagged status="stale". UW errors map
-to status="unavailable".
+to status="unavailable", with `error` saying in words which negative it was.
+
+R-IV.1686: every read here carries the tool's own tag, `hub_quote`. They were the last reads in
+the hub without one, so they shared the 200 calls a day (50 outside the session) that the governor
+leaves to unnamed code: about 66 quotes at three calls each. On Wed 2026-12-30, a blind-pick day,
+the tool stopped before 20:11Z at 200 of 200 while UW itself answered everybody else.
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from integrations.uw_api import _uw_request
+from integrations.uw_governor import (ACCOUNT_EXHAUSTED, BREAKER_TRIPPED, CIRCUIT_OPEN, QUOTA_EXCEEDED,
+                                      RATE_LIMITED, is_unavailable)
 
 logger = logging.getLogger(__name__)
 
 
 STALE_THRESHOLD_SECONDS = 5 * 60
+CALLER = "hub_quote"                   # uw_governor.FOREIGN_RESERVE_QUOTAS
+SLOW_FOR = timedelta(hours=1)          # the 30-day volume and the 52-week range hardly move in an hour
+ROWS_FOR = timedelta(minutes=5)        # daily bars, as long as uw_api's own `ohlc` cache holds them
+_slow: Dict[Tuple[str, str], Tuple[datetime, Any]] = {}
+
+
+def why_unavailable(resp: Any) -> str:
+    """In words, why there is no quote. "UW did not return data" was said of a call that never left the
+    hub, and two chats went looking for an outage at the vendor."""
+    if is_unavailable(resp):
+        said = {QUOTA_EXCEEDED: "the hub's OWN daily allowance for quotes is used up (%s); it starts over at "
+                                "20:00 ET. Unusual Whales was not asked" % (resp.detail or "?"),
+                BREAKER_TRIPPED: "the Unusual Whales account has reached its daily limit; it starts over at 20:00 ET",
+                ACCOUNT_EXHAUSTED: "the Unusual Whales account is near its daily limit; it starts over at 20:00 ET",
+                RATE_LIMITED: "Unusual Whales refused the call (too many at once); try again in a minute",
+                CIRCUIT_OPEN: "calls to Unusual Whales are paused for a moment after repeated errors"}
+        return said.get(resp.reason, "the call was not made (%s)" % resp.reason)
+    return "UW /stock-state did not return data."
+
+
+def _keep(tkr: str, what: str, value: Any) -> None:
+    if len(_slow) > 2000:
+        _slow.clear()
+    _slow[(tkr, what)] = (datetime.now(timezone.utc), value)
+
+
+def _kept(tkr: str, what: str, how_long: timedelta) -> Any:
+    at, value = _slow.get((tkr, what), (None, None))
+    return value if at is not None and datetime.now(timezone.utc) - at < how_long else None
+
+
+async def _held(tkr: str, what: str, read) -> Any:
+    """`read()` for a slow fact, kept an hour a ticker. An answer without the fact is not kept."""
+    value = _kept(tkr, what, SLOW_FOR)
+    if value is None:
+        value = await read()
+        if value is not None:
+            _keep(tkr, what, value)
+    return value
+
+
+def reset_for_tests() -> None:
+    _slow.clear()
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -87,6 +137,7 @@ async def _compute_52w(ticker: str) -> Dict[str, Optional[float]]:
         resp = await _uw_request(
             path,
             params={"date_from": start.isoformat(), "date_to": today.isoformat()},
+            caller=CALLER,
         )
         if not resp or "data" not in resp:
             return {"high": None, "low": None}
@@ -97,6 +148,7 @@ async def _compute_52w(ticker: str) -> Dict[str, Optional[float]]:
         cutoff = today - timedelta(days=365)
         highs: list[float] = []
         lows: list[float] = []
+        recent = []                        # the last ten days' rows: `_regular_closes` needs no second read
         for bar in bars:
             # Build 22 (R-IV.1611(g)1). REGULAR-SESSION ROWS ONLY: UW's daily rows carry a session
             # tag in `market_time` ('r' regular, 'pr' pre, 'po' post), and a pre- or post-market
@@ -114,12 +166,16 @@ async def _compute_52w(ticker: str) -> Dict[str, Optional[float]]:
                 bar_date = None
             if bar_date is None or bar_date < cutoff:
                 continue
+            if bar_date >= today - timedelta(days=10):
+                recent.append(bar)
             h = _to_float(bar.get("high"))
             l = _to_float(bar.get("low"))
             if h is not None:
                 highs.append(h)
             if l is not None:
                 lows.append(l)
+        if recent:
+            _keep(ticker.upper(), "rows", recent)
         return {
             "high": max(highs) if highs else None,
             "low": min(lows) if lows else None,
@@ -196,19 +252,23 @@ def _session_of(ts: Optional[datetime]) -> Optional[str]:
     return _TRADE_SESSION.get(sessions.session_at(ts), "closed")
 
 
-async def _regular_closes(tkr: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+async def _regular_closes(tkr: str, now: Optional[datetime] = None, caller: str = "ohlc_quote") -> Dict[str, Any]:
     """The two most recent COMPLETED regular sessions, from UW's /ohlc/1d bars tagged 'r'.
 
     COMPLETED by the hub calendar (`last_settled_session`): during a session, today's 'r' bar
-    is in progress and is not a close. Same fetch, caller and cache key as
-    `_get_regular_session_change`, so this costs no call that path does not already make."""
+    is in progress and is not a close. Same fetch and cache key as `_get_regular_session_change`
+    (no caller is part of that key), so a ticker that path has just read costs nothing here. The
+    quote tool passes its OWN tag: `ohlc_quote` pays for the changes on every screen, and stood at
+    84% of its allowance on 2026-12-30 (R-IV.1686). Rows of a year just read for the 52-week range
+    serve here too."""
     from integrations.uw_api import get_ohlc
     from stable_engine.market_calendar import last_settled_session
 
     out = {"regular_close": None, "regular_close_date": None,
            "previous_regular_close": None, "previous_regular_close_date": None}
     try:
-        bars = await get_ohlc(tkr, "1d", lookback_days=10, caller="ohlc_quote")
+        bars = (_kept(tkr, "rows", ROWS_FOR)
+                or await get_ohlc(tkr, "1d", lookback_days=10, caller=caller))
         edge = last_settled_session(now).isoformat()
     except Exception as exc:  # noqa: BLE001 -- labels are best-effort; the quote still answers
         logger.warning("quote(%s): regular-session closes unavailable: %s", tkr, type(exc).__name__)
@@ -241,7 +301,7 @@ async def session_labels(tkr: str, last_price: Optional[float], tape_time: Optio
                          now: Optional[datetime] = None) -> Dict[str, Any]:
     """The build 11 fields, computed beside the old ones."""
     cal_state = calendar_market_state(now)
-    closes = await _regular_closes(tkr, now)
+    closes = await _regular_closes(tkr, now, caller=CALLER)
     ts = _parse_iso(tape_time)
     labels = {
         "last_price": last_price,
@@ -292,14 +352,19 @@ async def get_quote(ticker: str, with_sessions: bool = False) -> Optional[Dict[s
         "status": "unavailable",
     }
 
+    if with_sessions:
+        # The hub's own calendar knows whether the market is open without UW. "closed" stood here at
+        # 15:11 ET on 2026-12-30, and the blind-pick check skipped a step because it believed it.
+        base_shell.update(calendar_market_state())
+
     try:
-        state_resp = await _uw_request(f"/api/stock/{tkr}/stock-state")
+        state_resp = await _uw_request(f"/api/stock/{tkr}/stock-state", caller=CALLER)
     except Exception as exc:
         logger.warning("UW /stock-state errored for %s: %s", tkr, exc)
-        return base_shell
+        return dict(base_shell, error="the read failed (%s)" % type(exc).__name__)
 
     if not state_resp or "data" not in state_resp:
-        return base_shell
+        return dict(base_shell, error=why_unavailable(state_resp))
 
     state = state_resp["data"]
     spot = _to_float(state.get("close"))
@@ -324,16 +389,27 @@ async def get_quote(ticker: str, with_sessions: bool = False) -> Optional[Dict[s
             if market_state == "open" and age_seconds > STALE_THRESHOLD_SECONDS:
                 status = "stale"
 
-    # Secondary calls: /info (avg30_volume) and 52w bars. Both best-effort.
-    avg_vol_30d: Optional[float] = None
-    try:
-        info_resp = await _uw_request(f"/api/stock/{tkr}/info")
-        if info_resp and "data" in info_resp:
-            avg_vol_30d = _to_float(info_resp["data"].get("avg30_volume"))
-    except Exception as exc:
-        logger.warning("UW /info errored for %s: %s (continuing)", tkr, exc)
+    # Secondary reads, best-effort and slow facts both: /info (avg30_volume) and the 52-week bars.
+    # They were two of a quote's three calls; now a ticker asks for them once an hour.
+    async def _avg() -> Optional[float]:
+        try:
+            info_resp = await _uw_request(f"/api/stock/{tkr}/info", caller=CALLER)
+            if info_resp and "data" in info_resp:
+                return _to_float(info_resp["data"].get("avg30_volume"))
+        except Exception as exc:
+            logger.warning("UW /info errored for %s: %s (continuing)", tkr, exc)
+        return None
 
-    wk52 = await _compute_52w(tkr)
+    async def _range() -> Optional[Dict[str, Optional[float]]]:
+        got = await _compute_52w(tkr)
+        return got if got["high"] is not None and got["low"] is not None else None
+
+    avg_vol_30d = await _held(tkr, "avg", _avg)
+    # Read again when the session changes, so the close brings the day's own high and low in at once;
+    # and during the session a price beyond the held range IS the new extreme.
+    wk52 = dict(await _held(tkr, "wk52 " + market_state, _range) or {"high": None, "low": None})
+    if market_state == "open" and spot is not None and wk52["high"] is not None:
+        wk52 = {"high": max(wk52["high"], spot), "low": min(wk52["low"], spot)}
 
     out = {
         "ticker": tkr,

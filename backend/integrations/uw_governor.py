@@ -41,7 +41,7 @@ import os
 from typing import Dict, Optional, Tuple
 
 from integrations.uw_api_cache import (
-    DAILY_BUDGET, get_caller_count, get_caller_count_or_none,
+    DAILY_BUDGET, get_caller_count_or_none, get_counts_by_caller,
 )
 
 # ── R-IV.901(c)2: the degraded path when the Redis counter cannot be read ──────────────────────
@@ -871,6 +871,22 @@ FOREIGN_RESERVE_QUOTAS: Dict[str, Tuple[int, str]] = {
     # morning's open-interest change (2 calls, at most 4 tries). From the reserve: claimed
     # 6,213 -> 6,333 of 12,000. BACKGROUND, the tier shed first.
     "phone_market": (120, TIER_BACKGROUND),
+    # R-IV.1686: hub_get_quote, the price every chat and every committee seat asks for first. It had
+    # no tag at all and ran on UNTAGGED_QUOTA, 200 a day and 50 outside the session: MEASURED
+    # untagged 200 of 200 on UW day 2026-12-30, the tool dead before 20:11Z on a blind-pick day,
+    # with no 429 and 15,524 of the account's 40,000 spent.
+    #
+    # SIZED ON THE WORST BLIND-PICK DAY, by that test's own text, because the ceiling hid the real
+    # demand: 167 tickers (4 picks, 4 x 40 placebo candidates, 3 benchmarks), about 50 quotes by its
+    # four seats, about 50 open names at the 15:10 ET check and 60 for a committee and the trade
+    # chat = 327 quotes x 3 calls = 981; x 1.2 = 1,177 -> 1,200. A usual such day needs a third of it.
+    # The two closes in a quote come out of the same three calls and no longer out of `ohlc_quote`.
+    #
+    # NOT shared with `snapshot`, which marks positions (R-IV.1058(b)). FOREGROUND: a live read a
+    # person waits for, never cut at night and shed last. From the reserve: claimed 6,333 -> 7,533
+    # of 12,000. These calls DO count towards `uw_budget_watchdog.SHED_THRESHOLD` (17,000 a UW day,
+    # which pauses the recorded flow feed): 1,000 more on a day of 15,524 stays below it.
+    "hub_quote": (1200, TIER_FOREGROUND),
 }
 
 
@@ -970,15 +986,22 @@ async def governor_status() -> dict:
 
     Returns mode, total quota allocation vs budget, and per-caller usage% so
     the OBSERVE rollout can be watched and the table tuned. AEGIS-clean.
+
+    EVERY caller, not only the hub table's (R-IV.1686): on 2026-12-30 the one tag that had run dry,
+    `untagged`, was the one this page left out. `limit_now` is what the gate compares with at this
+    hour, the off-hours cut included.
     """
     total_quota = sum(q for q, _ in QUOTAS.values())
     rows = []
     over = []
-    for caller, (quota, tier) in QUOTAS.items():
-        count = await get_caller_count(caller)
+    counts = (await get_counts_by_caller())["requests_by_caller"]
+    for caller in sorted(set(QUOTAS) | set(FOREIGN_RESERVE_QUOTAS) | set(counts)):
+        quota, tier = quota_for(caller)
+        limit_now, _ = effective_quota(caller)
+        count = counts.get(caller, 0)
         pct = round(100.0 * count / quota, 1) if quota else None
         rows.append({"caller": caller, "tier": tier, "count": count,
-                     "quota": quota, "usage_pct": pct})
+                     "quota": quota, "limit_now": limit_now, "usage_pct": pct})
         if count >= quota:
             over.append(caller)
     rows.sort(key=lambda r: -(r["usage_pct"] or 0))

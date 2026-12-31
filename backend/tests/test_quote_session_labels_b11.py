@@ -69,7 +69,8 @@ def _wire(monkeypatch, bars):
     from integrations import uw_api
 
     async def ohlc(ticker, candle_size="1d", lookback_days=30, *, caller, **kw):
-        assert caller == "ohlc_quote" and lookback_days == 10   # the existing path's cache key
+        # the existing path's cache key (no caller in it), under the quote tool's own tag (R-IV.1686)
+        assert caller == "hub_quote" and lookback_days == 10
         return [dict(b) for b in bars]
     monkeypatch.setattr(uw_api, "get_ohlc", ohlc)
 

@@ -148,7 +148,8 @@ def _session_summary(data: Dict[str, Any]) -> str:
 
 def _summary(data: Dict[str, Any]) -> str:
     if data.get("status") == "unavailable":
-        return f"{data.get('ticker','?')}: quote unavailable (UW error or rate limit)."
+        why = str(data.get("error") or "UW error or rate limit").rstrip(".")
+        return f"{data.get('ticker','?')}: quote unavailable: {why}."
     if "last_price" in data:
         return _session_summary(data)
     tkr = data.get("ticker", "?")
@@ -255,7 +256,7 @@ async def hub_get_quote(ticker: str, asset_class: Optional[str] = None) -> dict:
             status="unavailable",
             data=data,
             summary=_summary(data),
-            error="UW /stock-state did not return data.",
+            error=data.get("error") or "UW /stock-state did not return data.",
         )
 
     # Map the source status to envelope status. Both "live" and "stale" carry
