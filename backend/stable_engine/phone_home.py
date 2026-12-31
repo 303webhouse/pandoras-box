@@ -377,9 +377,10 @@ def index_tile(name: str, etf: str, fut_sym: str, ix, fut, ol, now) -> Dict[str,
                 "as_of": _iso(as_of), "minutes_late": age}
     out = _tile_from_future(name, _fut_row(fut, fut_sym), fut, now)
     ln = _overnight_line(ol, etf)
-    if out.get("state") == STALE and ln and ln.get("state") == OK and _f(ln.get("last")) is not None:
-        # R-IV.1646(c)3: the future is late and the ETF's own overnight price is not, so the tile IS
-        # the ETF -- its symbol, price, percent and time, never the future's name on the ETF's price.
+    if out.get("state") in (STALE, NO_READING) and ln and ln.get("state") == OK and _f(ln.get("last")) is not None:
+        # R-IV.1646(c)3: the future is late, or its vendor has not one bar of it (2026-12-31), and the
+        # ETF's own overnight price is not, so the tile IS the ETF -- its symbol, price, percent and
+        # time, never the future's name on the ETF's price.
         return {"state": OK, "name": name, "symbol": etf, "last": _f(ln["last"]),
                 "pct": None if _f(ln.get("pct")) is None else round(_f(ln["pct"]), 3),
                 "from": "the %s close" % ln["base_date"] if ln.get("base_date") else "the last close",

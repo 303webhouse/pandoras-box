@@ -109,6 +109,36 @@ def test_with_no_current_etf_price_the_late_future_stays_and_says_so(line):
     assert (t["state"], t["symbol"], t["last"]) == ("stale", "ES=F", 6012.0)
 
 
+def _gone():
+    """Not one bar of any future, as Yahoo had it on 2026-12-31 from 0:05 ET; bitcoin came."""
+    fut = _fut()
+    for r in fut["futures"]:
+        if r["symbol"] != "BTC-USD":
+            r.update(last=None, base=None, pct=None, bar_ts=None, spark=[], reason="the vendor returned no bars")
+    return fut
+
+
+@pytest.mark.parametrize("fut", [_gone(), {"futures": [], "etfs": []}, None])
+def test_a_future_without_a_single_bar_gives_its_tile_to_the_etf_too(fut):
+    t = ph.index_tile("S&P", "SPY", "ES=F", NIGHT_STRIP, fut, {"lines": [_line()]}, LATE_NIGHT)
+    assert (t["state"], t["symbol"], t["last"], t["pct"], t["instead_of"]) == ("ok", "SPY", 601.3, 0.217, "ES=F")
+    assert datetime.fromisoformat(t["as_of"]) == et(2026, 12, 24, 3, 24)
+
+
+@pytest.mark.parametrize("line", [_line(state="stale"), _line(state="closed"), _line(state="no_reading", last=None), None])
+def test_with_no_current_etf_price_a_missing_future_says_no_reading(line):
+    t = ph.index_tile("S&P", "SPY", "ES=F", NIGHT_STRIP, _gone(), {"lines": [line] if line else []}, LATE_NIGHT)
+    assert t["state"] == "no_reading" and t.get("last") is None and t["reason"] == "the vendor returned no bars"
+
+
+def test_the_three_tiles_move_and_oil_and_gold_stay_without_a_reading():
+    src = {"index_strip": NIGHT_STRIP, "futures": _gone(),
+           "overnight": {"lines": [_line("SPY"), _line("QQQ"), _line("IWM")]}}
+    by = {t["name"]: (t["state"], t.get("symbol")) for t in ph.tiles(src, {}, LATE_NIGHT)}
+    assert (by["S&P"], by["Nasdaq"], by["Russell"]) == (("ok", "SPY"), ("ok", "QQQ"), ("ok", "IWM"))
+    assert (by["Crude"][0], by["Gold"][0]) == ("no_reading", "no_reading")
+
+
 def test_a_current_future_keeps_its_tile():
     t = ph.index_tile("S&P", "SPY", "ES=F", NIGHT_STRIP, _fut(FRESH_BAR), {"lines": [_line()]}, LATE_NIGHT)
     assert (t["state"], t["symbol"]) == ("ok", "ES=F") and t["etf_overnight"]["last"] == 601.3
