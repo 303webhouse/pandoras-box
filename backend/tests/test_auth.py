@@ -48,6 +48,14 @@ AUTH_EXEMPT_MUTATIONS = {
     ("POST", "/register"),                 # OAuth dynamic client registration for that connector
 }
 
+# R-IV.1688(b)3: three entries of the app name no methods, so they cannot be judged one method at a time. The older
+# FastAPI gives them no `methods` at all, the newer one None. Each is named here, so a new one cannot slip past.
+NAMES_NO_METHODS = {
+    "/ws",       # the dashboard's websocket; it refuses a bad session or origin before it accepts (_ws_refusal)
+    "/mcp/v1",   # the MCP app, a mount: GitHub OAuth and the username allowlist, as in the list above
+    "/assets",   # static files, a mount: it answers GET and HEAD only
+}
+
 # Pre-existing routes that need auth but weren't in Phase 0H scope.
 # TODO: Lock these down in a future phase.
 AUTH_TODO_LOCKDOWN = {
@@ -267,12 +275,20 @@ class TestAuthCompleteness:
         from main import app
         from tests._routes import app_routes
 
-        all_mutations = []
+        all_mutations, names_none = [], set()
         for route in app_routes(app):
-            if hasattr(route, "methods") and hasattr(route, "path"):
-                for method in route.methods:
-                    if method in MUTATION_METHODS:
-                        all_mutations.append((method, route.path, route))
+            if not hasattr(route, "path"):
+                continue
+            methods = getattr(route, "methods", None)
+            if methods is None:
+                names_none.add(route.path)
+                continue
+            for method in methods:
+                if method in MUTATION_METHODS:
+                    all_mutations.append((method, route.path, route))
+        assert names_none == NAMES_NO_METHODS, (
+            "these name no methods and nobody has looked at them: %s" % sorted(names_none ^ NAMES_NO_METHODS))
+        assert len(all_mutations) > 100      # a walk that finds few of them would find nothing wrong either
 
         unprotected = []
         for method, path, route in all_mutations:

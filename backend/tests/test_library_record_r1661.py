@@ -12,11 +12,35 @@ from jobs import library_record as lr
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "requirements.txt"))
 
 
-def test_the_named_list_is_the_root_requirements_file():
+#: R-IV.1688(b): above this line of the file stand the libraries the hub asks for, under it the ones they bring along.
+BELOW = "# brought along by the libraries above"
+
+
+def _requirements():
+    """([the lines above BELOW], [the lines under it]), without comments and blank lines."""
     with open(ROOT, encoding="utf-8") as f:
-        lines = [ln.split("#")[0].strip() for ln in f]
-    names = [build_identity.canonical(re.split(r"[\s<>=!~;\[]", ln)[0]) for ln in lines if ln]
-    assert sorted(names) == sorted(build_identity.NAMED)
+        text = f.read()
+    assert text.count(BELOW) == 1
+    return [[ln for ln in (raw.split("#")[0].strip() for raw in part.splitlines()) if ln] for part in text.split(BELOW)]
+
+
+def _name(line):
+    return build_identity.canonical(re.split(r"[\s<>=!~;\[]", line)[0])
+
+
+def test_the_named_list_is_the_root_requirements_file():
+    assert sorted(_name(ln) for ln in _requirements()[0]) == sorted(build_identity.NAMED)
+
+
+def test_every_library_stands_there_once_and_at_exactly_one_version():
+    """R-IV.1661(f)4: a build brings what the last one ran on. "This version or newer" let each one bring what was
+    newest that hour. A new version is a change of this file, made on purpose and tested first."""
+    named, along = _requirements()
+    loose = [ln for ln in named + along if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*==\d[A-Za-z0-9.!+-]*$", ln)]
+    assert not loose
+    names = [_name(ln) for ln in named + along]
+    assert len(names) == len(set(names)) and len(along) > 50
+    assert not {"pip", "setuptools", "wheel"} & set(names)       # Railway's own tools, not the hub's
 
 
 def test_it_lists_what_is_installed_here():
